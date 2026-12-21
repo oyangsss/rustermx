@@ -3,9 +3,7 @@
 
 use crate::core::event::{AppEvent, EventBus, Level};
 use crate::core::session::{Protocol, SessionConfig};
-use crate::core::settings::{
-    AppSettings, StartupBehavior, DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE,
-};
+use crate::core::settings::AppSettings;
 use crate::core::state::PersistedState;
 use crate::core::workspace::{Tab, TabKind, Workspace};
 use crate::session::exporter::{self, ExportSelection};
@@ -14,7 +12,7 @@ use crate::ssh::known_hosts::KnownHosts;
 use crate::terminal::session::TerminalSession;
 use crate::themes::manager::{ThemeManager, DEFAULT_THEME_ID};
 use crate::themes::palette::TerminalTheme;
-use crate::ui::actions::Action;
+use crate::ui::actions::{Action, Panel};
 use crate::ui::dialogs::{self, Dialog};
 use crate::ui::session_editor::SessionEditor;
 use crate::ui::style::{self, Chrome, StyleKey};
@@ -87,11 +85,19 @@ pub struct NexTermApp {
     state_dirty_at: Option<Instant>,
     style_key: Option<StyleKey>,
     closing: bool,
+    /// [`Workspace::fingerprint`] last written to `state`.
+    pub(crate) workspace_fingerprint: u64,
 }
 
 impl NexTermApp {
     pub fn new(cc: &eframe::CreationContext<'_>, boot: Bootstrap) -> Self {
-        cc.egui_ctx.options_mut(|o| {
+        Self::with_context(cc.egui_ctx.clone(), boot)
+    }
+
+    /// Builds the app on an egui context; used by [`new`](Self::new) and by
+    /// tests, which run frames without a window.
+    pub fn with_context(egui_ctx: egui::Context, boot: Bootstrap) -> Self {
+        egui_ctx.options_mut(|o| {
             // Ctrl+Plus/Minus are terminal font-size shortcuts, not UI zoom.
             o.zoom_with_keyboard = false;
         });
@@ -110,7 +116,7 @@ impl NexTermApp {
             .clone();
         let chrome = Chrome::build(&settings.appearance, &theme);
         let font_error =
-            crate::ui::fonts::set_terminal_font(&cc.egui_ctx, &settings.terminal.font_family).err();
+            crate::ui::fonts::set_terminal_font(&egui_ctx, &settings.terminal.font_family).err();
         let mut app = Self {
             paths,
             settings,
@@ -123,17 +129,18 @@ impl NexTermApp {
             actions: Vec::new(),
             stats: ProcessStats::default(),
             chrome,
-            events: EventBus::new(Some(cc.egui_ctx.clone())),
+            events: EventBus::new(Some(egui_ctx.clone())),
             terminals: HashMap::new(),
             file_managers: HashMap::new(),
-            transfers: crate::sftp::transfer::TransferQueue::new(Some(cc.egui_ctx.clone())),
+            transfers: crate::sftp::transfer::TransferQueue::new(Some(egui_ctx.clone())),
             known_hosts: KnownHosts::with_user_file(paths_known_hosts),
             credentials,
-            egui_ctx: cc.egui_ctx.clone(),
+            egui_ctx: egui_ctx.clone(),
             settings_dirty_at: None,
             state_dirty_at: None,
             style_key: None,
             closing: false,
+            workspace_fingerprint: 0,
         };
         for w in warnings {
             app.toasts.push(Level::Warning, w);
@@ -144,28 +151,8 @@ impl NexTermApp {
                 format!("Terminal font: {e} (using the built-in font)"),
             );
         }
-        app.restore_tabs();
+        app.restore_workspace();
         app
-    }
-
-    fn restore_tabs(&mut self) {
-        match self.settings.general.startup {
-            StartupBehavior::Welcome => {
-                self.workspace.open(TabKind::Welcome);
-            }
-            StartupBehavior::RestoreTabs => {
-                let ids = self.state.open_sessions.clone();
-                for id in ids {
-                    if self.sessions.contains(id) {
-                        self.workspace.push(TabKind::Session(id));
-                    }
-                }
-                if self.workspace.is_empty() {
-                    self.workspace.open(TabKind::Welcome);
-                }
-            }
-            StartupBehavior::Blank => {}
-        }
     }
 
     // ----- helpers used by views --------------------------------------------
@@ -206,7 +193,7 @@ impl NexTermApp {
         self.toasts.push(level, msg);
     }
 
-    fn new_session_template(&self, protocol: Protocol, group: String) -> SessionConfig {
+    pub(crate) fn new_session_template(&self, protocol: Protocol, group: String) -> SessionConfig {
         let mut s = SessionConfig::new("", protocol);
         if protocol.is_ssh_based() {
             s.port = self.settings.ssh.default_port;
@@ -245,13 +232,60 @@ impl NexTermApp {
         // While a terminal has keyboard focus, plain Ctrl+letter combinations
         // belong to the remote program (Ctrl+K, Ctrl+N, Ctrl+B… are shell
         // keys). Only Ctrl+Shift, Ctrl+Tab and font-size shortcuts stay global.
+        // Ctrl+W (delete word) and Ctrl+2…8 (legacy control codes) also
+        // belong to the terminal, so tab keys use Ctrl+Shift there.
         let in_terminal = self.view.terminal_focused;
         let mut out = Vec::new();
         if fire(cmd_shift, Key::T) {
             out.push(Action::NewTab);
         }
-        if fire(cmd_shift, Key::W) {
+        if fire(cmd_shift, Key::W) || (!in_terminal && fire(cmd, Key::W)) {
             out.push(Action::CloseActiveTab);
+        }
+        if fire(cmd_shift, Key::R) {
+            out.push(Action::ReopenClosedTab);
+        }
+        if fire(cmd_shift, Key::D) {
+            if let Some(id) = self.workspace.active_id() {
+                out.push(Action::DuplicateTab(id));
+            }
+        }
+        if fire(cmd_shift, Key::H) {
+            if let Some(id) = self.workspace.active_id() {
+                out.push(Action::HideTab(id));
+            }
+        }
+        if fire(cmd_shift, Key::P) {
+            out.push(Action::OpenTabSwitcher);
+        }
+        if fire(cmd_shift, Key::O) {
+            out.push(Action::FocusOtherPane);
+        }
+        if fire(Modifiers::NONE, Key::F11) {
+            out.push(Action::ToggleFullscreen);
+        }
+        if !in_terminal {
+            const DIGITS: [Key; 9] = [
+                Key::Num1,
+                Key::Num2,
+                Key::Num3,
+                Key::Num4,
+                Key::Num5,
+                Key::Num6,
+                Key::Num7,
+                Key::Num8,
+                Key::Num9,
+            ];
+            for (n, key) in DIGITS.into_iter().enumerate() {
+                if fire(cmd, key) {
+                    // Ctrl+9 is the last tab, as in browsers.
+                    out.push(Action::ActivatePosition(if n == 8 {
+                        usize::MAX
+                    } else {
+                        n
+                    }));
+                }
+            }
         }
         if fire(cmd_shift, Key::F) || (!in_terminal && fire(cmd, Key::F)) {
             if let Some(id) = self.workspace.active().map(|t| t.id) {
@@ -281,17 +315,25 @@ impl NexTermApp {
         if !in_terminal && fire(cmd, Key::Comma) {
             out.push(Action::OpenSettings);
         }
-        if fire(cmd, Key::Plus) || fire(cmd, Key::Equals) || fire(cmd_shift, Key::Equals) {
-            out.push(Action::AdjustFontSize(1.0));
-        }
-        if fire(cmd, Key::Minus) {
-            out.push(Action::AdjustFontSize(-1.0));
-        }
-        if fire(cmd, Key::Num0) {
-            out.push(Action::ResetFontSize);
+        if self.settings.terminal.zoom.keyboard {
+            if fire(cmd, Key::Plus) || fire(cmd, Key::Equals) || fire(cmd_shift, Key::Equals) {
+                out.push(Action::Zoom {
+                    tab: None,
+                    steps: 1.0,
+                });
+            }
+            if fire(cmd, Key::Minus) {
+                out.push(Action::Zoom {
+                    tab: None,
+                    steps: -1.0,
+                });
+            }
+            if fire(cmd, Key::Num0) {
+                out.push(Action::ResetZoom(None));
+            }
         }
         if !in_terminal && fire(cmd, Key::B) {
-            out.push(Action::ToggleSidebar);
+            out.push(Action::TogglePanel(Panel::Sidebar));
         }
         if self.view.dialog.is_none() && !self.prompt_pending() {
             self.actions.extend(out);
@@ -306,14 +348,6 @@ impl NexTermApp {
         if self.style_key != Some(key) {
             style::apply(ctx, &self.chrome, &self.settings.appearance);
             self.style_key = Some(key);
-        }
-    }
-
-    fn sync_open_tabs(&mut self) {
-        let ids = self.workspace.session_ids();
-        if ids != self.state.open_sessions {
-            self.state.open_sessions = ids;
-            self.mark_state_dirty();
         }
     }
 
@@ -352,7 +386,7 @@ impl NexTermApp {
             self.state.window = Some([r.width(), r.height()]);
             self.mark_state_dirty();
         }
-        self.sync_open_tabs();
+        self.sync_workspace_state();
         self.persist(ctx, true);
         self.shutdown_connections();
         tracing::info!("shutdown complete");
@@ -419,25 +453,13 @@ impl NexTermApp {
                     self.notify(Level::Success, format!("Created “{name}”"));
                 }
             }
-            Action::OpenSession(id) => {
-                if let Some(protocol) = self.sessions.get(id).map(|s| s.protocol) {
-                    let idx = self.workspace.push(TabKind::Session(id));
-                    self.state.push_recent(id);
-                    self.view.selected_session = Some(id);
-                    self.mark_state_dirty();
-                    // Opening a session connects it; every open makes a new,
-                    // independent connection.
-                    if crate::connections::can_connect(protocol) {
-                        if let Some(tab_id) = self.workspace.tabs().get(idx).map(|t| t.id) {
-                            self.connect_tab(tab_id);
-                        }
-                    }
-                }
-            }
+            // Opening a session connects it in a new tab; every open makes a
+            // new, independent connection.
+            Action::OpenSession(id) => self.open_session_in(id, None),
             Action::Connect(tab_id) => self.connect_tab(tab_id),
             Action::Disconnect(tab_id) => self.disconnect_tab(tab_id),
             Action::ForgetHostKeyAndReconnect(tab_id) => self.forget_host_key_and_reconnect(tab_id),
-            Action::OpenLocalShell => self.open_local_shell(),
+            Action::OpenLocalShell => self.open_local_shell_in(None),
             Action::ToggleFiles(tab_id) => self.toggle_file_manager(tab_id),
             Action::Find(tab_id) => self.open_find(tab_id),
             Action::ClearTerminal(tab_id) => self.clear_terminal(tab_id),
@@ -538,33 +560,44 @@ impl NexTermApp {
             Action::OpenThemes => {
                 self.workspace.open(TabKind::Themes);
             }
-            Action::NewTab => {
-                // Duplicate the active session tab, otherwise open the
-                // selected session, otherwise the welcome page.
-                let target = match self.workspace.active().map(|t| &t.kind) {
-                    Some(TabKind::Session(id)) => Some(*id),
-                    _ => self.view.selected_session,
-                };
-                match target {
-                    Some(id) if self.sessions.contains(id) => self.apply(Action::OpenSession(id)),
-                    _ => {
-                        self.workspace.open(TabKind::Welcome);
-                    }
-                }
-            }
-            Action::ActivateTab(i) => self.workspace.activate(i),
-            Action::CloseTab(i) => {
-                self.workspace.close(i);
-            }
-            Action::CloseActiveTab => {
-                let i = self.workspace.active_index();
-                self.workspace.close(i);
-            }
-            Action::CloseOtherTabs(i) => self.workspace.close_others(i),
-            Action::NextTab => self.workspace.next(),
-            Action::PrevTab => self.workspace.prev(),
-            Action::SetSplit(dir) => self.workspace.set_split(dir),
-            Action::OpenInSplit(i, dir) => self.workspace.open_in_split(i, dir),
+            a @ (Action::NewTab
+            | Action::OpenSessionIn { .. }
+            | Action::OpenLocalShellIn(_)
+            | Action::QuickConnect { .. }
+            | Action::DuplicateTab(_)
+            | Action::ReopenClosedTab
+            | Action::ActivateTab(_)
+            | Action::ActivatePosition(_)
+            | Action::CloseTab(_)
+            | Action::CloseActiveTab
+            | Action::RequestCloseTabs(_)
+            | Action::RequestCloseOthers(_)
+            | Action::RequestCloseRight(_)
+            | Action::RequestReconnect(_)
+            | Action::CloseTabs(_)
+            | Action::HideTab(_)
+            | Action::ShowTabs(_)
+            | Action::ShowAllTabs
+            | Action::ManageHiddenTabs
+            | Action::OpenTabSwitcher
+            | Action::MoveTab { .. }
+            | Action::SetPinned(..)
+            | Action::RequestRenameTab(_)
+            | Action::RenameTab(..)
+            | Action::CopyConnectionDetails(_)
+            | Action::NextTab
+            | Action::PrevTab
+            | Action::SetSplit(_)
+            | Action::OpenInSplit(..)
+            | Action::FocusOtherPane
+            | Action::ClosePane(_)
+            | Action::ToggleMaximizePane
+            | Action::ResetLayout
+            | Action::RestoreDefaultLayout
+            | Action::TogglePanel(_)
+            | Action::ToggleFullscreen
+            | Action::Zoom { .. }
+            | Action::ResetZoom(_)) => self.apply_workspace(a),
             Action::SetGlobalTheme(id) => {
                 if self.themes.get(&id).is_some() {
                     self.settings.terminal.default_theme = id;
@@ -637,19 +670,6 @@ impl NexTermApp {
                         Err(e) => self.notify(Level::Error, format!("Theme export failed: {e}")),
                     }
                 }
-            }
-            Action::AdjustFontSize(delta) => {
-                let t = &mut self.settings.terminal;
-                t.font_size = (t.font_size + delta).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
-                self.mark_settings_dirty();
-            }
-            Action::ResetFontSize => {
-                self.settings.terminal.font_size = DEFAULT_FONT_SIZE;
-                self.mark_settings_dirty();
-            }
-            Action::ToggleSidebar => {
-                self.settings.appearance.show_sidebar = !self.settings.appearance.show_sidebar;
-                self.mark_settings_dirty();
             }
             Action::ImportBackup => self.import_backup(),
             Action::ImportWindTermFolder => self.import_windterm_folder(),
@@ -867,10 +887,11 @@ impl NexTermApp {
     }
 }
 
-impl eframe::App for NexTermApp {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+impl NexTermApp {
+    /// One frame of the whole window. `eframe` calls it through
+    /// [`eframe::App::ui`]; tests call it directly on a headless context.
+    pub fn run_frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        self.view.frame_cpu_ms = frame.info().cpu_usage.map(|s| s * 1000.0);
         if self.view.startup_time.is_none() {
             self.view.startup_time = crate::STARTED.get().map(|t| t.elapsed());
             if let Some(t) = self.view.startup_time {
@@ -896,7 +917,10 @@ impl eframe::App for NexTermApp {
 
             let modal = self.view.dialog.is_some()
                 || self.view.vault_dialog.is_some()
-                || self.prompt_pending();
+                || self.prompt_pending()
+                || self.view.hidden_tabs.is_some()
+                || self.view.tab_switcher.is_some();
+            crate::ui::menu_bar::show(ui, self, modal);
             if self.settings.appearance.show_toolbar {
                 toolbar::show(ui, self, modal);
             }
@@ -909,6 +933,7 @@ impl eframe::App for NexTermApp {
             tabs::show(ui, self, modal);
 
             dialogs::show(&ctx, self);
+            crate::ui::tab_dialogs::show(&ctx, self);
             crate::ui::security_view::show(&ctx, self);
             if self.view.vault_dialog.is_none() {
                 conn_prompt::show(&ctx, self);
@@ -920,7 +945,7 @@ impl eframe::App for NexTermApp {
 
         self.process_actions();
         self.prune_terminals();
-        self.sync_open_tabs();
+        self.sync_workspace_state();
         self.persist(&ctx, false);
 
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -938,6 +963,13 @@ impl eframe::App for NexTermApp {
                 self.on_close(&ctx);
             }
         }
+    }
+}
+
+impl eframe::App for NexTermApp {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.view.frame_cpu_ms = frame.info().cpu_usage.map(|s| s * 1000.0);
+        self.run_frame(ui);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

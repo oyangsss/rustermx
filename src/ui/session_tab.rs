@@ -26,7 +26,7 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
             ui.add_space(80.0);
             ui.label(RichText::new("This session was deleted.").size(16.0));
             if ui.button("Close tab").clicked() {
-                app.actions.push(Action::CloseTab(idx));
+                app.actions.push(Action::CloseTab(tab.id));
             }
         });
         return;
@@ -248,7 +248,11 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
         _ => None,
     };
     let theme = app.theme_for_tab(Some(&tab)).clone();
-    let term_settings = app.settings.terminal.clone();
+    let mut term_settings = app.settings.terminal.clone();
+    // Per-tab zoom (or the default size).
+    term_settings.font_size = app.font_size_for(&tab);
+    let font_px = term_settings.font_size;
+    let zoom_controls = term_settings.zoom.show_controls;
     let Some(term) = app.terminals.get(&tab.id) else {
         if tab.kind == TabKind::LocalShell {
             ui.vertical_centered(|ui| {
@@ -276,6 +280,9 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
     // Plain top-down flow (no nested panels): header, optional banner, then
     // the terminal takes the remaining space.
     ui.spacing_mut().item_spacing.y = 0.0;
+    let pane = ui.max_rect();
+    // In a narrow pane (split view) the header keeps only the essentials.
+    let compact = pane.width() < 900.0;
     egui::Frame::NONE
         .fill(chrome.toolbar_bg)
         .inner_margin(egui::Margin::symmetric(10, 4))
@@ -286,15 +293,18 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                 match &session {
                     Some(s) => {
                         protocol_badge(ui, s.protocol);
-                        ui.label(RichText::new(&s.name).strong());
-                        ui.label(RichText::new(s.endpoint()).color(chrome.text_dim));
+                        ui.label(RichText::new(&s.name).strong())
+                            .on_hover_text(s.endpoint());
+                        if !compact {
+                            ui.label(RichText::new(s.endpoint()).color(chrome.text_dim));
+                        }
                     }
                     None => {
                         protocol_badge(ui, Protocol::LocalShell);
                         ui.label(RichText::new("Local shell").strong());
                     }
                 }
-                if let Some(t) = &title {
+                if let Some(t) = title.as_ref().filter(|_| !compact) {
                     ui.add(
                         egui::Label::new(RichText::new(format!("— {t}")).color(chrome.text_dim))
                             .truncate(),
@@ -302,8 +312,9 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if state.is_open() {
+                        let text = if compact { "⏹" } else { "⏹ Disconnect" };
                         if ui
-                            .button("⏹ Disconnect")
+                            .button(text)
                             .on_hover_text("Close this connection")
                             .clicked()
                         {
@@ -322,8 +333,9 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                         .is_some_and(|s| s.protocol == Protocol::Ssh)
                     {
                         let shown = app.sftp_visible(tab.id);
+                        let text = if compact { "📁" } else { "📁 Files" };
                         if ui
-                            .selectable_label(shown, "📁 Files")
+                            .selectable_label(shown, text)
                             .on_hover_text("Show or hide the SFTP file manager (Ctrl+Shift+E)")
                             .clicked()
                         {
@@ -342,21 +354,29 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                                     "This session's output is being written to a log file",
                                 );
                         }
-                        tab_theme_picker(
-                            ui,
-                            app,
-                            tab.id,
-                            tab.theme_override.clone(),
-                            session.as_ref().and_then(|s| s.theme.clone()),
-                        );
-                        ui.label(
-                            RichText::new(format!("{}×{}", size.cols, size.rows))
-                                .size(11.0)
-                                .color(chrome.text_dim),
-                        );
+                        if zoom_controls {
+                            zoom_controls_ui(ui, app, tab.id, font_px);
+                        }
+                        if !compact {
+                            tab_theme_picker(
+                                ui,
+                                app,
+                                tab.id,
+                                tab.theme_override.clone(),
+                                session.as_ref().and_then(|s| s.theme.clone()),
+                            );
+                            ui.label(
+                                RichText::new(format!("{}×{}", size.cols, size.rows))
+                                    .size(11.0)
+                                    .color(chrome.text_dim),
+                            );
+                        }
                     }
-                    ui.add(egui::Label::new(RichText::new(&status).color(dot)).truncate());
-                    ui.label(RichText::new("⏺").size(10.0).color(dot));
+                    if !compact {
+                        ui.add(egui::Label::new(RichText::new(&status).color(dot)).truncate());
+                    }
+                    ui.label(RichText::new("⏺").size(10.0).color(dot))
+                        .on_hover_text(format!("{status} · {}×{}", size.cols, size.rows));
                 });
             });
         });
@@ -430,7 +450,8 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
     }
 
     let fm_visible = files_only || app.file_managers.get(&tab.id).is_some_and(|f| f.visible);
-    let area = ui.available_rect_before_wrap();
+    // Never wider than the pane, even if a header row overflowed.
+    let area = ui.available_rect_before_wrap().intersect(pane);
     ui.allocate_rect(area, egui::Sense::hover());
 
     let (term_rect, fm_rect) = if !fm_visible {
@@ -509,6 +530,13 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
             if out.focused {
                 app.view.terminal_focused = true;
             }
+            if out.zoom_steps != 0 {
+                app.actions.push(Action::Zoom {
+                    tab: Some(tab.id),
+                    steps: out.zoom_steps as f32,
+                });
+            }
+            super::tab_dialogs::zoom_flash(ui, app, tab.id, r);
             use super::terminal_view::TerminalRequest as R;
             match out.request {
                 Some(R::Find) => app.actions.push(Action::Find(tab.id)),
@@ -522,6 +550,44 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
     if let Some(r) = fm_rect {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt("fm_area"));
         show_file_manager(&mut child, app, tab.id);
+    }
+}
+
+/// `[-] 14 px [+] ⟲` in a terminal header (drawn right to left).
+fn zoom_controls_ui(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64, px: f32) {
+    let chrome = app.chrome;
+    let small = |t: &str| egui::Button::new(RichText::new(t).size(11.5)).frame(false);
+    if ui
+        .add(small("⟲"))
+        .on_hover_text("Reset zoom (Ctrl+0)")
+        .clicked()
+    {
+        app.actions.push(Action::ResetZoom(Some(tab_id)));
+    }
+    if ui
+        .add(small("+"))
+        .on_hover_text("Zoom in (Ctrl+= or Ctrl+wheel up)")
+        .clicked()
+    {
+        app.actions.push(Action::Zoom {
+            tab: Some(tab_id),
+            steps: 1.0,
+        });
+    }
+    ui.label(
+        RichText::new(format!("{px:.0} px"))
+            .size(11.0)
+            .color(chrome.text_dim),
+    );
+    if ui
+        .add(small("−"))
+        .on_hover_text("Zoom out (Ctrl+- or Ctrl+wheel down)")
+        .clicked()
+    {
+        app.actions.push(Action::Zoom {
+            tab: Some(tab_id),
+            steps: -1.0,
+        });
     }
 }
 
@@ -587,6 +653,7 @@ fn show_file_manager(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64) {
         transfers: &mut app.transfers,
         settings: &app.settings.sftp,
         chrome: app.chrome,
+        show_queue: app.settings.appearance.show_transfer_queue,
     };
     let out = fm.show(ui, &mut fc);
     if out.request_sftp {

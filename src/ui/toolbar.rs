@@ -32,7 +32,8 @@ pub fn show(ui: &mut egui::Ui, app: &mut NexTermApp, modal: bool) {
                     .on_hover_text("Toggle sidebar (Ctrl+B)")
                     .clicked()
                 {
-                    app.actions.push(Action::ToggleSidebar);
+                    app.actions
+                        .push(Action::TogglePanel(super::actions::Panel::Sidebar));
                 }
                 widgets::logo(ui, 22.0, &chrome);
                 ui.label(RichText::new("NexTerm").strong().size(14.0));

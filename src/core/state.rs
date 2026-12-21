@@ -2,6 +2,7 @@
 //! sessions, window size. Kept apart from settings because it changes often
 //! and is not something the user edits.
 
+use crate::core::workspace::WorkspaceSnapshot;
 use crate::session::manager::SessionSort;
 use crate::utils::fs::{read_optional, write_atomic};
 use anyhow::Result;
@@ -10,6 +11,9 @@ use std::path::Path;
 use uuid::Uuid;
 
 pub const MAX_RECENT: usize = 15;
+/// 2: `workspace` (tab order, hidden / pinned tabs, zoom, split) added;
+/// `open_sessions` is still written for older versions.
+pub const STATE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -17,6 +21,9 @@ pub struct PersistedState {
     pub version: u32,
     /// Session ids of the tabs open at shutdown, in order.
     pub open_sessions: Vec<Uuid>,
+    /// The whole tab layout at shutdown (version 2). Absent in files written
+    /// by older versions, which then restore from `open_sessions`.
+    pub workspace: Option<WorkspaceSnapshot>,
     /// Most recent first.
     pub recent: Vec<Uuid>,
     pub sort: SessionSort,
@@ -34,7 +41,9 @@ impl PersistedState {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        write_atomic(path, serde_json::to_string_pretty(self)?.as_bytes())
+        let mut this = self.clone();
+        this.version = STATE_VERSION;
+        write_atomic(path, serde_json::to_string_pretty(&this)?.as_bytes())
     }
 
     pub fn push_recent(&mut self, id: Uuid) {
@@ -52,6 +61,15 @@ impl PersistedState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_state_files_without_a_workspace_still_load() {
+        let id = Uuid::new_v4();
+        let json = format!(r#"{{"version":0,"open_sessions":["{id}"],"recent":[]}}"#);
+        let s: PersistedState = serde_json::from_str(&json).unwrap();
+        assert_eq!(s.open_sessions, vec![id]);
+        assert!(s.workspace.is_none());
+    }
 
     #[test]
     fn recent_is_bounded_and_deduplicated() {

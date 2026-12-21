@@ -183,6 +183,15 @@ fn general(ui: &mut Ui, app: &mut NexTermApp) {
             StartupBehavior::label,
         );
         ui.end_row();
+        ui.label("New tab opens");
+        enum_combo(
+            ui,
+            "new_tab",
+            &mut g.new_tab,
+            NewTabBehavior::ALL,
+            NewTabBehavior::label,
+        );
+        ui.end_row();
         ui.label("Language");
         egui::ComboBox::from_id_salt("lang")
             .selected_text("English")
@@ -212,6 +221,7 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
     let chrome_dim = app.chrome.text_dim;
     let scrollback_before = app.settings.terminal.scrollback_lines;
     let mut font_changed = false;
+    let mut reset_tab_zoom = false;
     let t = &mut app.settings.terminal;
     form(ui, "set_terminal", |ui| {
         ui.label("Font");
@@ -259,12 +269,67 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
             );
             ui.end_row();
         }
-        ui.label("Font size");
+        ui.label("Default font size");
         ui.add(
             egui::Slider::new(&mut t.font_size, MIN_FONT_SIZE..=MAX_FONT_SIZE)
                 .step_by(0.5)
                 .suffix(" px"),
         );
+        ui.end_row();
+        ui.label("Zoom range");
+        ui.horizontal(|ui| {
+            let z = &mut t.zoom;
+            ui.add(
+                egui::DragValue::new(&mut z.min)
+                    .range(MIN_FONT_SIZE..=MAX_FONT_SIZE)
+                    .prefix("min ")
+                    .suffix(" px"),
+            );
+            ui.add(
+                egui::DragValue::new(&mut z.max)
+                    .range(MIN_FONT_SIZE..=MAX_FONT_SIZE)
+                    .prefix("max ")
+                    .suffix(" px"),
+            );
+            ui.add(
+                egui::DragValue::new(&mut z.step)
+                    .range(0.5..=8.0)
+                    .speed(0.1)
+                    .prefix("step ")
+                    .suffix(" px"),
+            );
+        });
+        ui.end_row();
+        ui.label("Zoom with");
+        ui.vertical(|ui| {
+            ui.checkbox(
+                &mut t.zoom.mouse_wheel,
+                "Ctrl + mouse wheel over a terminal",
+            );
+            ui.checkbox(&mut t.zoom.keyboard, "Ctrl + =  /  Ctrl + -  /  Ctrl + 0");
+            ui.checkbox(
+                &mut t.zoom.show_controls,
+                "Zoom buttons in the terminal header",
+            );
+        });
+        ui.end_row();
+        ui.label("Zoom applies to");
+        enum_combo(
+            ui,
+            "zoom_scope",
+            &mut t.zoom.scope,
+            ZoomScope::ALL,
+            ZoomScope::label,
+        );
+        ui.end_row();
+        ui.label("");
+        if ui
+            .button("Reset every tab to the default size")
+            .on_hover_text("Clears the per-tab zoom of all open tabs")
+            .clicked()
+        {
+            reset_tab_zoom = true;
+        }
         ui.end_row();
         ui.label("Line height");
         ui.add(egui::Slider::new(&mut t.line_height, 1.0..=2.0).step_by(0.05));
@@ -337,6 +402,10 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
             app.settings.terminal.font_family = super::fonts::BUILTIN.into();
             app.notify(Level::Error, format!("Terminal font: {e}"));
         }
+    }
+    if reset_tab_zoom {
+        let size = app.settings.terminal.font_size;
+        app.set_default_font_size(size);
     }
     if app.settings.terminal.scrollback_lines != scrollback_before {
         app.apply_scrollback();
@@ -505,8 +574,13 @@ fn appearance(ui: &mut Ui, app: &mut NexTermApp) {
         ui.end_row();
         ui.label("Panels");
         ui.vertical(|ui| {
-            ui.checkbox(&mut a.show_sidebar, "Sidebar");
+            ui.checkbox(&mut a.show_sidebar, "Session explorer (sidebar)");
             ui.checkbox(&mut a.show_toolbar, "Toolbar");
+            ui.checkbox(&mut a.show_tab_bar, "Terminal tab bar");
+            ui.checkbox(
+                &mut a.show_transfer_queue,
+                "Transfer queue in the file manager",
+            );
             ui.checkbox(&mut a.show_status_bar, "Status bar");
             ui.checkbox(&mut a.compact_sidebar, "Compact session list");
             ui.checkbox(
@@ -514,6 +588,21 @@ fn appearance(ui: &mut Ui, app: &mut NexTermApp) {
                 "Show memory usage in the status bar",
             );
         });
+        ui.end_row();
+        ui.label("Workspace");
+        ui.vertical(|ui| {
+            ui.checkbox(&mut a.tab_drag_and_drop, "Reorder tabs by dragging");
+            ui.checkbox(&mut a.split_terminals, "Allow split view");
+        });
+        ui.end_row();
+        ui.label("Default layout");
+        enum_combo(
+            ui,
+            "default_layout",
+            &mut a.default_layout,
+            LayoutPreset::ALL,
+            LayoutPreset::label,
+        );
         ui.end_row();
     });
     if a.mode == UiMode::MatchTerminal {

@@ -25,6 +25,7 @@ pub mod terminal;
 pub mod themes;
 pub mod ui;
 pub mod utils;
+pub mod workspace_ops;
 
 /// Human-readable application name.
 /// When `main` started (for the startup time in Diagnostics).

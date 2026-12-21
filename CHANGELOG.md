@@ -4,6 +4,42 @@ All notable changes to NexTerm are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- **New Tab no longer duplicates the active session.** It used to open (and
+  connect) a second copy of the current SSH tab, asking for authentication
+  again. It now opens an empty landing page (local terminal, saved session,
+  new SSH session, quick connect); nothing connects until you choose.
+
+### Added
+- **View menu** in a new menu bar: Panels (session explorer, toolbar, tab
+  bar, SFTP file manager, transfer queue, status bar), Terminal (zoom, full
+  screen), Workspace (single / vertical / horizontal split, reset and default
+  layout) and Tabs (show all, hide, manage hidden tabs, switcher, duplicate,
+  reopen closed, close others).
+- **Hidden tabs:** hide a tab without disconnecting; a manager lists, restores
+  and closes hidden tabs, one or several at a time.
+- **Tab bar:** drag to reorder, pin, rename (double-click), middle-click to
+  close, a context menu (reconnect, duplicate, hide, move to split, copy
+  connection details, close others / to the right), status dots, a
+  searchable tab switcher (Ctrl+Shift+P) and an overflow button. Closing
+  connected tabs in bulk asks first; Ctrl+Shift+R reopens a closed tab.
+- **Split view:** resizable two-pane layout, maximize / close pane, focus the
+  other pane (Ctrl+Shift+O), drop a dragged tab into a split.
+- **Terminal zoom:** Ctrl+mouse wheel, Ctrl+= / Ctrl+- / Ctrl+0 and header
+  buttons; per tab by default or global; configurable range and step; a
+  short "Terminal zoom: 16 px" notice. The PTY is resized; nothing reconnects.
+- Settings: *New tab opens*, Workspace options (tab bar, transfer queue, tab
+  dragging, split view, default layout) and Zoom options.
+- The workspace (tab order, titles, pinned, hidden, split, per-tab zoom) is
+  restored on start-up when *On startup* restores tabs, without reconnecting.
+
+### Changed
+- `state.json` is now version 2 (adds a `workspace` snapshot); version 1
+  files still load. Settings gained new fields with defaults; older files
+  load unchanged.
+
 ## [0.1.0] — first public preview
 
 ### Added

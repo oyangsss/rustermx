@@ -127,6 +127,7 @@ fn rebuild(ctx: &egui::Context) {
         .insert(FontFamily::Name(TERMINAL_FAMILY.into()), chain);
     drop(state);
     ctx.set_fonts(defs);
+    ctx.data_mut(|d| d.insert_temp(installed_id(), true));
     ctx.request_repaint();
 }
 
@@ -143,7 +144,7 @@ pub fn set_terminal_font(ctx: &egui::Context, choice: &str) -> Result<(), String
             _ => false,
         };
         // The family must exist before the first frame, so always build once.
-        if unchanged && state.installed {
+        if unchanged && state.installed && installed_in(ctx) {
             return Ok(());
         }
         state.terminal = match &loaded {
@@ -308,4 +309,15 @@ pub fn font_label(choice: &str) -> String {
     } else {
         choice.to_string()
     }
+}
+
+/// Whether [`rebuild`] ran on this context. The font state above is per
+/// process; this guards the (test-only) case of several egui contexts.
+fn installed_in(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(installed_id()))
+        .unwrap_or(false)
+}
+
+fn installed_id() -> egui::Id {
+    egui::Id::unique("nexterm_terminal_fonts_installed")
 }

@@ -58,6 +58,28 @@ simple_enum!(PanelPosition {
     Bottom => "Below the terminal",
 });
 
+simple_enum!(
+    /// What the New Tab button opens.
+    NewTabBehavior {
+    #[default] Landing => "A new tab page (local shell, saved session, quick connect)",
+    LocalShell => "A local shell",
+});
+
+simple_enum!(
+    /// Whether terminal zoom changes one tab or every terminal.
+    ZoomScope {
+    #[default] PerTab => "Only the terminal being zoomed",
+    Global => "Every terminal tab (changes the default size)",
+});
+
+simple_enum!(
+    /// Layout used by View › Workspace › Restore default layout.
+    LayoutPreset {
+    #[default] Single => "Single view",
+    Vertical => "Split side by side",
+    Horizontal => "Split stacked",
+});
+
 simple_enum!(FtpMode {
     #[default] Passive => "Passive",
     Active => "Active",
@@ -84,6 +106,7 @@ pub struct GeneralSettings {
     pub language: String,
     pub default_download_dir: Option<PathBuf>,
     pub confirm_close_with_connections: bool,
+    pub new_tab: NewTabBehavior,
 }
 
 impl Default for GeneralSettings {
@@ -93,6 +116,7 @@ impl Default for GeneralSettings {
             language: "en".into(),
             default_download_dir: None,
             confirm_close_with_connections: true,
+            new_tab: NewTabBehavior::Landing,
         }
     }
 }
@@ -114,6 +138,7 @@ pub struct TerminalSettings {
     pub default_theme: String,
     pub background_opacity: f32,
     pub encoding: String,
+    pub zoom: ZoomSettings,
 }
 
 impl Default for TerminalSettings {
@@ -132,13 +157,61 @@ impl Default for TerminalSettings {
             default_theme: DEFAULT_THEME_ID.into(),
             background_opacity: 1.0,
             encoding: "UTF-8".into(),
+            zoom: ZoomSettings::default(),
         }
     }
 }
 
+/// Hard limits for any terminal font size; the user's zoom range
+/// ([`ZoomSettings`]) lies within them.
 pub const MIN_FONT_SIZE: f32 = 8.0;
 pub const MAX_FONT_SIZE: f32 = 40.0;
 pub const DEFAULT_FONT_SIZE: f32 = 14.0;
+
+/// Terminal zoom: Ctrl + mouse wheel, Ctrl+= / Ctrl+- / Ctrl+0, and the
+/// zoom buttons in a terminal tab's header.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ZoomSettings {
+    pub min: f32,
+    pub max: f32,
+    pub step: f32,
+    pub mouse_wheel: bool,
+    pub keyboard: bool,
+    pub scope: ZoomScope,
+    /// The [-] 14 px [+] controls in the terminal header.
+    pub show_controls: bool,
+}
+
+impl Default for ZoomSettings {
+    fn default() -> Self {
+        Self {
+            min: 8.0,
+            max: 32.0,
+            step: 1.0,
+            mouse_wheel: true,
+            keyboard: true,
+            scope: ZoomScope::PerTab,
+            show_controls: true,
+        }
+    }
+}
+
+impl ZoomSettings {
+    pub fn clamp(&self, size: f32) -> f32 {
+        if size.is_finite() {
+            size.clamp(self.min, self.max)
+        } else {
+            DEFAULT_FONT_SIZE.clamp(self.min, self.max)
+        }
+    }
+
+    /// `size` changed by `steps` zoom steps, rounded to the step grid.
+    pub fn zoomed(&self, size: f32, steps: f32) -> f32 {
+        let raw = size + steps * self.step;
+        self.clamp((raw / self.step).round() * self.step)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -222,6 +295,12 @@ pub struct AppearanceSettings {
     pub show_status_bar: bool,
     pub compact_sidebar: bool,
     pub show_memory_in_status: bool,
+    pub show_tab_bar: bool,
+    /// The transfer list at the bottom of file managers.
+    pub show_transfer_queue: bool,
+    pub tab_drag_and_drop: bool,
+    pub split_terminals: bool,
+    pub default_layout: LayoutPreset,
 }
 
 impl Default for AppearanceSettings {
@@ -236,6 +315,11 @@ impl Default for AppearanceSettings {
             show_status_bar: true,
             compact_sidebar: false,
             show_memory_in_status: false,
+            show_tab_bar: true,
+            show_transfer_queue: true,
+            tab_drag_and_drop: true,
+            split_terminals: true,
+            default_layout: LayoutPreset::Single,
         }
     }
 }
@@ -353,7 +437,15 @@ impl AppSettings {
     pub fn sanitize(&mut self) {
         self.version = SETTINGS_VERSION;
         let t = &mut self.terminal;
+        let z = &mut t.zoom;
+        z.min = finite_or(z.min, 8.0).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+        z.max = finite_or(z.max, 32.0).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+        z.step = finite_or(z.step, 1.0).clamp(0.5, 8.0);
         t.font_size = finite_or(t.font_size, DEFAULT_FONT_SIZE).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+        // A size saved before the zoom range existed widens the range rather
+        // than being shrunk.
+        z.min = z.min.min(t.font_size);
+        z.max = z.max.max(t.font_size).max(z.min + 1.0);
         t.line_height = finite_or(t.line_height, 1.25).clamp(1.0, 2.0);
         t.scrollback_lines = t.scrollback_lines.clamp(100, 200_000);
         t.background_opacity = finite_or(t.background_opacity, 1.0).clamp(0.3, 1.0);

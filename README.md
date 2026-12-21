@@ -84,11 +84,19 @@ passwords, keys, passphrases or tokens.
 |---|---|
 | Ctrl+N | New SSH session |
 | Ctrl+K | Search sessions |
-| Ctrl+Shift+T / Ctrl+Shift+W | New tab / close tab |
+| Ctrl+Shift+T | New tab (an empty page: local terminal, saved session or quick connect; nothing connects by itself) |
+| Ctrl+Shift+W (Ctrl+W outside a terminal) | Close tab |
+| Ctrl+Shift+R | Reopen the last closed tab (connects again) |
+| Ctrl+Shift+D | Duplicate tab (a new, independent connection) |
+| Ctrl+Shift+H | Hide tab (it stays connected; View › Tabs shows it again) |
+| Ctrl+Shift+P | Switch to tab… (searchable list, hidden tabs included) |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Ctrl+1 … Ctrl+8, Ctrl+9 (outside a terminal) | Go to tab 1 … 8, last tab |
+| Ctrl+Shift+O | Focus the other split pane |
+| F11 | Full screen |
 | Ctrl+B | Toggle sidebar |
 | Ctrl+, | Settings |
-| Ctrl+= / Ctrl+- / Ctrl+0 | Terminal font size |
+| Ctrl+= / Ctrl+- / Ctrl+0, Ctrl+mouse wheel | Terminal zoom in / out / reset (per tab by default) |
 | Ctrl+Shift+E | Show / hide the file manager of an SSH tab |
 | Ctrl+Shift+F (Ctrl+F outside a terminal) | Find in terminal output; Enter = older match, Shift+Enter = newer, Esc closes |
 

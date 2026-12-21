@@ -72,13 +72,6 @@ impl NexTermApp {
     }
 
     /// Opens a new tab with a local shell.
-    pub fn open_local_shell(&mut self) {
-        let idx = self.workspace.push(TabKind::LocalShell);
-        if let Some(tab_id) = self.workspace.tabs().get(idx).map(|t| t.id) {
-            self.connect_tab(tab_id);
-        }
-    }
-
     fn within_session_limit(&mut self, tab_id: u64) -> bool {
         let max = self.settings.performance.max_active_sessions as usize;
         let open = self

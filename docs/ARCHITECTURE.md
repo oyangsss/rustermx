@@ -21,8 +21,9 @@ nexterm (lib)                    nexterm (bin: src/main.rs)
 ├── core/                        logging, paths, Bootstrap, eframe::run_native
 │   ├── session.rs     SessionConfig, Protocol, AuthMethod, CredentialState, groups
 │   ├── settings.rs    AppSettings (TOML), sanitize()
-│   ├── state.rs       PersistedState (open tabs, recents, window geometry)
-│   ├── workspace.rs   tabs, split view (pure data, unit-tested)
+│   ├── state.rs       PersistedState v2 (workspace snapshot, recents, window)
+│   ├── workspace.rs   tabs by id: order, pinned/hidden, split panes, closed-tab
+│   │                  history, snapshots (pure data, unit-tested)
 │   └── event.rs       EventBus: bounded channel from workers to the UI
 ├── session/
 │   ├── manager.rs     SessionStore: CRUD, groups, search, sort, sessions.json
@@ -65,6 +66,26 @@ and the diagnostics window (1 s, only while open). Measured idle CPU of the rele
 build: 0 ms over 20 s. A focused terminal with cursor blink on adds one repaint per
 blink phase; terminal output repaints only when bytes arrive.
 
+
+### 3.1.1 Tabs, panes and connections
+A tab is identified by a `u64` id that never changes; its position, pinned
+and hidden flags, title and zoom live in `core::workspace::Workspace`.
+Terminals, file managers and transfers are keyed by that id
+(`NexTermApp::terminals`), and `prune_terminals` drops a connection only when
+its tab leaves the workspace. So reordering, hiding (`hidden_at` is set, the
+tab stays in the list) and moving a tab into a split pane change the
+workspace model only; no connection is opened or closed. New Tab creates a
+`TabKind::NewTab` landing tab; only an explicit choice there (or Duplicate /
+Reopen closed tab) starts a connection. Tab actions are applied in
+`workspace_ops.rs`.
+
+The split view is two panes: the focused pane shows the active tab, the
+other shows `Split::other`. Each pane draws its own terminal, which computes
+its rows and columns from its rectangle and per-tab font size and sends a PTY
+resize when they change; zoom therefore costs one resize message, never a
+reconnect. `NexTermApp::run_frame` is the whole frame, so the integration
+tests (`tests/workspace_integration.rs`) run the real app headless against an
+in-process SSH server and count connections and window-change requests.
 ### 3.2 Background work (Phase 2)
 A single multi-threaded **Tokio runtime** (`ssh::runtime()`, 2 workers named
 `nexterm-net`) is created lazily on the first connection, so startup cost is
@@ -326,7 +347,7 @@ click; entries in `~/.ssh/known_hosts` are never edited.
 |---|---|---|
 | `settings.toml` | TOML, every field `#[serde(default)]`, clamped by `sanitize()` | debounced |
 | `sessions.json` | `nexterm.sessions` v1 (see FORMATS.md) | on change |
-| `data/state.json` | open tabs, recents, sort, window geometry | debounced + on exit |
+| `data/state.json` | `version: 2`: workspace snapshot (tab kinds, order, titles, pinned, hidden-since, per-tab zoom, split), recents, sort, window geometry. Version 1 files (a list of open session ids) still load. No connection or auth state is stored. | debounced + on exit |
 | `themes/*.json` | one `TerminalTheme` per file | on save |
 | `known_hosts` | OpenSSH format | when the user trusts a host key |
 

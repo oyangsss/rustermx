@@ -33,6 +33,7 @@ const MAX_WHEEL_LINES: i32 = 20;
 #[derive(Clone, Default)]
 struct ViewMemory {
     wheel_acc: f32,
+    zoom_acc: f32,
     mouse_down: Option<TermButton>,
     last_cell: Option<(usize, usize)>,
 }
@@ -49,6 +50,8 @@ pub enum TerminalRequest {
 pub struct TerminalOutput {
     pub focused: bool,
     pub request: Option<TerminalRequest>,
+    /// Ctrl+wheel notches this frame (positive = zoom in).
+    pub zoom_steps: i32,
 }
 
 struct Palette<'a> {
@@ -475,11 +478,41 @@ pub fn show(
     }
 
     // ----- wheel ----------------------------------------------------------------
+    // Ctrl+wheel zooms (when enabled) instead of scrolling; the caller
+    // applies the change, so the terminal only sees its new size.
+    let mut zoom_steps = 0;
+    if resp.hovered() && ts.zoom.mouse_wheel {
+        let notches: f32 = ui.input(|i| {
+            i.events
+                .iter()
+                .map(|e| match e {
+                    Event::MouseWheel {
+                        unit,
+                        delta,
+                        modifiers,
+                        ..
+                    } if modifiers.command => match unit {
+                        egui::MouseWheelUnit::Point => delta.y / 50.0,
+                        _ => delta.y,
+                    },
+                    _ => 0.0,
+                })
+                .sum()
+        });
+        mem.zoom_acc += notches;
+        let n = mem.zoom_acc.trunc() as i32;
+        if n != 0 {
+            mem.zoom_acc -= n as f32;
+            zoom_steps = n.clamp(-4, 4);
+        }
+    }
     if resp.hovered() {
+        let zoom_wheel = ts.zoom.mouse_wheel;
         let lines: f32 = ui.input(|i| {
             i.events
                 .iter()
                 .map(|e| match e {
+                    Event::MouseWheel { modifiers, .. } if zoom_wheel && modifiers.command => 0.0,
                     Event::MouseWheel { unit, delta, .. } => match unit {
                         egui::MouseWheelUnit::Line => delta.y,
                         egui::MouseWheelUnit::Page => delta.y * rows as f32,
@@ -854,7 +887,11 @@ pub fn show(
     }
     drop(term);
 
-    TerminalOutput { focused, request }
+    TerminalOutput {
+        focused,
+        request,
+        zoom_steps,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -8,6 +8,7 @@ pub mod dialogs;
 pub mod file_manager;
 pub mod fonts;
 pub mod icon;
+pub mod menu_bar;
 pub mod security_view;
 pub mod session_editor;
 pub mod session_tab;
@@ -15,6 +16,7 @@ pub mod settings_view;
 pub mod sidebar;
 pub mod statusbar;
 pub mod style;
+pub mod tab_dialogs;
 pub mod tabs;
 pub mod term_glyphs;
 pub mod terminal_preview;
@@ -60,4 +62,13 @@ pub struct ViewState {
     pub quit_confirmed: bool,
     /// Active tab of the previous frame (to focus a terminal on switch).
     pub last_active_tab: Option<u64>,
+    /// View › Tabs › Manage hidden tabs (open when `Some`).
+    pub hidden_tabs: Option<tab_dialogs::HiddenTabs>,
+    /// The searchable tab switcher (Ctrl+Shift+P, tab overflow menu).
+    pub tab_switcher: Option<tab_dialogs::TabSwitcher>,
+    /// "Terminal zoom: 16 px" shown briefly over a terminal (tab, size, when).
+    pub zoom_flash: Option<(u64, f32, std::time::Instant)>,
+    pub fullscreen: bool,
+    /// Landing page: quick-connect text and session filter.
+    pub landing: tab_dialogs::Landing,
 }

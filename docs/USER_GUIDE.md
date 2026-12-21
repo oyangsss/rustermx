@@ -104,7 +104,42 @@ key and reconnect** in the tab.
 * Find in the output: **Ctrl+Shift+F**.
 * The **…** menu in the tab header can clear the screen, save the output to
   a text file or record a session log.
-* Font, size, cursor and the default colour theme are in Settings › Terminal. **Ctrl+=** / **Ctrl+-** change the font size.
+* Font, size, cursor and the default colour theme are in Settings › Terminal.
+* **Zoom:** hold **Ctrl** and turn the mouse wheel over a terminal, or press
+  **Ctrl+=** / **Ctrl+-** (**Ctrl+0** resets); the **− 14 px + ⟲** buttons in
+  the tab header do the same. Zoom changes only that tab unless Settings ›
+  Terminal › *Zoom applies to* is set to every tab. The range (8–32 px by
+  default), the step and which inputs zoom are set there too. Zooming never
+  reconnects: the remote program is told the new size, and scrollback is kept.
+
+### Tabs, hidden tabs and split view
+
+* **New tab** (**+**, Ctrl+Shift+T) opens an empty page. From there choose a
+  local terminal, a saved session, a new SSH session or *Quick connect*
+  (`user@host:port`, saved in the "Quick connect" group, never with a
+  password). Nothing connects until you choose. Settings › General › *New tab
+  opens* can make it open a local shell instead.
+* **Right-click a tab** for: Reconnect, Rename, Duplicate (a second,
+  independent connection), Pin, Hide, Move to split view, Copy connection
+  details, Close, Close other tabs and Close tabs to the right. Closing several
+  tabs asks first when any of them is connected. Double-click a tab to rename
+  it; middle-click closes it. Drag tabs to reorder them (pinned tabs stay at
+  the front); dropping a tab on the right or bottom third of the work area
+  shows it in a split pane.
+* **Hide** a tab to get it out of the way without disconnecting: its programs
+  keep running and its scrollback is kept. **View › Tabs › Manage hidden
+  tabs** lists hidden tabs with their host, user, protocol, status and when
+  they were hidden, and restores or closes one or several at once.
+* With many tabs, the **⏷** button at the end of the tab bar (or
+  Ctrl+Shift+P) opens a searchable list of every tab.
+* **Split view** (View › Workspace, or the toolbar's *Split*): two panes side
+  by side or stacked, each with its own tab and connection. Drag the bar
+  between them to resize (double-click resets it); each pane has a maximize
+  and a close button. Closing a pane keeps its tab open.
+* **View › Panels** shows or hides the session explorer, toolbar, tab bar,
+  SFTP file manager, transfer queue and status bar. Layout, tab order, pinned
+  and hidden tabs and per-tab zoom are remembered when *On startup* is set to
+  restore tabs; restored tabs are not reconnected until you connect them.
 
 ## 4. File manager (SFTP, FTP, FTPS)
 

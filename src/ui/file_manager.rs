@@ -223,6 +223,8 @@ pub struct FmCtx<'a> {
     pub transfers: &'a mut TransferQueue,
     pub settings: &'a SftpSettings,
     pub chrome: Chrome,
+    /// View › Panels › Transfer queue.
+    pub show_queue: bool,
 }
 
 #[derive(Default)]
@@ -555,7 +557,7 @@ impl FileManager {
             .iter()
             .filter(|j| j.tab_id == fc.tab_id)
             .count();
-        let queue_h = if tab_jobs == 0 {
+        let queue_h = if tab_jobs == 0 || !fc.show_queue {
             0.0
         } else if self.queue_open {
             24.0 + (tab_jobs.min(4) as f32) * QUEUE_ROW_H

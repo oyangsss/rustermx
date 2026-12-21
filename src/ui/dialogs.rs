@@ -64,6 +64,20 @@ pub enum Dialog {
     ConfirmQuit {
         open: usize,
     },
+    /// Closing these tabs would end `live` connections.
+    ConfirmCloseTabs {
+        ids: Vec<u64>,
+        live: usize,
+    },
+    /// Reconnecting this tab ends its live connection first.
+    ConfirmReconnect {
+        id: u64,
+    },
+    /// Rename a tab (empty = back to the session name).
+    RenameTab {
+        id: u64,
+        name: String,
+    },
 }
 
 /// Read-only app state plus the action queue, handed to dialogs.
@@ -198,6 +212,41 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
             }
         }
         Dialog::About => about(ctx, &dc.chrome),
+        Dialog::ConfirmCloseTabs { ids, live } => confirm(
+            ctx,
+            &dc.chrome,
+            &format!("Close {} tab(s)", ids.len()),
+            &format!("{live} of them are connected. Closing them ends those connections."),
+            "Close",
+        )
+        .map_or(Outcome::Keep, |yes| {
+            if yes {
+                dc.actions.push(Action::CloseTabs(std::mem::take(ids)));
+            }
+            Outcome::Close
+        }),
+        Dialog::ConfirmReconnect { id } => confirm(
+            ctx,
+            &dc.chrome,
+            "Reconnect",
+            "This tab is connected. Reconnecting ends the current connection and its running programs.",
+            "Reconnect",
+        )
+        .map_or(Outcome::Keep, |yes| {
+            if yes {
+                dc.actions.push(Action::Connect(*id));
+            }
+            Outcome::Close
+        }),
+        Dialog::RenameTab { id, name } => {
+            text_prompt(ctx, &dc.chrome, "Rename tab", "Name (empty = session name)", name)
+                .map_or(Outcome::Keep, |ok| {
+                    if ok {
+                        dc.actions.push(Action::RenameTab(*id, Some(name.clone())));
+                    }
+                    Outcome::Close
+                })
+        }
         Dialog::ConfirmQuit { open } => confirm(
             ctx,
             &dc.chrome,

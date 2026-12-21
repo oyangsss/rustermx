@@ -56,3 +56,46 @@ fn invalid_file_resets_with_warning() {
     assert_eq!(s, AppSettings::defaults());
     assert!(!path.exists(), "broken file moved aside");
 }
+
+#[test]
+fn zoom_defaults_and_stepping() {
+    let z = AppSettings::defaults().terminal.zoom;
+    assert_eq!((z.min, z.max, z.step), (8.0, 32.0, 1.0));
+    assert!(z.mouse_wheel && z.keyboard);
+    assert_eq!(z.zoomed(14.0, 1.0), 15.0);
+    assert_eq!(z.zoomed(14.0, -3.0), 11.0);
+    assert_eq!(z.zoomed(9.0, -5.0), 8.0, "clamped to the minimum");
+    assert_eq!(z.zoomed(31.0, 5.0), 32.0, "clamped to the maximum");
+    assert_eq!(z.clamp(f32::NAN), 14.0);
+}
+
+#[test]
+fn settings_without_new_fields_still_load() {
+    // A settings file from before tab management / zoom existed.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    std::fs::write(
+        &path,
+        "[terminal]\nfont_size = 20.0\n\n[appearance]\nshow_sidebar = false\n",
+    )
+    .unwrap();
+    let (s, warning) = AppSettings::load(&path);
+    assert!(warning.is_none(), "{warning:?}");
+    assert_eq!(s.terminal.font_size, 20.0);
+    assert!(!s.appearance.show_sidebar);
+    assert!(s.appearance.show_tab_bar && s.appearance.split_terminals);
+    assert_eq!(s.terminal.zoom.max, 32.0);
+}
+
+#[test]
+fn zoom_range_is_repaired() {
+    let mut s = AppSettings::defaults();
+    s.terminal.zoom.min = 40.0;
+    s.terminal.zoom.max = 10.0;
+    s.terminal.zoom.step = 0.0;
+    s.terminal.font_size = 50.0;
+    s.sanitize();
+    let z = &s.terminal.zoom;
+    assert!(z.min <= z.max && z.step > 0.0);
+    assert!(z.min <= s.terminal.font_size && s.terminal.font_size <= z.max);
+}

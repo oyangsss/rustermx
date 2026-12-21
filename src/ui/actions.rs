@@ -9,6 +9,18 @@ use crate::session::exporter::{ExportBundle, ExportSelection, ImportOptions};
 use crate::themes::palette::TerminalTheme;
 use uuid::Uuid;
 
+/// Parts of the window that View › Panels shows and hides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    Sidebar,
+    Toolbar,
+    TabBar,
+    StatusBar,
+    /// The file manager of the active SSH tab.
+    FileManager,
+    TransferQueue,
+}
+
 pub enum Action {
     // sessions
     NewSession {
@@ -50,19 +62,70 @@ pub enum Action {
     RenameGroup(String, String),
     RequestDeleteGroup(String),
     DeleteGroup(String),
-    // tabs
+    // tabs (keyed by tab id, which stays valid when tabs move or hide)
     OpenWelcome,
     OpenSettings,
     OpenThemes,
+    /// A new, empty tab (the landing page). Never opens or copies a
+    /// connection.
     NewTab,
-    ActivateTab(usize),
-    CloseTab(usize),
+    /// Shows a saved session in the landing tab `tab` (or a new tab) and
+    /// connects it.
+    OpenSessionIn {
+        session: Uuid,
+        tab: Option<u64>,
+    },
+    /// Starts a local shell in the landing tab `tab` (or a new tab).
+    OpenLocalShellIn(Option<u64>),
+    /// `user@host[:port]`: finds or creates a session in the "Quick connect"
+    /// group and opens it in `tab` (or a new tab).
+    QuickConnect {
+        target: String,
+        tab: Option<u64>,
+    },
+    /// A second tab with the same session and its own new connection.
+    DuplicateTab(u64),
+    ReopenClosedTab,
+    ActivateTab(u64),
+    /// Focus the n-th visible tab (`usize::MAX` = last).
+    ActivatePosition(usize),
+    CloseTab(u64),
     CloseActiveTab,
-    CloseOtherTabs(usize),
+    /// "Close other tabs" / "Close tabs to the right" of this tab (visible,
+    /// unpinned), asking first if any of them is connected.
+    RequestCloseOthers(u64),
+    RequestCloseRight(u64),
+    /// Reconnect a tab, asking first if it is still connected.
+    RequestReconnect(u64),
+    /// Close these tabs, asking first if any of them is connected.
+    RequestCloseTabs(Vec<u64>),
+    CloseTabs(Vec<u64>),
+    HideTab(u64),
+    ShowTabs(Vec<u64>),
+    ShowAllTabs,
+    ManageHiddenTabs,
+    OpenTabSwitcher,
+    MoveTab {
+        id: u64,
+        to: usize,
+    },
+    SetPinned(u64, bool),
+    RequestRenameTab(u64),
+    RenameTab(u64, Option<String>),
+    CopyConnectionDetails(u64),
     NextTab,
     PrevTab,
     SetSplit(Option<SplitDir>),
-    OpenInSplit(usize, SplitDir),
+    /// Show this tab in the other split pane (moved, not copied).
+    OpenInSplit(u64, SplitDir),
+    FocusOtherPane,
+    /// Close one pane of the split; its tab stays open.
+    ClosePane(u64),
+    ToggleMaximizePane,
+    ResetLayout,
+    RestoreDefaultLayout,
+    TogglePanel(Panel),
+    ToggleFullscreen,
     // themes & appearance
     SetGlobalTheme(String),
     SetTabTheme(u64, Option<String>),
@@ -70,9 +133,13 @@ pub enum Action {
     DeleteCustomTheme(String),
     ImportThemeFile,
     ExportTheme(String),
-    AdjustFontSize(f32),
-    ResetFontSize,
-    ToggleSidebar,
+    /// Terminal zoom by `steps` zoom steps, for a tab or (None) the active
+    /// tab; applies to every terminal when the zoom scope is global.
+    Zoom {
+        tab: Option<u64>,
+        steps: f32,
+    },
+    ResetZoom(Option<u64>),
     // import / export
     ImportBackup,
     /// Pick a WindTerm folder (profile, `profiles` or install folder).
