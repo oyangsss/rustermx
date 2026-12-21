@@ -1,200 +1,137 @@
-//! Application chrome colours and egui style.
+//! egui style built from the design tokens.
 //!
-//! [`Chrome`] is derived from the appearance settings (dark / light / match
-//! the active terminal theme) and applied to egui only when it changes, so
-//! steady-state frames do no style work.
+//! [`Tokens`] are derived from the appearance settings and the active
+//! terminal theme every frame (cheap), and pushed into egui only when they
+//! change, so steady-state frames do no style work.
 
-use crate::core::settings::{AppearanceSettings, UiMode};
-use crate::themes::palette::{Rgb, TerminalTheme};
-use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle, Visuals};
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Chrome {
-    pub dark: bool,
-    pub app_bg: Color32,
-    pub sidebar_bg: Color32,
-    pub toolbar_bg: Color32,
-    pub status_bg: Color32,
-    pub tab_bar_bg: Color32,
-    pub tab_active_bg: Color32,
-    pub card_bg: Color32,
-    pub input_bg: Color32,
-    pub hover_bg: Color32,
-    pub selection: Color32,
-    pub border: Color32,
-    pub text: Color32,
-    pub text_dim: Color32,
-    pub accent: Color32,
-    pub on_accent: Color32,
-    pub success: Color32,
-    pub warning: Color32,
-    pub danger: Color32,
-}
-
-impl Chrome {
-    pub fn build(appearance: &AppearanceSettings, terminal: &TerminalTheme) -> Self {
-        match appearance.mode {
-            UiMode::Dark => derive(
-                Rgb::from_hex(0x14171e),
-                Rgb::from_hex(0xd6dbe4),
-                appearance.accent,
-                true,
-            ),
-            UiMode::Light => derive(
-                Rgb::from_hex(0xf6f7f9),
-                Rgb::from_hex(0x1f2430),
-                appearance.accent,
-                false,
-            ),
-            UiMode::MatchTerminal => derive(
-                terminal.background,
-                terminal.foreground,
-                terminal.ansi[4],
-                terminal.is_dark(),
-            ),
-        }
-    }
-}
-
-fn derive(bg: Rgb, fg: Rgb, accent: Rgb, dark: bool) -> Chrome {
-    let c = Rgb::to_color32;
-    let (sidebar, toolbar, tab_active, card, input, hover, border) = if dark {
-        (
-            bg.mix(Rgb::BLACK, 0.22),
-            bg.mix(Rgb::WHITE, 0.025),
-            bg,
-            bg.mix(Rgb::WHITE, 0.05),
-            bg.mix(Rgb::BLACK, 0.3),
-            bg.mix(Rgb::WHITE, 0.09),
-            bg.mix(Rgb::WHITE, 0.13),
-        )
-    } else {
-        (
-            bg.mix(Rgb::BLACK, 0.035),
-            bg.mix(Rgb::WHITE, 0.5),
-            bg.mix(Rgb::WHITE, 0.7),
-            bg.mix(Rgb::WHITE, 0.75),
-            Rgb::WHITE,
-            bg.mix(Rgb::BLACK, 0.07),
-            bg.mix(Rgb::BLACK, 0.14),
-        )
-    };
-    let on_accent = if accent.luminance() > 0.62 {
-        Rgb::from_hex(0x101318)
-    } else {
-        Rgb::WHITE
-    };
-    Chrome {
-        dark,
-        app_bg: c(bg),
-        sidebar_bg: c(sidebar),
-        toolbar_bg: c(toolbar),
-        status_bg: c(sidebar),
-        tab_bar_bg: c(sidebar),
-        tab_active_bg: c(tab_active),
-        card_bg: c(card),
-        input_bg: c(input),
-        hover_bg: c(hover),
-        selection: c(bg.mix(accent, if dark { 0.32 } else { 0.22 })),
-        border: c(border),
-        text: c(fg),
-        text_dim: c(fg.mix(bg, 0.42)),
-        accent: c(accent),
-        on_accent: c(on_accent),
-        success: c(Rgb::from_hex(if dark { 0x4cc38a } else { 0x1f8a4c })),
-        warning: c(Rgb::from_hex(if dark { 0xe5b450 } else { 0xa86b00 })),
-        danger: c(Rgb::from_hex(if dark { 0xf0646e } else { 0xc62f3a })),
-    }
-}
+use super::tokens::{radius, text, Tokens};
+use crate::core::settings::AppearanceSettings;
+use eframe::egui::{
+    self, epaint::Shadow, style::ScrollStyle, Color32, CornerRadius, FontFamily, FontId, Stroke,
+    TextStyle, Visuals,
+};
 
 /// Everything that influences the egui style; used to skip redundant work.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StyleKey {
-    chrome: Chrome,
+    tokens: Tokens,
     font_size: f32,
     scale: f32,
+    compact_mono: bool,
+    reduce_motion: bool,
 }
 
-pub fn style_key(chrome: Chrome, appearance: &AppearanceSettings) -> StyleKey {
+pub fn style_key(tokens: Tokens, appearance: &AppearanceSettings) -> StyleKey {
     StyleKey {
-        chrome,
+        tokens,
         font_size: appearance.ui_font_size,
         scale: appearance.ui_scale,
+        compact_mono: appearance.compact_mono_ui,
+        reduce_motion: appearance.reduce_motion,
     }
 }
 
-pub fn apply(ctx: &egui::Context, chrome: &Chrome, appearance: &AppearanceSettings) {
-    let ch = *chrome;
+pub fn apply(ctx: &egui::Context, t: &Tokens, appearance: &AppearanceSettings) {
+    let t = *t;
     let base = appearance.ui_font_size;
-    ctx.set_theme(if ch.dark {
+    let reduce_motion = appearance.reduce_motion;
+    super::fonts::set_compact_mono(ctx, appearance.compact_mono_ui);
+    ctx.set_theme(if t.dark {
         egui::Theme::Dark
     } else {
         egui::Theme::Light
     });
     ctx.all_styles_mut(move |style| {
-        let mut v = if ch.dark {
+        let mut v = if t.dark {
             Visuals::dark()
         } else {
             Visuals::light()
         };
-        v.override_text_color = Some(ch.text);
-        v.weak_text_color = Some(ch.text_dim);
-        v.panel_fill = ch.app_bg;
-        v.window_fill = ch.card_bg;
-        v.extreme_bg_color = ch.input_bg;
-        v.text_edit_bg_color = Some(ch.input_bg);
-        v.faint_bg_color = ch.hover_bg;
-        v.window_stroke = Stroke::new(1.0, ch.border);
-        v.hyperlink_color = ch.accent;
-        v.selection.bg_fill = ch.selection;
-        v.selection.stroke = Stroke::new(1.0, ch.text);
-        v.window_corner_radius = CornerRadius::same(10);
-        v.menu_corner_radius = CornerRadius::same(8);
-        v.warn_fg_color = ch.warning;
-        v.error_fg_color = ch.danger;
+        v.override_text_color = Some(t.text_primary);
+        v.weak_text_color = Some(t.text_secondary);
+        v.panel_fill = t.bg_app;
+        v.window_fill = t.bg_elevated;
+        v.extreme_bg_color = t.bg_input;
+        v.text_edit_bg_color = Some(t.bg_input);
+        v.faint_bg_color = t.bg_hover;
+        v.window_stroke = Stroke::new(1.0, t.border_subtle);
+        v.hyperlink_color = t.text_primary;
+        // Neutral selection; the accent is kept for the focus ring, the
+        // active tab and one primary button.
+        v.selection.bg_fill = t.bg_selected;
+        v.selection.stroke = Stroke::new(1.0, t.text_primary);
+        v.window_corner_radius = CornerRadius::same(radius::MENU);
+        v.menu_corner_radius = CornerRadius::same(radius::MENU);
+        // Floating menus get a subtle shadow; nothing else has one.
+        let shadow = Shadow {
+            offset: [0, 4],
+            blur: 12,
+            spread: 0,
+            color: Color32::from_black_alpha(if t.dark { 70 } else { 28 }),
+        };
+        v.popup_shadow = shadow;
+        v.window_shadow = shadow;
+        v.warn_fg_color = t.warn;
+        v.error_fg_color = t.err;
+        v.indent_has_left_vline = false;
+        v.collapsing_header_frame = false;
+        v.button_frame = true;
 
-        let r = CornerRadius::same(5);
+        let r = CornerRadius::same(radius::CONTROL);
         let w = &mut v.widgets;
-        w.noninteractive.bg_fill = ch.card_bg;
-        w.noninteractive.weak_bg_fill = ch.card_bg;
-        w.noninteractive.bg_stroke = Stroke::new(1.0, ch.border);
-        w.noninteractive.fg_stroke = Stroke::new(1.0, ch.text);
+        w.noninteractive.bg_fill = t.bg_panel;
+        w.noninteractive.weak_bg_fill = t.bg_panel;
+        w.noninteractive.bg_stroke = Stroke::new(1.0, t.border_subtle);
+        w.noninteractive.fg_stroke = Stroke::new(1.0, t.text_primary);
         w.noninteractive.corner_radius = r;
 
-        w.inactive.bg_fill = ch.input_bg;
-        w.inactive.weak_bg_fill = ch.hover_bg;
-        w.inactive.bg_stroke = Stroke::new(1.0, ch.border);
-        w.inactive.fg_stroke = Stroke::new(1.0, ch.text);
+        // Flat controls: a quiet fill, no border.
+        w.inactive.bg_fill = t.bg_input;
+        w.inactive.weak_bg_fill = t.bg_hover;
+        w.inactive.bg_stroke = Stroke::NONE;
+        w.inactive.fg_stroke = Stroke::new(1.0, t.text_primary);
         w.inactive.corner_radius = r;
 
-        w.hovered.bg_fill = ch.hover_bg;
-        w.hovered.weak_bg_fill = ch.selection;
-        w.hovered.bg_stroke = Stroke::new(1.0, ch.accent);
-        w.hovered.fg_stroke = Stroke::new(1.5, ch.text);
+        w.hovered.bg_fill = t.bg_hover;
+        w.hovered.weak_bg_fill = t.bg_selected;
+        w.hovered.bg_stroke = Stroke::NONE;
+        w.hovered.fg_stroke = Stroke::new(1.5, t.text_primary);
         w.hovered.corner_radius = r;
+        w.hovered.expansion = 0.0;
 
-        w.active.bg_fill = ch.accent;
-        w.active.weak_bg_fill = ch.accent;
-        w.active.bg_stroke = Stroke::new(1.0, ch.accent);
-        w.active.fg_stroke = Stroke::new(1.5, ch.on_accent);
+        w.active.bg_fill = t.bg_selected;
+        w.active.weak_bg_fill = t.bg_selected;
+        w.active.bg_stroke = Stroke::NONE;
+        w.active.fg_stroke = Stroke::new(1.5, t.text_primary);
         w.active.corner_radius = r;
+        w.active.expansion = 0.0;
 
-        w.open.bg_fill = ch.hover_bg;
-        w.open.weak_bg_fill = ch.hover_bg;
-        w.open.bg_stroke = Stroke::new(1.0, ch.border);
-        w.open.fg_stroke = Stroke::new(1.0, ch.text);
+        w.open.bg_fill = t.bg_hover;
+        w.open.weak_bg_fill = t.bg_hover;
+        w.open.bg_stroke = Stroke::NONE;
+        w.open.fg_stroke = Stroke::new(1.0, t.text_primary);
         w.open.corner_radius = r;
 
         style.visuals = v;
-        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(10.0, 4.0);
+        style.animation_time = if reduce_motion { 0.0 } else { 0.12 };
+        style.spacing.item_spacing = egui::vec2(8.0, 4.0);
+        style.spacing.button_padding = egui::vec2(8.0, 3.0);
         style.spacing.interact_size.y = 24.0;
-        style.spacing.window_margin = egui::Margin::same(16);
-        style.spacing.menu_margin = egui::Margin::same(6);
+        style.spacing.window_margin = egui::Margin::same(12);
+        style.spacing.menu_margin = egui::Margin::same(4);
+        style.spacing.icon_width = 14.0;
+        style.spacing.icon_width_inner = 8.0;
+        let mut scroll = ScrollStyle::floating();
+        scroll.bar_width = super::tokens::size::SCROLLBAR;
+        scroll.floating_width = 2.0;
+        style.spacing.scroll = scroll;
         style.text_styles = [
             (
                 TextStyle::Heading,
-                FontId::new(base + 7.0, FontFamily::Proportional),
+                FontId::new(
+                    base + text::TITLE_DELTA,
+                    FontFamily::Name(super::fonts::UI_MEDIUM_FAMILY.into()),
+                ),
             ),
             (TextStyle::Body, FontId::new(base, FontFamily::Proportional)),
             (
@@ -203,14 +140,33 @@ pub fn apply(ctx: &egui::Context, chrome: &Chrome, appearance: &AppearanceSettin
             ),
             (
                 TextStyle::Small,
-                FontId::new(base - 2.5, FontFamily::Proportional),
+                FontId::new(base + text::META_DELTA, FontFamily::Proportional),
             ),
             (
                 TextStyle::Monospace,
-                FontId::new(base, FontFamily::Monospace),
+                FontId::new(base + text::DATA_DELTA, FontFamily::Monospace),
             ),
         ]
         .into();
     });
     ctx.set_zoom_factor(appearance.ui_scale);
+}
+
+/// The three UI text sizes as fonts, for code that paints text itself.
+pub fn font_body(ui: &egui::Ui) -> FontId {
+    TextStyle::Body.resolve(ui.style())
+}
+pub fn font_meta(ui: &egui::Ui) -> FontId {
+    TextStyle::Small.resolve(ui.style())
+}
+pub fn font_title(ui: &egui::Ui) -> FontId {
+    TextStyle::Heading.resolve(ui.style())
+}
+/// Technical data (hosts, paths, sizes, ports): the mono face at 12 px.
+pub fn font_data(ui: &egui::Ui) -> FontId {
+    TextStyle::Monospace.resolve(ui.style())
+}
+/// Body size in the medium weight (active tab, emphasised labels).
+pub fn font_medium(ui: &egui::Ui) -> FontId {
+    super::fonts::ui_medium(font_body(ui).size)
 }

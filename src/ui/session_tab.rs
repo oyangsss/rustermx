@@ -3,7 +3,10 @@
 
 use super::actions::Action;
 use super::file_manager::FmCtx;
+use super::icons::{self, Icon};
+use super::style;
 use super::terminal_preview::{self, PreviewOptions};
+use super::tokens::{size, Tokens};
 use super::widgets::{self, card, kv, protocol_badge};
 use crate::app::NexTermApp;
 use crate::connections::can_connect;
@@ -24,7 +27,7 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
     let Some(s) = app.sessions.get(id).cloned() else {
         ui.vertical_centered(|ui| {
             ui.add_space(80.0);
-            ui.label(RichText::new("This session was deleted.").size(16.0));
+            ui.label(RichText::new("This session was deleted.").heading());
             if ui.button("Close tab").clicked() {
                 app.actions.push(Action::CloseTab(tab.id));
             }
@@ -45,23 +48,23 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
             egui::Frame::NONE.inner_margin(egui::Margin::same(20)).show(ui, |ui| {
                 // Header
                 ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(size::ICON, size::ICON), egui::Sense::hover());
+                    widgets::paint_session_icon(ui.painter(), r, &s, &chrome, chrome.bg_app);
+                    ui.heading(&s.name);
+                    ui.label(widgets::mono(s.endpoint(), &chrome));
                     protocol_badge(ui, s.protocol);
-                    ui.label(RichText::new(&s.name).size(20.0).strong());
-                    ui.label(RichText::new(s.endpoint()).color(chrome.text_dim));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let connect = ui
-                            .add_enabled(can_connect, egui::Button::new("▶ Connect"))
+                            .add_enabled(can_connect, egui::Button::new((icons::atom_colored(Icon::Play, chrome.on_accent), RichText::new("Connect").color(chrome.on_accent))).fill(chrome.accent))
                             .on_disabled_hover_text("FTP and FTPS connections arrive in Phase 6.");
                         if connect.clicked() {
                             app.actions.push(Action::Connect(tab.id));
                         }
-                        if ui.button("✏ Edit").clicked() {
+                        if ui.add(egui::Button::new((icons::atom(Icon::Pencil), "Edit"))).clicked() {
                             app.actions.push(Action::EditSession(id));
                         }
-                        let star = if s.favorite { "★" } else { "☆" };
-                        if ui
-                            .button(star)
-                            .on_hover_text("Toggle favorite")
+                        let star = if s.favorite { Icon::StarFilled } else { Icon::Star };
+                        if icons::icon_button(ui, &chrome, star, "Toggle favorite")
                             .clicked()
                         {
                             app.actions.push(Action::ToggleFavorite(id));
@@ -71,13 +74,13 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                 ui.add_space(8.0);
 
                 if can_connect {
-                    banner(ui, chrome.text_dim, "⏺  Not connected. Press Connect to open a terminal.");
+                    banner(ui, &chrome, None, "Not connected. Press Connect to open a terminal.");
                 }
                 if s.protocol == Protocol::Ftp {
-                    banner(ui, chrome.warning, "⚠  Plain FTP is unencrypted. Credentials and files travel in clear text; prefer SFTP or FTPS.");
+                    banner(ui, &chrome, Some(chrome.warn), "Plain FTP is unencrypted. Credentials and files travel in clear text; prefer SFTP or FTPS.");
                 }
                 if s.credential == CredentialState::RequiresInput {
-                    banner(ui, chrome.warning, "🔑  Credentials for this session were not migrated. You will be asked for them when connecting.");
+                    banner(ui, &chrome, Some(chrome.warn), "Credentials for this session were not migrated. You will be asked for them when connecting.");
                 }
                 ui.add_space(12.0);
 
@@ -142,8 +145,9 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                     ui.horizontal(|ui| {
                         widgets::section_label(ui, "Terminal appearance", &chrome);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            tab_theme_picker(ui, app, tab.id, tab.theme_override.clone(), s.theme.clone());
-                            ui.label("Theme for this tab:");
+                            ui.menu_button("Theme for this tab", |ui| {
+                                tab_theme_menu(ui, app, tab.id, tab.theme_override.clone(), s.theme.clone());
+                            });
                         });
                     });
                     ui.add_space(6.0);
@@ -159,80 +163,44 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                             "{} · {:.0}px · precedence: tab > session > global default",
                             theme.name, opts.font_size
                         ))
-                        .size(11.5)
-                        .color(chrome.text_dim),
+                        .small()
+                        .color(chrome.text_muted),
                     );
                 });
             });
         });
 }
 
-fn banner(ui: &mut Ui, color: egui::Color32, text: &str) {
+fn banner(ui: &mut Ui, t: &Tokens, warn: Option<egui::Color32>, text: &str) {
     egui::Frame::NONE
-        .fill(color.gamma_multiply(0.08))
-        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.4)))
-        .corner_radius(egui::CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(12, 7))
+        .fill(t.bg_panel)
+        .corner_radius(egui::CornerRadius::same(super::tokens::radius::CONTROL))
+        .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(text).color(color));
+            ui.horizontal(|ui| {
+                let (icon, color) = match warn {
+                    Some(c) => (Icon::Alert, c),
+                    None => (Icon::Info, t.text_muted),
+                };
+                icons::show(ui, icon, color);
+                ui.label(RichText::new(text).color(if warn.is_some() {
+                    color
+                } else {
+                    t.text_secondary
+                }));
+            });
         });
     ui.add_space(4.0);
 }
 
-fn tab_theme_picker(
-    ui: &mut Ui,
-    app: &mut NexTermApp,
-    tab_id: u64,
-    current: Option<String>,
-    session_theme: Option<String>,
-) {
-    let inherited_id = session_theme.unwrap_or_else(|| app.settings.terminal.default_theme.clone());
-    let inherited = app.themes.get_or_default(&inherited_id).name.clone();
-    let selected = match &current {
-        Some(id) => app.themes.get_or_default(id).name.clone(),
-        None => format!("Inherit ({inherited})"),
-    };
-    egui::ComboBox::from_id_salt(("tab_theme", tab_id))
-        .selected_text(selected)
-        .width(210.0)
-        .height(400.0)
-        .show_ui(ui, |ui| {
-            if ui
-                .selectable_label(current.is_none(), format!("Inherit ({inherited})"))
-                .clicked()
-            {
-                app.actions.push(Action::SetTabTheme(tab_id, None));
-            }
-            ui.separator();
-            for t in app.themes.all() {
-                let r = ui
-                    .horizontal(|ui| {
-                        widgets::theme_swatch(ui, t, egui::vec2(24.0, 14.0));
-                        ui.selectable_label(
-                            current.as_deref() == Some(t.id.as_str()),
-                            t.name.as_str(),
-                        )
-                    })
-                    .inner;
-                if r.hovered() {
-                    app.view.hover_theme = Some(t.id.clone());
-                }
-                if r.clicked() {
-                    app.actions
-                        .push(Action::SetTabTheme(tab_id, Some(t.id.clone())));
-                }
-            }
-        });
-}
-
 /// Status colour and short text for a connection state.
-pub fn state_style(chrome: &super::style::Chrome, state: &ConnState) -> (egui::Color32, String) {
+pub fn state_style(chrome: &super::tokens::Tokens, state: &ConnState) -> (egui::Color32, String) {
     match state {
-        ConnState::Connecting(step) => (chrome.warning, step.clone()),
-        ConnState::Connected => (chrome.success, "Connected".into()),
-        ConnState::Closed { error: None } => (chrome.text_dim, "Disconnected".into()),
-        ConnState::Closed { error: Some(_) } => (chrome.danger, "Connection failed".into()),
+        ConnState::Connecting(step) => (chrome.warn, step.clone()),
+        ConnState::Connected => (chrome.ok, "Connected".into()),
+        ConnState::Closed { error: None } => (chrome.text_secondary, "Disconnected".into()),
+        ConnState::Closed { error: Some(_) } => (chrome.err, "Connection failed".into()),
     }
 }
 
@@ -257,7 +225,13 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
         if tab.kind == TabKind::LocalShell {
             ui.vertical_centered(|ui| {
                 ui.add_space(80.0);
-                if ui.button("▶ Start local shell").clicked() {
+                if ui
+                    .add(egui::Button::new((
+                        icons::atom(Icon::Play),
+                        "Start local shell",
+                    )))
+                    .clicked()
+                {
                     app.actions.push(Action::Connect(tab.id));
                 }
             });
@@ -275,69 +249,63 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
     let files_only = session
         .as_ref()
         .is_some_and(|s| s.protocol == Protocol::Sftp || s.protocol.is_ftp_based());
-    let (dot, status) = state_style(&chrome, &state);
+    let status = state_style(&chrome, &state).1;
 
     // Plain top-down flow (no nested panels): header, optional banner, then
     // the terminal takes the remaining space.
     ui.spacing_mut().item_spacing.y = 0.0;
     let pane = ui.max_rect();
     // In a narrow pane (split view) the header keeps only the essentials.
-    let compact = pane.width() < 900.0;
+    let compact = pane.width() < 700.0;
     egui::Frame::NONE
-        .fill(chrome.toolbar_bg)
-        .inner_margin(egui::Margin::symmetric(10, 4))
+        .fill(chrome.bg_editor)
+        .inner_margin(egui::Margin::symmetric(10, 0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.set_height(24.0);
+            ui.set_height(size::ROW + 2.0);
             ui.horizontal_centered(|ui| {
-                match &session {
-                    Some(s) => {
-                        protocol_badge(ui, s.protocol);
-                        ui.label(RichText::new(&s.name).strong())
-                            .on_hover_text(s.endpoint());
-                        if !compact {
-                            ui.label(RichText::new(s.endpoint()).color(chrome.text_dim));
-                        }
-                    }
-                    None => {
-                        protocol_badge(ui, Protocol::LocalShell);
-                        ui.label(RichText::new("Local shell").strong());
-                    }
-                }
-                if let Some(t) = title.as_ref().filter(|_| !compact) {
-                    ui.add(
-                        egui::Label::new(RichText::new(format!("— {t}")).color(chrome.text_dim))
-                            .truncate(),
-                    );
-                }
+                ui.spacing_mut().item_spacing.x = 2.0;
+                breadcrumb(ui, &chrome, session.as_ref(), title.as_deref(), compact);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if state.is_open() {
-                        let text = if compact { "⏹" } else { "⏹ Disconnect" };
-                        if ui
-                            .button(text)
-                            .on_hover_text("Close this connection")
-                            .clicked()
+                        if icons::icon_button_tinted(
+                            ui,
+                            &chrome,
+                            Icon::Power,
+                            "Disconnect",
+                            Some(chrome.err),
+                            false,
+                        )
+                        .clicked()
                         {
                             app.actions.push(Action::Disconnect(tab.id));
                         }
-                    } else if ui.button("▶ Reconnect").clicked() {
+                    } else if icons::icon_button(ui, &chrome, Icon::Refresh, "Reconnect").clicked()
+                    {
                         app.actions.push(Action::Connect(tab.id));
                     }
-                    if let Some(s) = &session {
-                        if ui.button("✏").on_hover_text("Edit session").clicked() {
-                            app.actions.push(Action::EditSession(s.id));
-                        }
-                    }
+                    terminal_menu(
+                        ui,
+                        app,
+                        &tab,
+                        session.as_ref(),
+                        can_log,
+                        logging,
+                        files_only,
+                    );
                     if session
                         .as_ref()
                         .is_some_and(|s| s.protocol == Protocol::Ssh)
                     {
                         let shown = app.sftp_visible(tab.id);
-                        let text = if compact { "📁" } else { "📁 Files" };
-                        if ui
-                            .selectable_label(shown, text)
-                            .on_hover_text("Show or hide the SFTP file manager (Ctrl+Shift+E)")
-                            .clicked()
+                        if icons::toggle_button(
+                            ui,
+                            &chrome,
+                            Icon::Folder,
+                            "File panel (Ctrl+Shift+E)",
+                            shown,
+                        )
+                        .clicked()
                         {
                             app.actions.push(Action::ToggleFiles(tab.id));
                         }
@@ -347,36 +315,39 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                             security_badge(ui, &chrome, s);
                         }
                     } else {
-                        terminal_menu(ui, app, tab.id, can_log, logging);
-                        if logging {
-                            ui.label(RichText::new("⏺ REC").size(11.0).color(chrome.danger))
-                                .on_hover_text(
-                                    "This session's output is being written to a log file",
-                                );
-                        }
                         if zoom_controls {
                             zoom_controls_ui(ui, app, tab.id, font_px);
                         }
+                        if logging {
+                            ui.label(RichText::new("REC").small().color(chrome.err))
+                                .on_hover_text(
+                                    "This session's output is being written to a log file",
+                                );
+                            icons::show(ui, Icon::Record, chrome.err);
+                        }
                         if !compact {
-                            tab_theme_picker(
-                                ui,
-                                app,
-                                tab.id,
-                                tab.theme_override.clone(),
-                                session.as_ref().and_then(|s| s.theme.clone()),
-                            );
+                            ui.add_space(8.0);
                             ui.label(
                                 RichText::new(format!("{}×{}", size.cols, size.rows))
-                                    .size(11.0)
-                                    .color(chrome.text_dim),
-                            );
+                                    .small()
+                                    .family(egui::FontFamily::Monospace)
+                                    .color(chrome.text_muted),
+                            )
+                            .on_hover_text("Columns × rows");
                         }
                     }
-                    if !compact {
-                        ui.add(egui::Label::new(RichText::new(&status).color(dot)).truncate());
+                    // Only states worth reading: connecting, ended, failed.
+                    if !matches!(state, ConnState::Connected) && !compact {
+                        let color = match state {
+                            ConnState::Closed { error: Some(_) } => chrome.err,
+                            _ => chrome.text_muted,
+                        };
+                        ui.add_space(8.0);
+                        ui.add(
+                            egui::Label::new(RichText::new(&status).small().color(color))
+                                .truncate(),
+                        );
                     }
-                    ui.label(RichText::new("⏺").size(10.0).color(dot))
-                        .on_hover_text(format!("{status} · {}×{}", size.cols, size.rows));
                 });
             });
         });
@@ -387,15 +358,15 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
 
     if let Some(m) = &mismatch {
         egui::Frame::NONE
-            .fill(chrome.danger.gamma_multiply(0.12))
+            .fill(chrome.err.gamma_multiply(0.12))
             .inner_margin(egui::Margin::symmetric(14, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.label(
-                    RichText::new("⚠  Host key changed — connection refused")
+                    RichText::new("Host key changed — connection refused")
                         .strong()
-                        .color(chrome.danger),
+                        .color(chrome.err),
                 );
                 ui.label(format!(
                     "The server at {}:{} presented a different {} key than the one recorded. \
@@ -424,24 +395,29 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                                 m.file.display(),
                                 m.line
                             ))
-                            .color(chrome.text_dim),
+                            .color(chrome.text_secondary),
                         );
                     }
                 });
             });
     } else if let ConnState::Closed { error } = &state {
         egui::Frame::NONE
-            .fill(chrome.card_bg)
+            .fill(chrome.bg_panel)
             .inner_margin(egui::Margin::symmetric(14, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     match error {
-                        Some(e) => ui.label(RichText::new(format!("✖  {e}")).color(chrome.danger)),
-                        None => ui.label(RichText::new("Session ended.").color(chrome.text_dim)),
+                        Some(e) => {
+                            icons::show(ui, Icon::Alert, chrome.err);
+                            ui.label(RichText::new(e).color(chrome.err))
+                        }
+                        None => {
+                            ui.label(RichText::new("Session ended.").color(chrome.text_secondary))
+                        }
                     };
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::primary_button(ui, &chrome, "▶ Reconnect").clicked() {
+                        if widgets::primary_button(ui, &chrome, "Reconnect").clicked() {
                             app.actions.push(Action::Connect(tab.id));
                         }
                     });
@@ -500,7 +476,7 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
             if hot {
                 chrome.accent.gamma_multiply(0.6)
             } else {
-                chrome.border
+                chrome.border_subtle
             },
         );
         if hot {
@@ -553,71 +529,6 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
     }
 }
 
-/// `[-] 14 px [+] ⟲` in a terminal header (drawn right to left).
-fn zoom_controls_ui(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64, px: f32) {
-    let chrome = app.chrome;
-    let small = |t: &str| egui::Button::new(RichText::new(t).size(11.5)).frame(false);
-    if ui
-        .add(small("⟲"))
-        .on_hover_text("Reset zoom (Ctrl+0)")
-        .clicked()
-    {
-        app.actions.push(Action::ResetZoom(Some(tab_id)));
-    }
-    if ui
-        .add(small("+"))
-        .on_hover_text("Zoom in (Ctrl+= or Ctrl+wheel up)")
-        .clicked()
-    {
-        app.actions.push(Action::Zoom {
-            tab: Some(tab_id),
-            steps: 1.0,
-        });
-    }
-    ui.label(
-        RichText::new(format!("{px:.0} px"))
-            .size(11.0)
-            .color(chrome.text_dim),
-    );
-    if ui
-        .add(small("−"))
-        .on_hover_text("Zoom out (Ctrl+- or Ctrl+wheel down)")
-        .clicked()
-    {
-        app.actions.push(Action::Zoom {
-            tab: Some(tab_id),
-            steps: -1.0,
-        });
-    }
-}
-
-/// "Encrypted" or "unencrypted" marker in the header of an FTP tab.
-fn security_badge(
-    ui: &mut Ui,
-    chrome: &super::style::Chrome,
-    s: &crate::core::session::SessionConfig,
-) {
-    let (text, color, hover) = match s.protocol {
-        Protocol::Ftp => (
-            "⚠ Unencrypted",
-            chrome.warning,
-            "Plain FTP: the password and all files travel in clear text.",
-        ),
-        _ if s.ftp.verify_tls => (
-            "🔒 TLS",
-            chrome.success,
-            "FTPS: encrypted, and the server certificate was verified.",
-        ),
-        _ => (
-            "🔒 TLS (not verified)",
-            chrome.warning,
-            "FTPS: encrypted, but the server certificate is not verified, so the connection could be intercepted.",
-        ),
-    };
-    ui.label(RichText::new(text).size(11.5).color(color))
-        .on_hover_text(hover);
-}
-
 /// The file manager of a tab, wired to its connection and the queue.
 fn show_file_manager(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64) {
     let (sftp, status) = match app.terminals.get(&tab_id) {
@@ -654,6 +565,7 @@ fn show_file_manager(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64) {
         settings: &app.settings.sftp,
         chrome: app.chrome,
         show_queue: app.settings.appearance.show_transfer_queue,
+        dual_pane: app.settings.appearance.file_panel_dual_pane,
     };
     let out = fm.show(ui, &mut fc);
     if out.request_sftp {
@@ -666,57 +578,6 @@ fn show_file_manager(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64) {
             }
         }
     }
-}
-
-/// The "…" menu of a terminal tab.
-fn terminal_menu(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64, can_log: bool, logging: bool) {
-    ui.menu_button("…", |ui| {
-        if ui
-            .add(egui::Button::new("🔍 Find…").shortcut_text("Ctrl+Shift+F"))
-            .clicked()
-        {
-            app.actions.push(Action::Find(tab_id));
-            ui.close();
-        }
-        ui.separator();
-        if ui
-            .button("Clear terminal")
-            .on_hover_text("Clear the screen and the scrollback")
-            .clicked()
-        {
-            app.actions.push(Action::ClearTerminal(tab_id));
-            ui.close();
-        }
-        if ui.button("Clear scrollback").clicked() {
-            app.actions.push(Action::ClearScrollback(tab_id));
-            ui.close();
-        }
-        ui.separator();
-        if ui
-            .button("Save output…")
-            .on_hover_text("Save the scrollback and screen as a text file")
-            .clicked()
-        {
-            app.actions.push(Action::SaveTerminalOutput(tab_id));
-            ui.close();
-        }
-        let label = if logging {
-            "⏹ Stop session log"
-        } else {
-            "⏺ Start session log…"
-        };
-        if ui
-            .add_enabled(can_log || logging, egui::Button::new(label))
-            .on_hover_text("Write everything the server sends to a text file, as it arrives")
-            .on_disabled_hover_text("Session logging is available for SSH sessions")
-            .clicked()
-        {
-            app.actions.push(Action::ToggleSessionLog(tab_id));
-            ui.close();
-        }
-    })
-    .response
-    .on_hover_text("Terminal tools");
 }
 
 /// The find bar under the header of a terminal tab.
@@ -732,12 +593,12 @@ fn find_bar(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64) {
     let mut changed = false;
     let mut step = None;
     egui::Frame::NONE
-        .fill(chrome.card_bg)
+        .fill(chrome.bg_panel)
         .inner_margin(egui::Margin::symmetric(10, 4))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label("🔍");
+                icons::show(ui, Icon::Search, chrome.text_muted);
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut s.query)
                         .id(egui::Id::unique(("find_query", tab_id)))
@@ -787,26 +648,26 @@ fn find_bar(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64) {
                     changed = true;
                 }
                 if ui
-                    .button("⏶")
+                    .add(icons::ghost(Icon::ChevronUp))
                     .on_hover_text("Previous match, older output (Enter)")
                     .clicked()
                 {
                     step = Some(alacritty_terminal::index::Direction::Left);
                 }
                 if ui
-                    .button("⏷")
+                    .add(icons::ghost(Icon::ChevronDown))
                     .on_hover_text("Next match, newer output (Shift+Enter)")
                     .clicked()
                 {
                     step = Some(alacritty_terminal::index::Direction::Right);
                 }
                 if let Some(e) = &s.error {
-                    ui.label(RichText::new(e).size(12.0).color(chrome.danger));
+                    ui.label(RichText::new(e).small().color(chrome.err));
                 } else if s.not_found && !s.query.is_empty() {
-                    ui.label(RichText::new("No matches").size(12.0).color(chrome.warning));
+                    ui.label(RichText::new("No matches").small().color(chrome.text_muted));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("✖").on_hover_text("Close (Esc)").clicked() {
+                    if icons::icon_button(ui, &chrome, Icon::Close, "Close (Esc)").clicked() {
                         close = true;
                     }
                 });
@@ -823,4 +684,245 @@ fn find_bar(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64) {
     } else if let Some(dir) = step {
         s.step(&mut term, dir);
     }
+}
+
+/// `ssh › user@host:port › name › remote title` in the mono face; the last
+/// segment is the brightest.
+fn breadcrumb(
+    ui: &mut Ui,
+    t: &Tokens,
+    session: Option<&crate::core::session::SessionConfig>,
+    title: Option<&str>,
+    compact: bool,
+) {
+    let mut parts: Vec<String> = Vec::new();
+    match session {
+        Some(s) => {
+            parts.push(s.protocol.short().to_lowercase());
+            if !compact && s.protocol.needs_host() {
+                parts.push(s.endpoint());
+            }
+            parts.push(s.name.clone());
+        }
+        None => parts.push("local".into()),
+    }
+    if let Some(tt) = title.filter(|tt| !tt.is_empty() && !compact) {
+        parts.push(tt.to_string());
+    }
+    let font = style::font_data(ui);
+    let mut job = egui::text::LayoutJob::default();
+    let last = parts.len() - 1;
+    for (i, p) in parts.iter().enumerate() {
+        if i > 0 {
+            job.append(
+                "  ›  ",
+                0.0,
+                egui::TextFormat::simple(font.clone(), t.text_muted),
+            );
+        }
+        let color = if i == last {
+            t.text_primary
+        } else {
+            t.text_secondary
+        };
+        job.append(p, 0.0, egui::TextFormat::simple(font.clone(), color));
+    }
+    job.wrap =
+        egui::text::TextWrapping::truncate_at_width((ui.available_width() - 260.0).max(80.0));
+    let resp = ui.add(egui::Label::new(job).selectable(false));
+    if let Some(s) = session {
+        resp.on_hover_text(format!("{} · {}", s.protocol.label(), s.endpoint()));
+    }
+}
+
+/// `− 14 +` zoom controls (drawn right to left); click the size to reset.
+fn zoom_controls_ui(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64, px: f32) {
+    let t = app.chrome;
+    if icons::icon_button(ui, &t, Icon::Plus, "Zoom in (Ctrl+= or Ctrl+wheel up)").clicked() {
+        app.actions.push(Action::Zoom {
+            tab: Some(tab_id),
+            steps: 1.0,
+        });
+    }
+    let label = ui
+        .add(
+            egui::Label::new(
+                RichText::new(format!("{px:.1}").trim_end_matches(".0").to_string())
+                    .small()
+                    .family(egui::FontFamily::Monospace)
+                    .color(t.text_muted),
+            )
+            .sense(egui::Sense::click()),
+        )
+        .on_hover_text("Font size in px; click to reset (Ctrl+0)");
+    if label.clicked() {
+        app.actions.push(Action::ResetZoom(Some(tab_id)));
+    }
+    if icons::icon_button(ui, &t, Icon::Minus, "Zoom out (Ctrl+- or Ctrl+wheel down)").clicked() {
+        app.actions.push(Action::Zoom {
+            tab: Some(tab_id),
+            steps: -1.0,
+        });
+    }
+}
+
+/// "Encrypted" or "unencrypted" marker in the header of an FTP tab.
+fn security_badge(ui: &mut Ui, t: &Tokens, s: &crate::core::session::SessionConfig) {
+    let (text, color, hover) = match s.protocol {
+        Protocol::Ftp => (
+            "Unencrypted",
+            t.warn,
+            "Plain FTP: the password and all files travel in clear text.",
+        ),
+        _ if s.ftp.verify_tls => (
+            "TLS",
+            t.text_muted,
+            "FTPS: encrypted, and the server certificate was verified.",
+        ),
+        _ => (
+            "TLS, not verified",
+            t.warn,
+            "FTPS: encrypted, but the server certificate is not verified, so the connection could be intercepted.",
+        ),
+    };
+    ui.label(RichText::new(text).small().color(color))
+        .on_hover_text(hover);
+    let icon = if s.protocol == Protocol::Ftp {
+        Icon::Alert
+    } else {
+        Icon::Lock
+    };
+    icons::show(ui, icon, color);
+}
+
+/// The "⋯" menu of a terminal tab: find, theme, logging, clearing, editing.
+fn terminal_menu(
+    ui: &mut Ui,
+    app: &mut NexTermApp,
+    tab: &crate::core::workspace::Tab,
+    session: Option<&crate::core::session::SessionConfig>,
+    can_log: bool,
+    logging: bool,
+    files_only: bool,
+) {
+    let tab_id = tab.id;
+    icons::menu(ui, Icon::More, "More", |ui| {
+        if !files_only {
+            if ui
+                .add(
+                    egui::Button::new((icons::atom(Icon::Search), "Find…"))
+                        .shortcut_text("Ctrl+Shift+F"),
+                )
+                .clicked()
+            {
+                app.actions.push(Action::Find(tab_id));
+                ui.close();
+            }
+            ui.menu_button("Terminal theme", |ui| {
+                tab_theme_menu(
+                    ui,
+                    app,
+                    tab_id,
+                    tab.theme_override.clone(),
+                    session.and_then(|s| s.theme.clone()),
+                );
+            });
+            ui.separator();
+            if ui
+                .button("Clear terminal")
+                .on_hover_text("Clear the screen and the scrollback")
+                .clicked()
+            {
+                app.actions.push(Action::ClearTerminal(tab_id));
+                ui.close();
+            }
+            if ui.button("Clear scrollback").clicked() {
+                app.actions.push(Action::ClearScrollback(tab_id));
+                ui.close();
+            }
+            ui.separator();
+            if ui
+                .add(egui::Button::new((
+                    icons::atom(Icon::Download),
+                    "Save output…",
+                )))
+                .on_hover_text("Save the scrollback and screen as a text file")
+                .clicked()
+            {
+                app.actions.push(Action::SaveTerminalOutput(tab_id));
+                ui.close();
+            }
+            let (icon, label) = if logging {
+                (Icon::Stop, "Stop session log")
+            } else {
+                (Icon::Record, "Start session log…")
+            };
+            if ui
+                .add_enabled(
+                    can_log || logging,
+                    egui::Button::new((icons::atom(icon), label)),
+                )
+                .on_hover_text("Write everything the server sends to a text file, as it arrives")
+                .on_disabled_hover_text("Session logging is available for SSH sessions")
+                .clicked()
+            {
+                app.actions.push(Action::ToggleSessionLog(tab_id));
+                ui.close();
+            }
+            ui.separator();
+        }
+        if let Some(s) = session {
+            if widgets::menu_item(ui, Icon::Pencil, "Edit session…").clicked() {
+                app.actions.push(Action::EditSession(s.id));
+                ui.close();
+            }
+        }
+        if widgets::menu_item(ui, Icon::Refresh, "Reconnect").clicked() {
+            app.actions.push(Action::RequestReconnect(tab_id));
+            ui.close();
+        }
+    });
+}
+
+/// Body of the per-tab theme submenu. Hovering an entry previews it.
+fn tab_theme_menu(
+    ui: &mut Ui,
+    app: &mut NexTermApp,
+    tab_id: u64,
+    current: Option<String>,
+    session_theme: Option<String>,
+) {
+    let inherited_id = session_theme.unwrap_or_else(|| app.settings.terminal.default_theme.clone());
+    let inherited = app.themes.get_or_default(&inherited_id).name.clone();
+    if ui
+        .selectable_label(current.is_none(), format!("Inherit ({inherited})"))
+        .clicked()
+    {
+        app.actions.push(Action::SetTabTheme(tab_id, None));
+        ui.close();
+    }
+    ui.separator();
+    egui::ScrollArea::vertical()
+        .max_height(380.0)
+        .show(ui, |ui| {
+            for th in app.themes.all() {
+                let r = ui
+                    .horizontal(|ui| {
+                        widgets::theme_swatch(ui, th, egui::vec2(22.0, 13.0));
+                        ui.selectable_label(
+                            current.as_deref() == Some(th.id.as_str()),
+                            th.name.as_str(),
+                        )
+                    })
+                    .inner;
+                if r.hovered() {
+                    app.view.hover_theme = Some(th.id.clone());
+                }
+                if r.clicked() {
+                    app.actions
+                        .push(Action::SetTabTheme(tab_id, Some(th.id.clone())));
+                    ui.close();
+                }
+            }
+        });
 }

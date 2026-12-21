@@ -103,7 +103,7 @@ pub fn show(ui: &mut Ui, theme: &TerminalTheme, opts: &PreviewOptions, height: f
     }
     let painter = ui.painter_at(rect);
     let bg = theme.background.to_color32();
-    painter.rect_filled(rect, CornerRadius::same(8), bg);
+    painter.rect_filled(rect, CornerRadius::same(super::tokens::radius::MENU), bg);
 
     let font = super::fonts::terminal_font(opts.font_size);
     let row_h = (opts.font_size * opts.line_height).round();
@@ -193,12 +193,12 @@ pub fn show(ui: &mut Ui, theme: &TerminalTheme, opts: &PreviewOptions, height: f
         egui::pos2(rect.right() - 14.0, rect.top() + 10.0),
         Align2::RIGHT_TOP,
         "preview",
-        FontId::proportional(10.0),
+        FontId::proportional(opts.font_size * 0.75),
         theme.foreground.mix(theme.background, 0.6).to_color32(),
     );
     painter.rect_stroke(
         rect,
-        CornerRadius::same(8),
+        CornerRadius::same(super::tokens::radius::MENU),
         Stroke::new(
             1.0,
             theme.foreground.mix(theme.background, 0.85).to_color32(),
@@ -214,8 +214,8 @@ pub fn thumbnail(ui: &Ui, rect: Rect, theme: &TerminalTheme) {
     p.rect_filled(
         rect,
         CornerRadius {
-            nw: 8,
-            ne: 8,
+            nw: super::tokens::radius::MENU,
+            ne: super::tokens::radius::MENU,
             sw: 0,
             se: 0,
         },

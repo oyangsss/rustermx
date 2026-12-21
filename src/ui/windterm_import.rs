@@ -2,7 +2,7 @@
 //! per-record problems and in-place editing of fields that could not be
 //! mapped. Nothing is saved until the user presses Import.
 
-use super::style::Chrome;
+use super::tokens::Tokens;
 use super::widgets;
 use crate::core::session::{group_leaf, Protocol};
 use crate::session::importers::windterm::{ImportItem, WindTermImport};
@@ -32,7 +32,7 @@ pub enum PreviewResult {
 
 pub fn show(
     ctx: &egui::Context,
-    chrome: &Chrome,
+    chrome: &Tokens,
     store: &SessionStore,
     p: &mut WindTermPreview,
 ) -> PreviewResult {
@@ -40,12 +40,12 @@ pub fn show(
     let mut changed = false;
     let modal = egui::Modal::new(Id::unique("windterm_import")).show(ctx, |ui| {
         ui.set_width(720.0);
-        ui.label(RichText::new("WindTerm Import Preview").size(17.0).strong());
+        ui.label(RichText::new("WindTerm Import Preview").heading().strong());
         for f in &p.import.files {
             ui.label(
                 RichText::new(f.display().to_string())
-                    .color(chrome.text_dim)
-                    .size(11.5),
+                    .color(chrome.text_secondary)
+                    .small(),
             );
         }
         ui.add_space(8.0);
@@ -78,11 +78,11 @@ pub fn show(
                 "Passwords and WindTerm saved logins are never imported. Those sessions are \
                  marked \"credentials required\" and ask for them on first connect.",
             )
-            .color(chrome.text_dim)
-            .size(11.5),
+            .color(chrome.text_secondary)
+            .small(),
         );
         for w in &p.import.warnings {
-            ui.label(RichText::new(format!("⚠ {w}")).color(chrome.warning));
+            ui.label(RichText::new(w.to_string()).color(chrome.warn));
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -98,8 +98,8 @@ pub fn show(
             }
             ui.label(
                 RichText::new("Duplicates are not selected; tick one to import a copy.")
-                    .color(chrome.text_dim)
-                    .size(11.5),
+                    .color(chrome.text_secondary)
+                    .small(),
             );
         });
         ui.separator();
@@ -142,7 +142,7 @@ pub fn show(
 
 /// One group: a checkbox for the group and its sessions below. Returns
 /// `true` if a record was edited.
-fn group_block(ui: &mut Ui, chrome: &Chrome, p: &mut WindTermPreview, group: &str) -> bool {
+fn group_block(ui: &mut Ui, chrome: &Tokens, p: &mut WindTermPreview, group: &str) -> bool {
     let indices: Vec<usize> = p
         .import
         .items
@@ -168,7 +168,7 @@ fn group_block(ui: &mut Ui, chrome: &Chrome, p: &mut WindTermPreview, group: &st
     ui.horizontal(|ui| {
         let r = ui.add_enabled(
             !wanted.is_empty(),
-            egui::Checkbox::new(&mut all, RichText::new(format!("📁 {title}")).strong()),
+            egui::Checkbox::new(&mut all, RichText::new(title.to_string()).strong()),
         );
         if r.clicked() {
             for &i in &indices {
@@ -179,14 +179,14 @@ fn group_block(ui: &mut Ui, chrome: &Chrome, p: &mut WindTermPreview, group: &st
         if !group.is_empty() && group_leaf(group) != group {
             ui.label(
                 RichText::new(group_leaf(group))
-                    .color(chrome.text_dim)
-                    .size(11.0),
+                    .color(chrome.text_secondary)
+                    .small(),
             );
         }
         ui.label(
             RichText::new(format!("{} session(s)", indices.len()))
-                .color(chrome.text_dim)
-                .size(11.0),
+                .color(chrome.text_secondary)
+                .small(),
         );
     });
     let mut changed = false;
@@ -201,10 +201,10 @@ fn group_block(ui: &mut Ui, chrome: &Chrome, p: &mut WindTermPreview, group: &st
 }
 
 fn chip(ui: &mut Ui, text: &str, color: Color32) {
-    ui.label(RichText::new(text).size(11.0).color(color));
+    ui.label(RichText::new(text).small().color(color));
 }
 
-fn item_row(ui: &mut Ui, chrome: &Chrome, p: &mut WindTermPreview, i: usize) -> bool {
+fn item_row(ui: &mut Ui, chrome: &Tokens, p: &mut WindTermPreview, i: usize) -> bool {
     let editing = p.editing == Some(i);
     let it = &mut p.import.items[i];
     let importable = it.importable();
@@ -215,8 +215,8 @@ fn item_row(ui: &mut Ui, chrome: &Chrome, p: &mut WindTermPreview, i: usize) -> 
         ui.label(&it.session.name);
         ui.label(
             RichText::new(it.session.endpoint())
-                .color(chrome.text_dim)
-                .size(11.5),
+                .color(chrome.text_secondary)
+                .small(),
         );
         if it.unsupported.is_some() {
             let name = if it.source_protocol.is_empty() {
@@ -224,20 +224,20 @@ fn item_row(ui: &mut Ui, chrome: &Chrome, p: &mut WindTermPreview, i: usize) -> 
             } else {
                 it.source_protocol.as_str()
             };
-            chip(ui, &format!("unsupported: {name}"), chrome.danger);
+            chip(ui, &format!("unsupported: {name}"), chrome.err);
         } else if it.needs_review() {
-            chip(ui, "review", chrome.warning);
+            chip(ui, "review", chrome.warn);
         }
         if it.duplicate_of.is_some() {
-            chip(ui, "already saved", chrome.warning);
+            chip(ui, "already saved", chrome.warn);
         } else if it.duplicate_in_file {
-            chip(ui, "duplicate in file", chrome.warning);
+            chip(ui, "duplicate in file", chrome.warn);
         }
         if it.credentials_dropped && it.unsupported.is_none() {
-            chip(ui, "credentials required", chrome.text_dim);
+            chip(ui, "credentials required", chrome.text_secondary);
         }
         if it.session.jump_host.is_some() {
-            chip(ui, "via jump host", chrome.text_dim);
+            chip(ui, "via jump host", chrome.text_secondary);
         }
         if ui
             .small_button(if editing { "Done" } else { "Edit" })
@@ -258,11 +258,7 @@ fn item_row(ui: &mut Ui, chrome: &Chrome, p: &mut WindTermPreview, i: usize) -> 
         })
         .collect();
     for n in notes {
-        ui.label(
-            RichText::new(format!("  {n}"))
-                .size(11.0)
-                .color(chrome.warning),
-        );
+        ui.label(RichText::new(format!("  {n}")).small().color(chrome.warn));
     }
     let mut changed = false;
     if editing {

@@ -1,8 +1,9 @@
 //! Transient notifications in the bottom-right corner.
 
-use super::style::Chrome;
+use super::icons::Icon;
+use super::tokens::Tokens;
 use crate::core::event::Level;
-use eframe::egui::{self, Align2, CornerRadius, Id, Order, RichText, Stroke};
+use eframe::egui::{self, Align2, CornerRadius, Id, Order, Stroke};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -47,7 +48,7 @@ impl Toasts {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, chrome: &Chrome) {
+    pub fn show(&mut self, ctx: &egui::Context, chrome: &Tokens) {
         self.items
             .retain(|t| t.created.elapsed() < lifetime(t.level));
         if self.items.is_empty() {
@@ -61,19 +62,20 @@ impl Toasts {
                 ui.set_max_width(380.0);
                 for (i, t) in self.items.iter().enumerate() {
                     let (color, icon) = match t.level {
-                        Level::Info => (chrome.accent, "ℹ"),
-                        Level::Success => (chrome.success, "✔"),
-                        Level::Warning => (chrome.warning, "⚠"),
-                        Level::Error => (chrome.danger, "✖"),
+                        Level::Info => (chrome.text_secondary, Icon::Info),
+                        Level::Success => (chrome.ok, Icon::Check),
+                        Level::Warning => (chrome.warn, Icon::Alert),
+                        Level::Error => (chrome.err, Icon::Alert),
                     };
                     let resp = egui::Frame::NONE
-                        .fill(chrome.card_bg)
-                        .stroke(Stroke::new(1.0, color.gamma_multiply(0.7)))
-                        .corner_radius(CornerRadius::same(8))
+                        .fill(chrome.bg_elevated)
+                        .stroke(Stroke::new(1.0, chrome.border_subtle))
+                        .corner_radius(CornerRadius::same(super::tokens::radius::MENU))
+                        .shadow(ui.visuals().popup_shadow)
                         .inner_margin(egui::Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(icon).color(color).strong());
+                                super::icons::show(ui, icon, color);
                                 ui.add(egui::Label::new(&t.text).wrap());
                             });
                         })

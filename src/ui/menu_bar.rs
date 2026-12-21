@@ -15,7 +15,7 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
     egui::Panel::top("menu_bar")
         .frame(
             egui::Frame::NONE
-                .fill(chrome.toolbar_bg)
+                .fill(chrome.bg_app)
                 .inner_margin(egui::Margin::symmetric(6, 2)),
         )
         .show(ui, |ui| {
@@ -66,8 +66,13 @@ fn check_if(
     keys: &str,
     p: Panel,
 ) {
-    let mark = if on { "☑" } else { "☐" };
-    let mut b = Button::new(format!("{mark}  {text}"));
+    // A check mark when on; the same width of blank space when off.
+    let mark = if on {
+        super::icons::atom(super::icons::Icon::Check)
+    } else {
+        egui::Atom::paint(egui::Vec2::splat(super::tokens::size::ICON), |_, _| {})
+    };
+    let mut b = Button::new((mark, text));
     if !keys.is_empty() {
         b = b.shortcut_text(keys);
     }
@@ -110,6 +115,10 @@ fn file_menu(ui: &mut Ui, app: &mut NexTermApp) {
 
 fn view_menu(ui: &mut Ui, app: &mut NexTermApp) {
     let ap = app.settings.appearance.clone();
+    let (gutter_ts, gutter_ln) = (
+        app.settings.terminal.gutter_timestamps,
+        app.settings.terminal.gutter_line_numbers,
+    );
     let active = app.workspace.active_id();
     let active_conn = app
         .workspace
@@ -198,6 +207,23 @@ fn view_menu(ui: &mut Ui, app: &mut NexTermApp) {
                 },
             );
             item(ui, a, "Reset zoom", "Ctrl+0", Action::ResetZoom(None));
+            ui.separator();
+            check(
+                ui,
+                a,
+                gutter_ts,
+                "Timestamp gutter",
+                "",
+                Panel::TimestampGutter,
+            );
+            check(
+                ui,
+                a,
+                gutter_ln,
+                "Line-number gutter",
+                "",
+                Panel::LineNumberGutter,
+            );
             ui.separator();
             let label = if fullscreen {
                 "Exit full screen"

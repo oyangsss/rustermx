@@ -260,6 +260,9 @@ pub struct SessionConfig {
     pub group: String,
     /// Per-session terminal theme override (theme id).
     pub theme: Option<String>,
+    /// OS mark shown in the session list; `Auto` guesses from the name.
+    #[serde(rename = "os")]
+    pub os_kind: OsKind,
     pub ftp: FtpOptions,
     pub created_at: u64,
     pub last_connected_at: Option<u64>,
@@ -294,6 +297,7 @@ impl Default for SessionConfig {
             favorite: false,
             group: String::new(),
             theme: None,
+            os_kind: OsKind::Auto,
             ftp: FtpOptions::default(),
             created_at: now_unix(),
             last_connected_at: None,
@@ -534,5 +538,144 @@ mod tests {
         assert!(s.matches("prod nginx"));
         assert!(s.matches("10.0"));
         assert!(!s.matches("prod mysql"));
+    }
+}
+
+/// Operating system of a saved session's host, shown as a small coloured
+/// mark in the session list and tabs. `Auto` guesses from the session's
+/// name, host, group and tags; nothing is sent to the server to find out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OsKind {
+    #[default]
+    Auto,
+    Linux,
+    Ubuntu,
+    Debian,
+    CentOs,
+    RedHat,
+    Fedora,
+    Alpine,
+    Arch,
+    FreeBsd,
+    Windows,
+    MacOs,
+}
+
+impl OsKind {
+    pub const ALL: &'static [OsKind] = &[
+        OsKind::Auto,
+        OsKind::Linux,
+        OsKind::Ubuntu,
+        OsKind::Debian,
+        OsKind::CentOs,
+        OsKind::RedHat,
+        OsKind::Fedora,
+        OsKind::Alpine,
+        OsKind::Arch,
+        OsKind::FreeBsd,
+        OsKind::Windows,
+        OsKind::MacOs,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OsKind::Auto => "Detect from name",
+            OsKind::Linux => "Linux",
+            OsKind::Ubuntu => "Ubuntu",
+            OsKind::Debian => "Debian",
+            OsKind::CentOs => "CentOS / Rocky / Alma",
+            OsKind::RedHat => "Red Hat",
+            OsKind::Fedora => "Fedora",
+            OsKind::Alpine => "Alpine",
+            OsKind::Arch => "Arch",
+            OsKind::FreeBsd => "FreeBSD",
+            OsKind::Windows => "Windows",
+            OsKind::MacOs => "macOS",
+        }
+    }
+
+    /// Guesses the OS from free text such as `prod-ubuntu-22` (whole
+    /// words, case ignored). `Auto` when nothing matches.
+    pub fn guess(text: &str) -> OsKind {
+        const WORDS: &[(&str, OsKind)] = &[
+            ("ubuntu", OsKind::Ubuntu),
+            ("debian", OsKind::Debian),
+            ("centos", OsKind::CentOs),
+            ("rocky", OsKind::CentOs),
+            ("alma", OsKind::CentOs),
+            ("almalinux", OsKind::CentOs),
+            ("rhel", OsKind::RedHat),
+            ("redhat", OsKind::RedHat),
+            ("fedora", OsKind::Fedora),
+            ("alpine", OsKind::Alpine),
+            ("arch", OsKind::Arch),
+            ("archlinux", OsKind::Arch),
+            ("freebsd", OsKind::FreeBsd),
+            ("windows", OsKind::Windows),
+            ("win", OsKind::Windows),
+            ("macos", OsKind::MacOs),
+            ("mac", OsKind::MacOs),
+            ("osx", OsKind::MacOs),
+            ("linux", OsKind::Linux),
+        ];
+        let lower = text.to_ascii_lowercase();
+        for word in lower.split(|c: char| !c.is_ascii_alphabetic()) {
+            if let Some((_, os)) = WORDS.iter().find(|(w, _)| *w == word) {
+                return *os;
+            }
+        }
+        OsKind::Auto
+    }
+}
+
+impl SessionConfig {
+    /// The OS to show: the configured one, else a guess from the name,
+    /// group, tags and host. `Auto` when unknown.
+    pub fn os(&self) -> OsKind {
+        if self.os_kind != OsKind::Auto {
+            return self.os_kind;
+        }
+        if self.protocol == Protocol::LocalShell {
+            return if cfg!(windows) {
+                OsKind::Windows
+            } else if cfg!(target_os = "macos") {
+                OsKind::MacOs
+            } else {
+                OsKind::Linux
+            };
+        }
+        std::iter::once(self.name.as_str())
+            .chain(std::iter::once(self.group.as_str()))
+            .chain(self.tags.iter().map(String::as_str))
+            .chain(std::iter::once(self.host.as_str()))
+            .map(OsKind::guess)
+            .find(|o| *o != OsKind::Auto)
+            .unwrap_or(OsKind::Auto)
+    }
+}
+
+#[cfg(test)]
+mod os_tests {
+    use super::*;
+
+    #[test]
+    fn guesses_os_from_words_only() {
+        assert_eq!(OsKind::guess("prod-Ubuntu-22"), OsKind::Ubuntu);
+        assert_eq!(OsKind::guess("db.rhel9.local"), OsKind::RedHat);
+        assert_eq!(OsKind::guess("winserver"), OsKind::Auto);
+        assert_eq!(OsKind::guess("search-archive"), OsKind::Auto);
+        assert_eq!(OsKind::guess("arch box"), OsKind::Arch);
+    }
+
+    #[test]
+    fn explicit_os_wins_and_old_files_load() {
+        let mut s = SessionConfig::new("ubuntu-web", Protocol::Ssh);
+        assert_eq!(s.os(), OsKind::Ubuntu);
+        s.os_kind = OsKind::Debian;
+        assert_eq!(s.os(), OsKind::Debian);
+        let json = r#"{"name":"x","protocol":"ssh","host":"h"}"#;
+        let old: SessionConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(old.os_kind, OsKind::Auto);
     }
 }

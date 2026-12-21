@@ -58,11 +58,11 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp) {
         .exact_size(180.0)
         .frame(
             egui::Frame::NONE
-                .fill(chrome.sidebar_bg)
+                .fill(chrome.bg_panel)
                 .inner_margin(egui::Margin::same(12)),
         )
         .show(ui, |ui| {
-            ui.label(RichText::new("Settings").size(18.0).strong());
+            ui.label(RichText::new("Settings").heading().strong());
             ui.add_space(8.0);
             for c in Category::ALL {
                 let selected = app.view.settings_category == c;
@@ -99,7 +99,7 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp) {
                     ui.set_max_width(720.0);
                     ui.label(
                         RichText::new(app.view.settings_category.label())
-                            .size(20.0)
+                            .heading()
                             .strong(),
                     );
                     ui.add_space(12.0);
@@ -133,7 +133,7 @@ fn form(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
 
 fn note(ui: &mut Ui, app: &NexTermApp, text: &str) {
     ui.add_space(10.0);
-    ui.label(RichText::new(text).size(12.0).color(app.chrome.text_dim));
+    ui.label(RichText::new(text).small().color(app.chrome.text_secondary));
 }
 
 fn enum_combo<T: Copy + PartialEq + 'static>(
@@ -217,8 +217,8 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
         .all()
         .map(|t| (t.id.clone(), t.name.clone()))
         .collect();
-    let warn = app.chrome.warning;
-    let chrome_dim = app.chrome.text_dim;
+    let warn = app.chrome.warn;
+    let chrome_dim = app.chrome.text_secondary;
     let scrollback_before = app.settings.terminal.scrollback_lines;
     let mut font_changed = false;
     let mut reset_tab_zoom = false;
@@ -234,9 +234,15 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
                 .show_ui(ui, |ui| {
                     ui.selectable_value(
                         &mut t.font_family,
+                        super::fonts::BUNDLED_MONO.to_string(),
+                        format!("{} (bundled, default)", super::fonts::BUNDLED_MONO),
+                    );
+                    ui.selectable_value(
+                        &mut t.font_family,
                         super::fonts::BUILTIN.to_string(),
                         super::fonts::BUILTIN,
                     );
+                    ui.separator();
                     for f in super::fonts::system_monospace_fonts() {
                         ui.selectable_value(&mut t.font_family, f.name.clone(), f.name.as_str())
                             .on_hover_text(f.path.display().to_string());
@@ -264,7 +270,7 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
             ui.label("");
             ui.label(
                 RichText::new("This font is not monospaced: terminal columns will not line up.")
-                    .size(12.0)
+                    .small()
                     .color(warn),
             );
             ui.end_row();
@@ -380,7 +386,7 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
                     "up to ≈ {} per terminal when full (120 columns)",
                     crate::utils::process_stats::format_bytes(bytes)
                 ))
-                .size(12.0)
+                .small()
                 .color(chrome_dim),
             );
         });
@@ -392,6 +398,15 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
             ui.checkbox(&mut t.smart_ctrl_c, "Ctrl+C copies when text is selected");
         });
         ui.end_row();
+        ui.label("Gutter");
+        ui.vertical(|ui| {
+            ui.checkbox(&mut t.gutter_timestamps, "Timestamps [HH:MM:SS]")
+                .on_hover_text(
+                    "When each line arrived, as seen by NexTerm. Also in View › Terminal.",
+                );
+            ui.checkbox(&mut t.gutter_line_numbers, "Line numbers");
+        });
+        ui.end_row();
         ui.label("Encoding");
         ui.label("UTF-8");
         ui.end_row();
@@ -399,7 +414,7 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
     if font_changed {
         let family = app.settings.terminal.font_family.clone();
         if let Err(e) = super::fonts::set_terminal_font(ui.ctx(), &family) {
-            app.settings.terminal.font_family = super::fonts::BUILTIN.into();
+            app.settings.terminal.font_family = super::fonts::BUNDLED_MONO.into();
             app.notify(Level::Error, format!("Terminal font: {e}"));
         }
     }
@@ -527,8 +542,7 @@ fn ftp(ui: &mut Ui, app: &mut NexTermApp) {
     });
     if !f.verify_tls {
         ui.label(
-            RichText::new("⚠ New FTPS sessions will not verify certificates.")
-                .color(app.chrome.warning),
+            RichText::new("New FTPS sessions will not verify certificates.").color(app.chrome.warn),
         );
     }
     note(
@@ -549,21 +563,27 @@ fn appearance(ui: &mut Ui, app: &mut NexTermApp) {
         });
         ui.end_row();
         ui.label("Accent colour");
-        ui.horizontal(|ui| {
-            let mut c = a.accent.to_array();
-            if egui::color_picker::color_edit_button_srgb(ui, &mut c).changed() {
-                a.accent = Rgb::from_array(c);
-            }
-            for hex in [0x4c9aff, 0x3dc9a8, 0xb07cff, 0xff7a59, 0xf0b429, 0xff5c8a] {
-                let col = Rgb::from_hex(hex);
-                let (r, resp) =
-                    ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
-                ui.painter()
-                    .circle_filled(r.center(), 8.0, col.to_color32());
-                if resp.clicked() {
-                    a.accent = col;
+        ui.checkbox(&mut a.accent_from_theme, "From the terminal theme")
+            .on_hover_text("Use a colour taken from the active tab's terminal theme for the active tab, focus rings and the primary button.");
+        ui.end_row();
+        ui.label("");
+        ui.add_enabled_ui(!a.accent_from_theme, |ui| {
+            ui.horizontal(|ui| {
+                let mut c = a.accent.to_array();
+                if egui::color_picker::color_edit_button_srgb(ui, &mut c).changed() {
+                    a.accent = Rgb::from_array(c);
                 }
-            }
+                for hex in super::tokens::ACCENT_PRESETS {
+                    let col = Rgb::from_hex(hex);
+                    let (r, resp) =
+                        ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                    ui.painter()
+                        .circle_filled(r.center(), 8.0, col.to_color32());
+                    if resp.clicked() {
+                        a.accent = col;
+                    }
+                }
+            })
         });
         ui.end_row();
         ui.label("Interface scale");
@@ -571,6 +591,14 @@ fn appearance(ui: &mut Ui, app: &mut NexTermApp) {
         ui.end_row();
         ui.label("Interface font size");
         ui.add(egui::Slider::new(&mut a.ui_font_size, 10.0..=20.0).step_by(0.5));
+        ui.end_row();
+        ui.label("Interface text");
+        ui.vertical(|ui| {
+            ui.checkbox(&mut a.compact_mono_ui, "Compact mono UI")
+                .on_hover_text("Draw the whole interface in the bundled monospace face.");
+            ui.checkbox(&mut a.reduce_motion, "Reduce motion")
+                .on_hover_text("No hover or fade animations.");
+        });
         ui.end_row();
         ui.label("Panels");
         ui.vertical(|ui| {
@@ -583,6 +611,14 @@ fn appearance(ui: &mut Ui, app: &mut NexTermApp) {
             );
             ui.checkbox(&mut a.show_status_bar, "Status bar");
             ui.checkbox(&mut a.compact_sidebar, "Compact session list");
+            ui.checkbox(
+                &mut a.sidebar_show_host,
+                "Show user@host under each session",
+            );
+            ui.checkbox(
+                &mut a.file_panel_dual_pane,
+                "Dual-pane file panel (local and remote side by side)",
+            );
             ui.checkbox(
                 &mut a.show_memory_in_status,
                 "Show memory usage in the status bar",
@@ -650,21 +686,24 @@ fn security(ui: &mut Ui, app: &mut NexTermApp) {
         let (text, color) = match &status {
             StoreStatus::Off => (
                 "Passwords are never saved; you are asked each time.".to_string(),
-                chrome.text_dim,
+                chrome.text_secondary,
             ),
-            StoreStatus::Probing => ("Opening the OS credential store…".into(), chrome.text_dim),
-            StoreStatus::Ready(name) => (format!("✔ Ready: {name}"), chrome.success),
+            StoreStatus::Probing => (
+                "Opening the OS credential store…".into(),
+                chrome.text_secondary,
+            ),
+            StoreStatus::Ready(name) => (format!("Ready: {name}"), chrome.ok),
             StoreStatus::NoMasterPassword => (
                 "Set a master password to create the vault.".into(),
-                chrome.warning,
+                chrome.warn,
             ),
             StoreStatus::Locked => (
-                "🔒 Locked: you will be asked for the master password when needed.".into(),
-                chrome.text_dim,
+                "Locked: you will be asked for the master password when needed.".into(),
+                chrome.text_secondary,
             ),
             StoreStatus::Unavailable(e) => (
-                format!("⚠ Unavailable: {e}. Passwords will be asked for each time."),
-                chrome.warning,
+                format!("Unavailable: {e}. Passwords will be asked for each time."),
+                chrome.warn,
             ),
         };
         ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
@@ -695,7 +734,13 @@ fn security(ui: &mut Ui, app: &mut NexTermApp) {
                             connect: Vec::new(),
                         });
                     }
-                } else if ui.button("🔒 Lock now").clicked() {
+                } else if ui
+                    .add(egui::Button::new((
+                        super::icons::atom(super::icons::Icon::Lock),
+                        "Lock now",
+                    )))
+                    .clicked()
+                {
                     app.actions.push(Action::LockNow);
                 }
             } else if ui.button("Set master password…").clicked() {
@@ -764,7 +809,13 @@ fn performance(ui: &mut Ui, app: &mut NexTermApp) {
         ui.end_row();
     });
     ui.add_space(10.0);
-    if ui.button("📊 Open diagnostics").clicked() {
+    if ui
+        .add(egui::Button::new((
+            super::icons::atom(super::icons::Icon::Activity),
+            "Open diagnostics",
+        )))
+        .clicked()
+    {
         app.actions.push(Action::ToggleDiagnostics);
     }
 }
@@ -776,10 +827,10 @@ fn about(ui: &mut Ui, app: &mut NexTermApp) {
         ui.vertical(|ui| {
             ui.label(
                 RichText::new(format!("NexTerm {}", crate::APP_VERSION))
-                    .size(16.0)
+                    .heading()
                     .strong(),
             );
-            ui.label(RichText::new(crate::BUILD_MILESTONE).color(chrome.text_dim));
+            ui.label(RichText::new(crate::BUILD_MILESTONE).color(chrome.text_secondary));
         });
     });
     ui.add_space(12.0);
@@ -793,12 +844,8 @@ fn about(ui: &mut Ui, app: &mut NexTermApp) {
         ] {
             ui.label(k);
             ui.add(
-                egui::Label::new(
-                    RichText::new(v.display().to_string())
-                        .monospace()
-                        .size(12.0),
-                )
-                .truncate(),
+                egui::Label::new(RichText::new(v.display().to_string()).monospace().small())
+                    .truncate(),
             );
             ui.end_row();
         }

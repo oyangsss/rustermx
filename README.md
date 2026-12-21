@@ -83,13 +83,13 @@ passwords, keys, passphrases or tokens.
 | Keys | Action |
 |---|---|
 | Ctrl+N | New SSH session |
-| Ctrl+K | Search sessions |
+| Ctrl+K | Command palette: go to a tab or saved session, run a command, try a theme |
 | Ctrl+Shift+T | New tab (an empty page: local terminal, saved session or quick connect; nothing connects by itself) |
 | Ctrl+Shift+W (Ctrl+W outside a terminal) | Close tab |
 | Ctrl+Shift+R | Reopen the last closed tab (connects again) |
 | Ctrl+Shift+D | Duplicate tab (a new, independent connection) |
 | Ctrl+Shift+H | Hide tab (it stays connected; View › Tabs shows it again) |
-| Ctrl+Shift+P | Switch to tab… (searchable list, hidden tabs included) |
+| Ctrl+Shift+P | Command palette (same as Ctrl+K) |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Ctrl+1 … Ctrl+8, Ctrl+9 (outside a terminal) | Go to tab 1 … 8, last tab |
 | Ctrl+Shift+O | Focus the other split pane |
@@ -97,7 +97,8 @@ passwords, keys, passphrases or tokens.
 | Ctrl+B | Toggle sidebar |
 | Ctrl+, | Settings |
 | Ctrl+= / Ctrl+- / Ctrl+0, Ctrl+mouse wheel | Terminal zoom in / out / reset (per tab by default) |
-| Ctrl+Shift+E | Show / hide the file manager of an SSH tab |
+| Ctrl+Shift+E | Show / hide the file panel of an SSH tab (closed by default) |
+| Ctrl+L (file panel focused) | Type a path instead of clicking the breadcrumb |
 | Ctrl+Shift+F (Ctrl+F outside a terminal) | Find in terminal output; Enter = older match, Shift+Enter = newer, Esc closes |
 
 Inside a focused terminal, plain Ctrl+letter keys (Ctrl+K, Ctrl+N, Ctrl+B…) go to
@@ -111,12 +112,14 @@ the remote program. Terminal keys:
 | Shift+PgUp / Shift+PgDn, Shift+Home / Shift+End | Scroll back / return |
 | Double / triple click | Select word / line (Shift overrides mouse reporting) |
 
-The "…" menu in a terminal tab's header has Find, Clear terminal, Clear
-scrollback, Save output (scrollback and screen as text) and Start / stop session
-log (SSH output written to a file as plain text while it arrives). The terminal
-font can be the built-in font, an installed monospace font (Cascadia, Consolas,
-DejaVu Sans Mono, Ubuntu Mono, JetBrains Mono, …) or a font file, in
-Settings → Terminal.
+The "⋯" menu in a terminal tab's header has Find, the tab's terminal theme,
+Clear terminal, Clear scrollback, Save output (scrollback and screen as text)
+and Start / stop session log (SSH output written to a file as plain text while
+it arrives). The terminal font is the bundled JetBrains Mono (no-ligature
+build) by default; it can also be egui's built-in font, an installed monospace
+font (Cascadia Mono, Consolas, DejaVu Sans Mono, Ubuntu Mono, Iosevka, Fira
+Code, …) or a font file, in Settings → Terminal. View › Terminal adds an
+optional timestamp or line-number gutter.
 
 File manager keys (click a pane first):
 

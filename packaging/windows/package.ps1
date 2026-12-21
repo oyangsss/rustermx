@@ -45,6 +45,8 @@ New-Item -ItemType Directory -Force $staging, $portable | Out-Null
 # Files shipped in both packages.
 Copy-Item $exe $staging
 Copy-Item README.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE $staging
+# Licences of the fonts embedded in the executable (SIL OFL 1.1).
+Copy-Item assets\fonts\Inter-OFL.txt, assets\fonts\JetBrainsMono-OFL.txt $staging
 Copy-Item docs\USER_GUIDE.md $staging
 @"
 NexTerm is dual-licensed under the MIT license or the Apache License 2.0,

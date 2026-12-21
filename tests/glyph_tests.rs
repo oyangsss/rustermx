@@ -30,7 +30,19 @@ fn ui_symbols() -> Vec<(String, char)> {
 
 #[test]
 fn all_ui_symbols_have_glyphs() {
-    let mut fonts = Fonts::new(TextOptions::default(), FontDefinitions::default());
+    // The UI face is the bundled Inter, ahead of egui's default fonts.
+    let mut defs = FontDefinitions::default();
+    defs.font_data.insert(
+        "inter".into(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/Inter-Regular.ttf"
+        ))),
+    );
+    defs.families
+        .get_mut(&FontFamily::Proportional)
+        .unwrap()
+        .insert(0, "inter".into());
+    let mut fonts = Fonts::new(TextOptions::default(), defs);
     let font = FontId::new(13.0, FontFamily::Proportional);
     let missing: Vec<_> = ui_symbols()
         .into_iter()

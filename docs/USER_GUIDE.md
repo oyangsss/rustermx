@@ -70,8 +70,11 @@ saved passwords are the "NexTerm" entries in Windows Credential Manager or in
 3. Save. Double-click the session in the sidebar to connect; each connection
    opens in its own tab.
 
-Sessions can be put in groups, tagged, given a colour, searched (**Ctrl+K**),
-duplicated and dragged between groups.
+Sessions can be put in groups, tagged, given an operating system (the icon in
+the session list; *Auto* guesses it from the name, group, tags and host),
+searched (the box above the list, or the command palette with **Ctrl+K**),
+duplicated and dragged between groups. A green dot next to a session means it
+is connected in a tab; disconnected sessions have none.
 
 ### Host keys
 
@@ -130,8 +133,9 @@ key and reconnect** in the tab.
   keep running and its scrollback is kept. **View › Tabs › Manage hidden
   tabs** lists hidden tabs with their host, user, protocol, status and when
   they were hidden, and restores or closes one or several at once.
-* With many tabs, the **⏷** button at the end of the tab bar (or
-  Ctrl+Shift+P) opens a searchable list of every tab.
+* With many tabs, the chevron at the end of the tab bar lists every tab. The
+  **command palette** (Ctrl+K or Ctrl+Shift+P, or the search box in the
+  toolbar) finds tabs, saved sessions, commands and themes.
 * **Split view** (View › Workspace, or the toolbar's *Split*): two panes side
   by side or stacked, each with its own tab and connection. Drag the bar
   between them to resize (double-click resets it); each pane has a maximize
@@ -143,12 +147,16 @@ key and reconnect** in the tab.
 
 ## 4. File manager (SFTP, FTP, FTPS)
 
-An SSH tab can show a dual-pane file manager (**Ctrl+Shift+E**): your computer
-on the left, the server on the right. SFTP and FTP sessions open directly as a
-file manager.
+An SSH tab can show a file panel (**Ctrl+Shift+E**; closed by default, or
+always open with Settings › SFTP › *Open the file panel with every SSH
+session*). A flat **Local | Remote** switch picks the side; Settings ›
+Appearance › *Dual-pane file panel* shows both side by side instead. Click a
+folder in the path to go there, or click the empty space after it (Ctrl+L)
+to type a path. SFTP and FTP sessions open directly as a file panel.
 
 * Transfer files by double-clicking, with **Ctrl+Enter**, by dragging between
-  the panes, or by dropping files from Explorer / Files onto the window.
+  the panes (in the single-pane layout, drop rows on the other side's switch
+  button), or by dropping files from Explorer / Files onto the window.
 * The transfer queue at the bottom shows progress and speed and can cancel
   or retry each transfer. Several run at once (Settings › SFTP › Concurrent
   transfers). Cancelled downloads delete their partial file.
@@ -196,15 +204,21 @@ before switching to another store).
 
 ## 8. Settings worth knowing
 
-* **Appearance** — light / dark mode, accent colour, interface scale.
-* **Terminal** — font, scrollback length, colour theme, copy on select, what
+* **Appearance** — light / dark mode (or follow the terminal theme), accent
+  colour (taken from the terminal theme by default), interface scale and
+  text size, *Compact mono UI* (the whole interface in the monospace face),
+  *Reduce motion*, *Show user@host under each session*, *Dual-pane file
+  panel*. The interface colours follow the active tab's terminal theme as
+  soon as it changes.
+* **Terminal** — font (bundled JetBrains Mono by default), size, scrollback
+  length, colour theme, timestamp / line-number gutter, copy on select, what
   Ctrl+C does.
 * **SSH** — keepalive interval, connection timeout, unknown host keys (ask, or
   only connect to known hosts).
 * **SFTP** — default folders, concurrent transfers, overwrite and delete
   confirmations.
 * **Security** — password storage, master password, idle lock.
-* **Diagnostics** (📊 in the toolbar) — current and peak memory, CPU,
+* **Diagnostics** (the activity icon in the toolbar) — current and peak memory, CPU,
   open tabs, connections, transfers and background tasks. **Copy** puts the report
   on the clipboard for a bug report; it contains no passwords or host keys.
 

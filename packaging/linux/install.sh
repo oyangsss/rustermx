@@ -34,7 +34,7 @@ install -Dm644 "$here/share/metainfo/io.github.nexterm.NexTerm.metainfo.xml" \
 for s in $sizes; do
     install -Dm644 "$here/share/icons/hicolor/${s}x${s}/apps/nexterm.png" "$icons/${s}x${s}/apps/nexterm.png"
 done
-for f in README.md USER_GUIDE.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE; do
+for f in README.md USER_GUIDE.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE Inter-OFL.txt JetBrainsMono-OFL.txt; do
     install -Dm644 "$here/$f" "$prefix/share/doc/nexterm/$f"
 done
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$prefix/share/applications" || true

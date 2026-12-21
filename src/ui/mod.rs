@@ -2,12 +2,14 @@
 //! [`actions::Action`]s; the app applies them at the end of the frame.
 
 pub mod actions;
+pub mod command_palette;
 pub mod conn_prompt;
 pub mod diagnostics;
 pub mod dialogs;
 pub mod file_manager;
 pub mod fonts;
 pub mod icon;
+pub mod icons;
 pub mod menu_bar;
 pub mod security_view;
 pub mod session_editor;
@@ -23,8 +25,8 @@ pub mod terminal_preview;
 pub mod terminal_view;
 pub mod theme_view;
 pub mod toasts;
+pub mod tokens;
 pub mod toolbar;
-pub mod welcome;
 pub mod widgets;
 pub mod windterm_import;
 
@@ -65,7 +67,7 @@ pub struct ViewState {
     /// View › Tabs › Manage hidden tabs (open when `Some`).
     pub hidden_tabs: Option<tab_dialogs::HiddenTabs>,
     /// The searchable tab switcher (Ctrl+Shift+P, tab overflow menu).
-    pub tab_switcher: Option<tab_dialogs::TabSwitcher>,
+    pub tab_switcher: Option<command_palette::Palette>,
     /// "Terminal zoom: 16 px" shown briefly over a terminal (tab, size, when).
     pub zoom_flash: Option<(u64, f32, std::time::Instant)>,
     pub fullscreen: bool,

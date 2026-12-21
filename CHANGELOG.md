@@ -6,6 +6,87 @@ All notable changes to NexTerm are listed here. The format follows
 
 ## [Unreleased]
 
+### Phase 8 (continued): Visual refinement and design system
+
+A calmer, denser interface. No connection, transfer or credential code
+changed. Before / after screenshots are in `docs/screenshots/design/`.
+
+#### Added
+- **Design tokens** (`src/ui/tokens.rs`): the one place colours, sizes,
+  radii and text steps are defined. Dark and light sets with the same
+  structure; the editor background and the accent come from the active
+  tab's terminal theme, so changing a theme recolours the chrome at once,
+  without a restart. Tests check primary-text contrast (WCAG AA, 4.5:1) in
+  both modes and that the default accent is not blue.
+- **Bundled fonts** (SIL OFL, in `assets/fonts/`): Inter for the interface,
+  JetBrains Mono (the no-ligature "NL" build) for the terminal and technical
+  data. No network access at runtime.
+- **Vector icon set** (`src/ui/icons.rs`): one 16 px, 1.5-stroke line style
+  for every control; emoji and symbol glyphs are no longer used as icons.
+  Small coloured OS / distribution marks in the session list are the only
+  colour in the sidebar.
+- **Command palette** (Ctrl+K or Ctrl+Shift+P, or the search box in the
+  toolbar): open tabs, saved sessions, commands and themes (hover a theme to
+  preview it). It replaces the tab switcher.
+- **Terminal gutter** (View › Terminal, or Settings › Terminal): an optional
+  `[HH:MM:SS]` arrival-time column and / or line numbers, off by default.
+  Times are when NexTerm received each line.
+- **Operating system** per session (session editor), with *Auto* guessing it
+  from the name, group, tags and host.
+- New settings: *Compact mono UI*, *Show user@host under each session*,
+  *Dual-pane file panel*, *Reduce motion*, *Accent from the terminal theme*,
+  timestamp and line-number gutters. The sidebar width is remembered.
+- `examples/design_tour.rs` (the screenshots) and `examples/render_bench.rs`
+  (terminal frame-time benchmark).
+
+#### Changed
+- **Toolbar** (36 px): sidebar toggle, a "New ▾" split button, the palette
+  box and icon-only ghost buttons with tooltips. The theme picker moved to
+  the palette, the tab's "⋯" menu and Settings.
+- **Sidebar:** one-line rows (OS icon and name; user@host in mono on hover
+  or on an optional second line), selected row with a 2 px accent bar,
+  status dot only while connecting, connected or failed, collapsible group
+  headers with counts, flat search, sort as an icon menu.
+- **Tabs:** flat; the active tab has the editor background, a 2 px accent
+  line and medium-weight text; × only on hover or the active tab; a closed
+  connection shows its title in muted italics.
+- **Session header:** a mono breadcrumb (`ssh › user@host:port › name`),
+  grid size, zoom and icon buttons; Disconnect turns red on hover; other
+  actions are in the "⋯" menu.
+- **Terminal:** 10 px inner padding, a thin 6 px overlay scrollbar that
+  fades in while scrolling or near the edge, selection in the theme's
+  selection colour.
+- **File panel:** closed by default (Ctrl+Shift+E), one pane with a flat
+  Local | Remote switch (dropping rows on the other side's button
+  transfers them), clickable breadcrumb path (Ctrl+L to type one),
+  Name / Size / Modified columns with sizes right-aligned in muted mono,
+  neutral folder icons and dimly tinted file icons by extension.
+- **New tab:** no hero or cards: a left-aligned column (max 640 px) with a
+  one-line quick connect, Start / Recent / Saved sessions lists (OS icon,
+  name, muted host) with ↑↓ and Enter, live filtering and a shortcut line.
+- **Status bar:** 24 px, small muted text; colour only for errors.
+- Radii are 4 px (6 px for menus and windows); flat widgets, no gradients
+  or glows, a subtle shadow on floating menus only; hover fades take
+  120 ms and are turned off by *Reduce motion*.
+- Text uses three steps: small (meta), body, title.
+- The app icon is a flat graphite tile with a warm accent.
+- Settings file version 2. On first start, values that were never changed
+  move to the new defaults: terminal font JetBrains Mono at 13.5 px,
+  interface text 12.5 px, the warm accent, and the file panel no longer
+  opening with every SSH session.
+- Zoom steps from an off-grid size go to the nearest whole step in that
+  direction (13.5 → 14 or 13).
+
+#### Removed
+- The welcome page (the New tab page replaces it) and the tab switcher
+  (the command palette replaces it).
+
+#### Performance
+- Terminal frame time while streaming 400 lines per frame at 14 px
+  (`render_bench`, release build): 0.48 ms, against 0.58 ms before. The
+  ligature build of JetBrains Mono doubled layout time (and drew ligatures),
+  so the no-ligature build is bundled.
+
 ### Fixed
 - **New Tab no longer duplicates the active session.** It used to open (and
   connect) a second copy of the current SSH tab, asking for authentication

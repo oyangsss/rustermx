@@ -12,7 +12,8 @@ use crate::terminal::emulator::Feeder;
 use crate::terminal::local;
 use crate::terminal::session::{ConnState, TerminalSession};
 use crate::ui::file_manager::FileManager;
-use std::collections::HashSet;
+use crate::ui::tokens::Status;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// Longest jump-host chain followed.
@@ -35,6 +36,42 @@ impl NexTermApp {
     fn new_terminal(&self) -> TerminalSession {
         let scrollback = self.settings.terminal.scrollback_lines as usize;
         TerminalSession::new(Some(self.egui_ctx.clone()), scrollback)
+    }
+
+    /// Connection status of a tab, as the chrome shows it.
+    pub fn tab_status(&self, tab_id: u64) -> Status {
+        match self.terminals.get(&tab_id).map(|t| &t.state) {
+            Some(ConnState::Connecting(_)) => Status::Connecting,
+            Some(ConnState::Connected) => Status::Connected,
+            Some(ConnState::Closed { error: Some(_) }) => Status::Error,
+            Some(ConnState::Closed { error: None }) | None => Status::Idle,
+        }
+    }
+
+    /// Status of each saved session that has a tab with a terminal; the
+    /// liveliest tab wins. Sessions without one are absent (no dot).
+    pub fn session_statuses(&self) -> HashMap<Uuid, Status> {
+        let rank = |s: Status| match s {
+            Status::Idle => 0,
+            Status::Error => 1,
+            Status::Connecting => 2,
+            Status::Connected => 3,
+        };
+        let mut out: HashMap<Uuid, Status> = HashMap::new();
+        for tab in self.workspace.tabs() {
+            let TabKind::Session(id) = tab.kind else {
+                continue;
+            };
+            let st = self.tab_status(tab.id);
+            if st == Status::Idle {
+                continue;
+            }
+            let e = out.entry(id).or_insert(st);
+            if rank(st) > rank(*e) {
+                *e = st;
+            }
+        }
+        out
     }
 
     /// Number of terminals that are connecting or connected.
@@ -481,6 +518,7 @@ impl NexTermApp {
             }
             alt
         };
+        t.line_clock.clear();
         if let Some(s) = t.search.as_mut() {
             s.current = None;
         }
@@ -494,6 +532,8 @@ impl NexTermApp {
     pub fn clear_scrollback(&mut self, tab_id: u64) {
         if let Some(t) = self.terminals.get_mut(&tab_id) {
             crate::terminal::search::clear_scrollback(&mut t.term.lock());
+            // Line numbers restart, so the recorded arrival times no longer match.
+            t.line_clock.clear();
             if let Some(s) = t.search.as_mut() {
                 s.current = None;
             }

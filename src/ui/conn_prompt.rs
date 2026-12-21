@@ -5,7 +5,7 @@
 //! Typed secrets live in `Zeroizing` buffers and are wiped as soon as the
 //! answer is sent (or the prompt disappears).
 
-use super::style::Chrome;
+use super::tokens::Tokens;
 use super::widgets;
 use crate::app::NexTermApp;
 use crate::core::workspace::TabKind;
@@ -79,7 +79,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
     let modal = egui::Modal::new(Id::unique(("conn_prompt", tab_id))).show(ctx, |ui| {
         ui.set_width(480.0);
         if !label.is_empty() {
-            ui.label(RichText::new(&label).size(11.5).color(chrome.text_dim));
+            ui.label(RichText::new(&label).small().color(chrome.text_secondary));
         }
         match &kind {
             PromptKind::HostKey {
@@ -94,13 +94,11 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
                 retry,
                 remember,
             } => {
-                ui.label(RichText::new(title).size(17.0).strong());
+                ui.label(RichText::new(title).heading().strong());
                 ui.add_space(6.0);
                 ui.label(message);
                 if *retry {
-                    ui.label(
-                        RichText::new("That was not accepted. Try again.").color(chrome.danger),
-                    );
+                    ui.label(RichText::new("That was not accepted. Try again.").color(chrome.err));
                 }
                 ui.add_space(8.0);
                 let r = ui.add(
@@ -121,8 +119,8 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
                     None => {
                         ui.label(
                             RichText::new("Used for this connection only; not saved to disk.")
-                                .size(11.0)
-                                .color(chrome.text_dim),
+                                .small()
+                                .color(chrome.text_secondary),
                         );
                     }
                 }
@@ -142,7 +140,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
                 instructions,
                 prompts,
             } => {
-                ui.label(RichText::new(title).size(17.0).strong());
+                ui.label(RichText::new(title).heading().strong());
                 if !instructions.trim().is_empty() {
                     ui.add_space(4.0);
                     ui.label(instructions.trim());
@@ -182,7 +180,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
 
 fn submit_buttons(
     ui: &mut Ui,
-    chrome: &Chrome,
+    chrome: &Tokens,
     enter: bool,
     inputs: &mut [Zeroizing<String>],
 ) -> Reply {
@@ -205,14 +203,14 @@ fn submit_buttons(
 
 fn host_key(
     ui: &mut Ui,
-    chrome: &Chrome,
+    chrome: &Tokens,
     host: &str,
     port: u16,
     algorithm: &str,
     fingerprint: &str,
 ) -> Reply {
     let mut reply = Reply::None;
-    ui.label(RichText::new("Unknown host").size(17.0).strong());
+    ui.label(RichText::new("Unknown host").heading().strong());
     ui.add_space(6.0);
     let target = if port == 22 {
         host.to_string()
@@ -226,10 +224,12 @@ fn host_key(
     ui.add_space(8.0);
     widgets::card(ui, chrome, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(algorithm).size(11.5).color(chrome.text_dim));
-        ui.add(
-            egui::Label::new(RichText::new(fingerprint).monospace().size(13.0)).selectable(true),
+        ui.label(
+            RichText::new(algorithm)
+                .small()
+                .color(chrome.text_secondary),
         );
+        ui.add(egui::Label::new(RichText::new(fingerprint).monospace()).selectable(true));
     });
     ui.add_space(6.0);
     ui.label(
@@ -237,7 +237,7 @@ fn host_key(
             "Continue only if this fingerprint matches the one published by the server's \
              administrator.",
         )
-        .color(chrome.warning),
+        .color(chrome.warn),
     );
     ui.add_space(10.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

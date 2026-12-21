@@ -5,23 +5,23 @@
 //! workspace model changes, so the tab keeps its terminal and connection.
 
 use super::actions::Action;
-use super::style::Chrome;
-use super::widgets::protocol_color;
-use super::{session_tab, settings_view, tab_dialogs, theme_view, welcome};
+use super::icons::{self, Icon};
+use super::style;
+use super::tokens::{radius, size, Status, Tokens};
+use super::widgets;
+use super::{session_tab, settings_view, tab_dialogs, theme_view};
 use crate::app::NexTermApp;
-use crate::core::session::Protocol;
+use crate::core::session::{OsKind, Protocol, SessionConfig};
 use crate::core::workspace::{SplitDir, TabKind};
 use crate::terminal::session::ConnState;
-use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Rect, RichText, Sense, Ui,
-};
+use eframe::egui::{self, Align, Align2, CornerRadius, Id, Layout, Rect, RichText, Sense, Ui};
 
 /// Payload of a tab being dragged.
 #[derive(Clone, Copy)]
 struct TabDrag(u64);
 
-const SPLITTER: f32 = 5.0;
-const PANE_HEADER: f32 = 22.0;
+const SPLITTER: f32 = 4.0;
+const PANE_HEADER: f32 = 26.0;
 
 pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
     let chrome = app.chrome;
@@ -35,14 +35,14 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
     }
     if app.settings.appearance.show_tab_bar {
         egui::Panel::top("tab_bar")
-            .exact_size(34.0)
+            .exact_size(size::TAB)
             .frame(
                 egui::Frame::NONE
-                    .fill(chrome.tab_bar_bg)
+                    .fill(chrome.bg_app)
                     .inner_margin(egui::Margin {
-                        left: 6,
-                        right: 6,
-                        top: 5,
+                        left: 0,
+                        right: 4,
+                        top: 0,
                         bottom: 0,
                     }),
             )
@@ -55,7 +55,7 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
     }
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(chrome.app_bg))
+        .frame(egui::Frame::NONE.fill(chrome.bg_app))
         .show(ui, |ui| {
             if modal {
                 ui.disable();
@@ -78,7 +78,8 @@ fn work_area(ui: &mut Ui, app: &mut NexTermApp, area: Rect) {
                 ui.add_space(12.0);
                 ui.label(
                     RichText::new(format!("{hidden} hidden tab(s) still open."))
-                        .color(app.chrome.text_dim),
+                        .small()
+                        .color(app.chrome.text_secondary),
                 );
                 if ui.small_button("Show all").clicked() {
                     app.actions.push(Action::ShowAllTabs);
@@ -139,13 +140,19 @@ fn splitter(ui: &mut Ui, app: &mut NexTermApp, area: Rect, bar: Rect, dir: Split
     let chrome = app.chrome;
     let resp = ui.interact(bar, Id::unique("split_bar"), Sense::drag());
     let hot = resp.hovered() || resp.dragged();
+    ui.painter()
+        .rect_filled(bar, CornerRadius::ZERO, chrome.bg_app);
+    let line = match dir {
+        SplitDir::Vertical => Rect::from_center_size(bar.center(), egui::vec2(1.0, bar.height())),
+        SplitDir::Horizontal => Rect::from_center_size(bar.center(), egui::vec2(bar.width(), 1.0)),
+    };
     ui.painter().rect_filled(
-        bar,
+        line,
         CornerRadius::ZERO,
         if hot {
-            chrome.accent.gamma_multiply(0.6)
+            chrome.text_muted
         } else {
-            chrome.border
+            chrome.border_subtle
         },
     );
     if hot {
@@ -191,63 +198,61 @@ fn pane(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64, rect: Rect, header: bool
     );
     child.set_clip_rect(content);
     render_tab(&mut child, app, tab_id);
-    if header && focused {
-        ui.painter().rect_stroke(
-            rect.shrink(0.5),
-            CornerRadius::ZERO,
-            egui::Stroke::new(1.0, chrome.accent.gamma_multiply(0.7)),
-            egui::StrokeKind::Inside,
-        );
-    }
+    let _ = chrome;
 }
 
+/// Pane title bar in split view; the focused pane's bar carries the
+/// accent line, like the active tab.
 fn pane_header(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64, head: Rect, focused: bool) {
-    let chrome = app.chrome;
+    let t = app.chrome;
     let Some(tab) = app.workspace.get(tab_id) else {
         return;
     };
     let label = app.tab_label(tab);
-    let (dot, _) = tab_dot(app, tab_id, &tab.kind);
+    let look = tab_look(app, tab_id, &tab.kind);
     let maximized = app.workspace.split().is_some_and(|s| s.maximized);
-    ui.painter().rect_filled(
-        head,
-        CornerRadius::ZERO,
-        if focused {
-            chrome.tab_active_bg
-        } else {
-            chrome.tab_bar_bg
-        },
-    );
+    let bg = if focused { t.bg_editor } else { t.bg_app };
+    ui.painter().rect_filled(head, CornerRadius::ZERO, bg);
+    if focused {
+        ui.painter().rect_filled(
+            Rect::from_min_size(head.min, egui::vec2(head.width(), size::INDICATOR)),
+            CornerRadius::ZERO,
+            t.accent,
+        );
+    }
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(head.shrink2(egui::vec2(8.0, 2.0)))
+            .max_rect(head.shrink2(egui::vec2(8.0, 0.0)))
             .id_salt(("pane_head", tab_id))
             .layout(Layout::left_to_right(Align::Center)),
     );
-    child.label(RichText::new("⏺").size(9.0).color(dot));
-    child.label(RichText::new(label).size(12.0).color(if focused {
-        chrome.text
+    let (icon_rect, _) =
+        child.allocate_exact_size(egui::vec2(size::ICON, size::ICON), Sense::hover());
+    match look.protocol {
+        Some(p) => widgets::paint_kind_icon(child.painter(), icon_rect, look.os, p, &t, bg),
+        None => icons::paint(child.painter(), icon_rect, look.icon, t.text_secondary),
+    }
+    let mut text = RichText::new(label).color(if focused {
+        t.text_primary
     } else {
-        chrome.text_dim
-    }));
+        t.text_secondary
+    });
+    if look.ended {
+        text = text.italics().color(t.text_muted);
+    }
+    child.add(egui::Label::new(text).truncate().selectable(false));
     child.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if ui
-            .add(egui::Button::new(RichText::new("×").size(13.0)).frame(false))
-            .on_hover_text("Close this pane (the tab stays open)")
-            .clicked()
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if icons::icon_button(ui, &t, Icon::Close, "Close this pane (the tab stays open)").clicked()
         {
             app.actions.push(Action::ClosePane(tab_id));
         }
         let (icon, tip) = if maximized {
-            ("🗗", "Restore the split")
+            (Icon::Restore, "Restore the split")
         } else {
-            ("🗖", "Maximize this pane")
+            (Icon::Maximize, "Maximize this pane")
         };
-        if ui
-            .add(egui::Button::new(RichText::new(icon).size(12.0)).frame(false))
-            .on_hover_text(tip)
-            .clicked()
-        {
+        if icons::icon_button(ui, &t, icon, tip).clicked() {
             if !focused {
                 app.actions.push(Action::ActivateTab(tab_id));
             }
@@ -262,7 +267,7 @@ fn render_tab(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64) {
     };
     let kind = app.workspace.tabs()[idx].kind.clone();
     ui.push_id(("tab", tab_id), |ui| match kind {
-        TabKind::Welcome => welcome::show(ui, app),
+        TabKind::Welcome => tab_dialogs::landing_page(ui, app, Some(tab_id)),
         TabKind::NewTab => tab_dialogs::landing_page(ui, app, Some(tab_id)),
         TabKind::Session(_) => session_tab::show(ui, app, idx),
         TabKind::LocalShell => session_tab::show_terminal(ui, app, idx),
@@ -301,17 +306,19 @@ fn split_drop_zone(ui: &mut Ui, app: &mut NexTermApp, area: Rect) {
         egui::Order::Foreground,
         Id::unique("split_drop"),
     ));
-    painter.rect_filled(
-        zone,
-        CornerRadius::same(4),
-        chrome.accent.gamma_multiply(0.18),
+    painter.rect(
+        zone.shrink(4.0),
+        CornerRadius::same(radius::MENU),
+        chrome.bg_selected.gamma_multiply(0.85),
+        egui::Stroke::new(1.0, chrome.text_muted),
+        egui::StrokeKind::Inside,
     );
     painter.text(
         zone.center(),
         Align2::CENTER_CENTER,
         "Show in split",
-        FontId::proportional(15.0),
-        chrome.text,
+        style::font_title(ui),
+        chrome.text_primary,
     );
     if ui.input(|i| i.pointer.any_released()) {
         egui::DragAndDrop::clear_payload(ui.ctx());
@@ -323,30 +330,50 @@ fn split_drop_zone(ui: &mut Ui, app: &mut NexTermApp, area: Rect) {
 
 // ----- tab strip ------------------------------------------------------------------
 
-/// Status dot colour and a status word for a tab.
-fn tab_dot(app: &NexTermApp, id: u64, kind: &TabKind) -> (Color32, String) {
-    let chrome = &app.chrome;
-    if let Some(t) = app.terminals.get(&id) {
-        return match &t.state {
-            ConnState::Connected => (chrome.success, "Connected".into()),
-            ConnState::Connecting(_) => (chrome.warning, "Connecting".into()),
-            ConnState::Closed { error: None } => (chrome.text_dim, "Disconnected".into()),
-            ConnState::Closed { error: Some(_) } => (chrome.danger, "Connection failed".into()),
-        };
-    }
-    match kind {
+/// What a tab shows besides its title: icon, connection status, and
+/// whether it is a connection that has ended (italic, muted title).
+struct TabLook {
+    os: OsKind,
+    protocol: Option<Protocol>,
+    icon: Icon,
+    status: Status,
+    status_text: String,
+    ended: bool,
+}
+
+fn tab_look(app: &NexTermApp, id: u64, kind: &TabKind) -> TabLook {
+    let status = app.tab_status(id);
+    let term = app.terminals.get(&id);
+    let ended = term.is_some_and(|t| !t.state.is_open());
+    let status_text = match term.map(|t| &t.state) {
+        Some(ConnState::Connected) => "Connected".to_string(),
+        Some(ConnState::Connecting(step)) => step.clone(),
+        Some(ConnState::Closed { error: None }) => "Disconnected".into(),
+        Some(ConnState::Closed { error: Some(_) }) => "Connection failed".into(),
+        None if kind.is_connection() => "Not connected".into(),
+        None => String::new(),
+    };
+    let (os, protocol, icon) = match kind {
         TabKind::Session(sid) => match app.sessions.get(*sid) {
-            Some(s) => (
-                protocol_color(s.protocol).gamma_multiply(0.55),
-                "Not connected".into(),
-            ),
-            None => (chrome.danger, "Session deleted".into()),
+            Some(s) => (s.os(), Some(s.protocol), widgets::protocol_icon(s.protocol)),
+            None => (OsKind::Auto, None, Icon::Alert),
         },
-        TabKind::LocalShell => (
-            protocol_color(Protocol::LocalShell).gamma_multiply(0.55),
-            "Not started".into(),
-        ),
-        _ => (chrome.text_dim, String::new()),
+        TabKind::LocalShell => {
+            let local = SessionConfig::new("", Protocol::LocalShell);
+            (local.os(), Some(Protocol::LocalShell), Icon::Monitor)
+        }
+        TabKind::Welcome => (OsKind::Auto, None, Icon::Home),
+        TabKind::NewTab => (OsKind::Auto, None, Icon::Plus),
+        TabKind::Settings => (OsKind::Auto, None, Icon::Settings),
+        TabKind::Themes => (OsKind::Auto, None, Icon::Palette),
+    };
+    TabLook {
+        os,
+        protocol,
+        icon,
+        status,
+        status_text,
+        ended,
     }
 }
 
@@ -355,7 +382,7 @@ struct TabItem {
     id: u64,
     title: String,
     tooltip: String,
-    dot: Color32,
+    look: TabLook,
     pinned: bool,
     logging: bool,
     connection: bool,
@@ -363,7 +390,7 @@ struct TabItem {
 }
 
 fn tab_strip(ui: &mut Ui, app: &mut NexTermApp, switched: bool) {
-    let chrome = app.chrome;
+    let t = app.chrome;
     let active = app.workspace.active_id();
     let other = app
         .workspace
@@ -373,30 +400,30 @@ fn tab_strip(ui: &mut Ui, app: &mut NexTermApp, switched: bool) {
     let items: Vec<TabItem> = app
         .workspace
         .visible()
-        .map(|(index, t)| {
-            let (dot, status) = tab_dot(app, t.id, &t.kind);
-            let endpoint = match t.kind {
+        .map(|(index, tab)| {
+            let look = tab_look(app, tab.id, &tab.kind);
+            let endpoint = match tab.kind {
                 TabKind::Session(id) => app.sessions.get(id).map(|s| s.endpoint()),
                 _ => None,
             };
-            let title = app.tab_label(t);
+            let title = app.tab_label(tab);
             let mut tooltip = title.clone();
             if let Some(e) = endpoint {
                 tooltip.push_str(&format!("\n{e}"));
             }
-            if !status.is_empty() {
-                tooltip.push_str(&format!("\n{status}"));
+            if !look.status_text.is_empty() {
+                tooltip.push_str(&format!("\n{}", look.status_text));
             }
             TabItem {
                 index,
-                id: t.id,
+                id: tab.id,
                 title,
                 tooltip,
-                dot,
-                pinned: t.pinned,
-                logging: app.terminals.get(&t.id).is_some_and(|s| s.logging()),
-                connection: t.kind.is_connection(),
-                live: app.tab_is_live(t.id),
+                look,
+                pinned: tab.pinned,
+                logging: app.terminals.get(&tab.id).is_some_and(|s| s.logging()),
+                connection: tab.kind.is_connection(),
+                live: app.tab_is_live(tab.id),
             }
         })
         .collect();
@@ -406,13 +433,10 @@ fn tab_strip(ui: &mut Ui, app: &mut NexTermApp, switched: bool) {
     let dragging = egui::DragAndDrop::payload::<TabDrag>(ui.ctx()).map(|d| d.0);
     let mut rects: Vec<(usize, Rect)> = Vec::new();
 
-    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
         // Overflow: every tab, searchable (also Ctrl+Shift+P).
-        if ui
-            .add(egui::Button::new(RichText::new("⏷").size(15.0)).frame(false))
-            .on_hover_text("All tabs… (Ctrl+Shift+P)")
-            .clicked()
-        {
+        if icons::icon_button(ui, &t, Icon::ChevronDown, "All tabs… (Ctrl+Shift+P)").clicked() {
             app.actions.push(Action::OpenTabSwitcher);
         }
         ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
@@ -421,7 +445,7 @@ fn tab_strip(ui: &mut Ui, app: &mut NexTermApp, switched: bool) {
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.spacing_mut().item_spacing.x = 0.0;
                         for it in &items {
                             let state = TabState {
                                 active: Some(it.id) == active,
@@ -431,7 +455,7 @@ fn tab_strip(ui: &mut Ui, app: &mut NexTermApp, switched: bool) {
                                 others: !app.workspace.others_of(it.id).is_empty(),
                                 right: !app.workspace.right_of(it.id).is_empty(),
                             };
-                            let resp = tab_button(ui, &chrome, &mut app.actions, it, &state);
+                            let resp = tab_button(ui, &t, &mut app.actions, it, &state);
                             if state.active && switched {
                                 resp.scroll_to_me(None);
                             }
@@ -440,13 +464,18 @@ fn tab_strip(ui: &mut Ui, app: &mut NexTermApp, switched: bool) {
                             }
                             rects.push((it.index, resp.rect));
                         }
-                        if ui
-                            .add(egui::Button::new(RichText::new("+").size(15.0)).frame(false))
-                            .on_hover_text("New tab (Ctrl+Shift+T)")
-                            .clicked()
-                        {
-                            app.actions.push(Action::NewTab);
-                        }
+                        ui.add_space(2.0);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(size::ICON_BUTTON, size::TAB),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                if icons::icon_button(ui, &t, Icon::Plus, "New tab (Ctrl+Shift+T)")
+                                    .clicked()
+                                {
+                                    app.actions.push(Action::NewTab);
+                                }
+                            },
+                        );
                     });
                 });
         });
@@ -459,11 +488,11 @@ fn tab_strip(ui: &mut Ui, app: &mut NexTermApp, switched: bool) {
             let target = rects
                 .iter()
                 .find(|(_, r)| pos.x < r.center().x)
-                .map(|(i, r)| (*i, r.left() - 1.0))
-                .or_else(|| rects.last().map(|(_, r)| (len, r.right() + 1.0)));
+                .map(|(i, r)| (*i, r.left()))
+                .or_else(|| rects.last().map(|(_, r)| (len, r.right())));
             if let Some((to, x)) = target {
                 ui.painter()
-                    .vline(x, strip.y_range(), egui::Stroke::new(2.0, chrome.accent));
+                    .vline(x, strip.y_range(), egui::Stroke::new(2.0, t.accent));
                 if ui.input(|i| i.pointer.any_released()) {
                     egui::DragAndDrop::clear_payload(ui.ctx());
                     app.actions.push(Action::MoveTab { id, to });
@@ -482,122 +511,127 @@ struct TabState {
     right: bool,
 }
 
+const TAB_MAX_W: f32 = 240.0;
+
 fn tab_button(
     ui: &mut Ui,
-    chrome: &Chrome,
+    t: &Tokens,
     actions: &mut Vec<Action>,
-    t: &TabItem,
+    it: &TabItem,
     s: &TabState,
 ) -> egui::Response {
-    let title: String = if t.title.chars().count() > 28 {
-        format!("{}…", t.title.chars().take(27).collect::<String>())
-    } else {
-        t.title.clone()
-    };
     let text_color = if s.active {
-        chrome.text
+        t.text_primary
+    } else if it.look.ended {
+        t.text_muted
     } else {
-        chrome.text_dim
+        t.text_secondary
     };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(title, FontId::proportional(12.5), text_color);
-    // Pinned tabs are compact and have no close button.
-    let extra = if t.pinned { 40.0 } else { 50.0 } + if t.logging { 14.0 } else { 0.0 };
-    let w = (galley.size().x + extra).clamp(if t.pinned { 70.0 } else { 110.0 }, 260.0);
+    let font = if s.active {
+        style::font_medium(ui)
+    } else {
+        style::font_body(ui)
+    };
+    // Icon + gap, title, close button (not on pinned tabs), padding.
+    let lead = 12.0 + size::ICON + 8.0 + if it.pinned { 16.0 } else { 0.0 };
+    let trail = if it.pinned { 12.0 } else { 30.0 } + if it.logging { 12.0 } else { 0.0 };
+    let mut job = egui::text::LayoutJob::simple_singleline(it.title.clone(), font, text_color);
+    job.sections[0].format.italics = it.look.ended;
+    job.wrap = egui::text::TextWrapping::truncate_at_width(TAB_MAX_W - lead - trail);
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let w = (galley.size().x + lead + trail).clamp(if it.pinned { 64.0 } else { 96.0 }, TAB_MAX_W);
     let sense = if s.dnd {
         Sense::click_and_drag()
     } else {
         Sense::click()
     };
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 29.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, size::TAB), sense);
     let close_rect = Rect::from_center_size(
-        egui::pos2(rect.right() - 14.0, rect.center().y),
-        egui::vec2(18.0, 18.0),
+        egui::pos2(rect.right() - 16.0, rect.center().y),
+        egui::vec2(20.0, 20.0),
     );
-    let close = (!t.pinned)
-        .then(|| ui.interact(close_rect, Id::unique(("tab_close", t.id)), Sense::click()));
+    let close = (!it.pinned)
+        .then(|| ui.interact(close_rect, Id::unique(("tab_close", it.id)), Sense::click()));
     let close_hovered = close.as_ref().is_some_and(|c| c.hovered());
 
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let top = CornerRadius {
-            nw: 7,
-            ne: 7,
-            sw: 0,
-            se: 0,
+        let hot = icons::hover_fade(ui, resp.id, resp.hovered() || resp.dragged());
+        let bg = if s.active {
+            p.rect_filled(rect, CornerRadius::ZERO, t.bg_editor);
+            t.bg_editor
+        } else {
+            if hot > 0.0 {
+                p.rect_filled(rect, CornerRadius::ZERO, t.bg_hover.gamma_multiply(hot));
+            }
+            t.bg_app
         };
-        if s.active {
-            p.rect_filled(rect, top, chrome.tab_active_bg);
-        } else if resp.hovered() || resp.dragged() {
-            p.rect_filled(rect, top, chrome.hover_bg);
-        }
         if s.active || s.secondary {
             p.rect_filled(
-                Rect::from_min_size(
-                    rect.min + egui::vec2(6.0, 0.0),
-                    egui::vec2(rect.width() - 12.0, 2.0),
-                ),
-                CornerRadius::same(1),
-                if s.active {
-                    chrome.accent
-                } else {
-                    chrome.accent.gamma_multiply(0.45)
-                },
+                Rect::from_min_size(rect.min, egui::vec2(rect.width(), size::INDICATOR)),
+                CornerRadius::ZERO,
+                if s.active { t.accent } else { t.text_muted },
             );
         }
-        let mut x = rect.left() + 10.0;
-        if t.pinned {
-            p.text(
-                egui::pos2(x, rect.center().y),
-                Align2::LEFT_CENTER,
-                "📌",
-                FontId::proportional(10.0),
-                chrome.text_dim,
-            );
-            x += 13.0;
+        let mut x = rect.left() + 12.0;
+        let cy = rect.center().y;
+        if it.pinned {
+            let r = Rect::from_center_size(egui::pos2(x + 6.0, cy), egui::vec2(12.0, 12.0));
+            icons::paint(p, r, Icon::Pin, t.text_muted);
+            x += 16.0;
         }
-        p.circle_filled(egui::pos2(x + 3.0, rect.center().y), 3.5, t.dot);
-        x += 11.0;
+        let icon_rect = Rect::from_center_size(
+            egui::pos2(x + size::ICON / 2.0, cy),
+            egui::vec2(size::ICON, size::ICON),
+        );
+        match it.look.protocol {
+            Some(proto) => widgets::paint_kind_icon(p, icon_rect, it.look.os, proto, t, bg),
+            None => icons::paint(p, icon_rect, it.look.icon, t.text_secondary),
+        }
+        // Connecting / failed: a small dot on the icon's corner.
+        if matches!(it.look.status, Status::Connecting | Status::Error) {
+            let c = icon_rect.right_bottom() - egui::vec2(1.0, 1.0);
+            p.circle_filled(c, 4.0, bg);
+            widgets::status_dot(p, c, t, it.look.status);
+        }
+        x += size::ICON + 8.0;
         let gw = galley.size().x;
         p.galley(
-            egui::pos2(x, rect.center().y - galley.size().y / 2.0),
+            egui::pos2(x, cy - galley.size().y / 2.0),
             galley,
             text_color,
         );
-        if t.logging {
-            p.text(
-                egui::pos2(x + gw + 5.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                "⏺",
-                FontId::proportional(9.0),
-                chrome.danger,
-            );
+        if it.logging {
+            let r = Rect::from_center_size(egui::pos2(x + gw + 8.0, cy), egui::vec2(8.0, 8.0));
+            icons::paint(p, r, Icon::Record, t.err);
         }
         if close.is_some() && (resp.hovered() || close_hovered || s.active) {
             if close_hovered {
-                p.circle_filled(close_rect.center(), 8.0, chrome.border);
+                p.rect_filled(
+                    close_rect,
+                    CornerRadius::same(radius::CONTROL),
+                    t.bg_selected,
+                );
             }
-            p.text(
-                close_rect.center(),
-                Align2::CENTER_CENTER,
-                "×",
-                FontId::proportional(14.0),
-                chrome.text_dim,
-            );
+            let color = if close_hovered {
+                t.text_primary
+            } else {
+                t.text_secondary
+            };
+            icons::paint(p, close_rect.shrink(4.0), Icon::Close, color);
         }
     }
 
     let close_clicked = close.as_ref().is_some_and(|c| c.clicked());
-    if close_clicked || (resp.middle_clicked() && !t.pinned) {
-        actions.push(Action::CloseTab(t.id));
+    if close_clicked || (resp.middle_clicked() && !it.pinned) {
+        actions.push(Action::CloseTab(it.id));
     } else if resp.double_clicked() {
-        actions.push(Action::RequestRenameTab(t.id));
+        actions.push(Action::RequestRenameTab(it.id));
     } else if resp.clicked() {
-        actions.push(Action::ActivateTab(t.id));
+        actions.push(Action::ActivateTab(it.id));
     }
-    let resp = resp.on_hover_text(&t.tooltip);
-    resp.context_menu(|ui| context_menu(ui, actions, t, s));
+    let resp = resp.on_hover_text(&it.tooltip);
+    resp.context_menu(|ui| context_menu(ui, actions, it, s));
     resp
 }
 

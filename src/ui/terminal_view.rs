@@ -26,7 +26,7 @@ use eframe::egui::{
 };
 
 /// Inner padding between the widget edge and the grid.
-const PAD: f32 = 6.0;
+const PAD: f32 = super::tokens::size::TERMINAL_PADDING;
 /// Most lines sent per wheel event in alternate-scroll mode.
 const MAX_WHEEL_LINES: i32 = 20;
 
@@ -152,7 +152,14 @@ pub fn show(
     ui.allocate_rect(rect, Sense::hover());
     let id = ui.make_persistent_id(("terminal", id_salt));
     let resp = ui.interact(rect, id, Sense::click_and_drag());
-    let inner = rect.shrink(PAD);
+    let mut inner = rect.shrink(PAD);
+    // Optional gutter: "[HH:MM:SS] " and/or a 6-digit line number.
+    let gutter_chars =
+        if ts.gutter_timestamps { 11 } else { 0 } + if ts.gutter_line_numbers { 7 } else { 0 };
+    let gutter_left = inner.left();
+    if gutter_chars > 0 {
+        inner.min.x += gutter_chars as f32 * cell_w + 4.0;
+    }
 
     let cols = ((inner.width() / cell_w).floor() as u16).max(2);
     let rows = ((inner.height() / cell_h).floor() as u16).max(1);
@@ -859,29 +866,91 @@ pub fn show(
         }
     }
 
-    // Scroll position indicator.
     let history = term.grid().history_size();
     let offset_now = term.grid().display_offset();
-    if history > 0 && (offset_now > 0 || resp.hovered()) {
+
+    // Line arrival times (also recorded while the gutter is hidden, so
+    // turning it on shows times for lines already on screen).
+    let alt_screen = mode.contains(TermMode::ALT_SCREEN);
+    if !alt_screen {
+        let cursor_abs = history as i64 + cursor.point.line.0 as i64;
+        let keep_from = cursor_abs - (ts.scrollback_lines as i64 + rows as i64);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        sess.line_clock.observe(cursor_abs, keep_from, now);
+    }
+    if gutter_chars > 0 && !alt_screen {
+        let gutter_color = theme.foreground.mix(theme.background, 0.55).to_color32();
+        for row in 0..rows as usize {
+            let line = row as i64 - offset_now as i64;
+            let abs = history as i64 + line;
+            let mut text = String::new();
+            if ts.gutter_timestamps {
+                match sess.line_clock.get(abs) {
+                    Some(t) => {
+                        text.push_str(&format!("[{}] ", crate::utils::time::format_clock(t)))
+                    }
+                    None => text.push_str("           "),
+                }
+            }
+            if ts.gutter_line_numbers {
+                text.push_str(&format!("{:>6} ", abs + 1));
+            }
+            painter.text(
+                Pos2::new(gutter_left, row_y(row) + text_dy),
+                Align2::LEFT_TOP,
+                text,
+                font.clone(),
+                gutter_color,
+            );
+        }
+    }
+
+    // Overlay scrollbar (6 px): fades in while scrolled back, while the
+    // pointer is near the right edge, and briefly after scrolling.
+    let now = ui.input(|i| i.time);
+    let sb_id = id.with("scrollbar");
+    let (last_offset, last_change) = ctx
+        .data(|d| d.get_temp::<(usize, f64)>(sb_id))
+        .unwrap_or((offset_now, f64::MIN));
+    let last_change = if last_offset != offset_now {
+        now
+    } else {
+        last_change
+    };
+    ctx.data_mut(|d| d.insert_temp(sb_id, (offset_now, last_change)));
+    let near_edge = resp.hover_pos().is_some_and(|p| p.x > rect.right() - 16.0);
+    let recent = now - last_change < 1.0;
+    let show_bar = history > 0 && (offset_now > 0 || near_edge || recent);
+    let alpha = ctx.animate_bool_with_time(sb_id.with("fade"), show_bar, 0.15);
+    if recent {
+        ctx.request_repaint_after(std::time::Duration::from_millis(1050));
+    }
+    if alpha > 0.0 && history > 0 {
         let total = (history + rows as usize) as f32;
+        let w = super::tokens::size::SCROLLBAR;
         let track = Rect::from_min_max(
-            Pos2::new(rect.right() - 5.0, rect.top() + 2.0),
+            Pos2::new(rect.right() - w - 2.0, rect.top() + 2.0),
             Pos2::new(rect.right() - 2.0, rect.bottom() - 2.0),
         );
-        let h = (rows as f32 / total * track.height()).max(12.0);
-        let top = track.top() + (history - offset_now) as f32 / total * track.height();
+        let h = (rows as f32 / total * track.height()).max(16.0);
+        let top = track.top()
+            + (history - offset_now) as f32 / total
+                * (track.height() - h)
+                * (total / (total - rows as f32)).min(1.0);
         painter.rect_filled(
             Rect::from_min_size(Pos2::new(track.left(), top), Vec2::new(track.width(), h)),
-            CornerRadius::same(2),
-            theme.foreground.to_color32().gamma_multiply(0.35),
+            CornerRadius::same(super::tokens::radius::CONTROL),
+            theme.foreground.to_color32().gamma_multiply(0.32 * alpha),
         );
     }
     if offset_now > 0 {
         painter.text(
-            Pos2::new(rect.right() - 10.0, rect.top() + 6.0),
+            Pos2::new(rect.right() - 14.0, rect.top() + 6.0),
             Align2::RIGHT_TOP,
-            format!("⏶ {offset_now} lines  ·  Shift+End to return"),
-            FontId::proportional(11.0),
+            format!("{offset_now} lines up · Shift+End to return"),
+            super::style::font_meta(ui),
             theme.foreground.to_color32().gamma_multiply(0.6),
         );
     }

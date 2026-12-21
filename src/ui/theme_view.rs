@@ -7,7 +7,7 @@ use super::widgets;
 use crate::app::NexTermApp;
 use crate::core::settings::{CursorStyle, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::themes::palette::{Rgb, TerminalTheme, ANSI_NAMES};
-use eframe::egui::{self, Align2, CornerRadius, FontId, RichText, Sense, Stroke, StrokeKind, Ui};
+use eframe::egui::{self, Align2, CornerRadius, RichText, Sense, Stroke, StrokeKind, Ui};
 
 pub fn show(ui: &mut Ui, app: &mut NexTermApp) {
     let chrome = app.chrome;
@@ -38,7 +38,7 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp) {
         .size_range(360.0..=720.0)
         .frame(
             egui::Frame::NONE
-                .fill(chrome.sidebar_bg)
+                .fill(chrome.bg_panel)
                 .inner_margin(egui::Margin::same(16)),
         )
         .show(ui, |ui| {
@@ -56,20 +56,26 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp) {
                 .inner_margin(egui::Margin::same(20))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Terminal themes").size(20.0).strong());
+                        ui.label(RichText::new("Terminal themes").heading().strong());
                         ui.label(
                             RichText::new(format!("{} available", app.themes.len()))
-                                .color(chrome.text_dim),
+                                .color(chrome.text_secondary),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("📥 Import JSON…").clicked() {
+                            if ui
+                                .add(egui::Button::new((
+                                    super::icons::atom(super::icons::Icon::Download),
+                                    "Import JSON…",
+                                )))
+                                .clicked()
+                            {
                                 app.actions.push(Action::ImportThemeFile);
                             }
                         });
                     });
                     ui.label(
                         RichText::new("Click to preview · double-click to make it the default")
-                            .color(chrome.text_dim),
+                            .color(chrome.text_secondary),
                     );
                     ui.add_space(12.0);
                     gallery_section(ui, app, "Built-in", true, &selected_id, &global);
@@ -100,7 +106,7 @@ fn gallery_section(
             RichText::new(
                 "No custom themes yet. Select a theme and choose “Duplicate & customize”.",
             )
-            .color(chrome.text_dim),
+            .color(chrome.text_secondary),
         );
         return;
     }
@@ -139,25 +145,27 @@ fn theme_card(
             CornerRadius {
                 nw: 0,
                 ne: 0,
-                sw: 8,
-                se: 8,
+                sw: super::tokens::radius::MENU,
+                se: super::tokens::radius::MENU,
             },
-            chrome.card_bg,
+            chrome.bg_panel,
         );
         p.text(
             egui::pos2(rect.left() + 10.0, label_rect.center().y),
             Align2::LEFT_CENTER,
             &t.name,
-            FontId::proportional(12.5),
-            chrome.text,
+            super::style::font_body(ui),
+            chrome.text_primary,
         );
         if is_default {
-            p.text(
-                egui::pos2(rect.right() - 10.0, label_rect.center().y),
-                Align2::RIGHT_CENTER,
-                "✔",
-                FontId::proportional(12.0),
-                chrome.success,
+            super::icons::paint(
+                p,
+                egui::Rect::from_center_size(
+                    egui::pos2(rect.right() - 16.0, label_rect.center().y),
+                    egui::Vec2::splat(14.0),
+                ),
+                super::icons::Icon::Check,
+                chrome.text_secondary,
             );
         }
         let stroke = if selected {
@@ -165,9 +173,14 @@ fn theme_card(
         } else if resp.hovered() {
             Stroke::new(1.0, chrome.accent.gamma_multiply(0.6))
         } else {
-            Stroke::new(1.0, chrome.border)
+            Stroke::new(1.0, chrome.border_subtle)
         };
-        p.rect_stroke(rect, CornerRadius::same(8), stroke, StrokeKind::Inside);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(super::tokens::radius::MENU),
+            stroke,
+            StrokeKind::Inside,
+        );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -181,11 +194,11 @@ fn detail(
 ) {
     let chrome = app.chrome;
     ui.horizontal(|ui| {
-        ui.label(RichText::new(&shown.name).size(18.0).strong());
+        ui.label(RichText::new(&shown.name).heading().strong());
         let tag = if is_builtin { "built-in" } else { "custom" };
-        ui.label(RichText::new(tag).size(11.0).color(chrome.text_dim));
+        ui.label(RichText::new(tag).small().color(chrome.text_secondary));
         if shown.id == global {
-            ui.label(RichText::new("✔ default").size(11.0).color(chrome.success));
+            ui.label(RichText::new("default").small().color(chrome.ok));
         }
     });
     ui.add_space(8.0);
@@ -207,7 +220,13 @@ fn detail(
             copy.id = String::new();
             app.actions.push(Action::SaveCustomTheme(Box::new(copy)));
         }
-        if ui.button("📤 Export JSON…").clicked() {
+        if ui
+            .add(egui::Button::new((
+                super::icons::atom(super::icons::Icon::Upload),
+                "Export JSON…",
+            )))
+            .clicked()
+        {
             app.actions.push(Action::ExportTheme(shown.id.clone()));
         }
     });
@@ -243,8 +262,8 @@ fn detail(
         ui.add_space(10.0);
         ui.label(
             RichText::new("Built-in themes are read-only. Duplicate one to edit its colours.")
-                .size(12.0)
-                .color(chrome.text_dim),
+                .small()
+                .color(chrome.text_secondary),
         );
         return;
     }
@@ -308,7 +327,10 @@ fn detail(
             app.view.theme_draft = stored.clone();
         }
         if ui
-            .button(RichText::new("🗑 Delete").color(chrome.danger))
+            .add(egui::Button::new((
+                super::icons::atom_colored(super::icons::Icon::Trash, chrome.err),
+                RichText::new("Delete").color(chrome.err),
+            )))
             .clicked()
         {
             app.actions
@@ -318,8 +340,8 @@ fn detail(
     if changed {
         ui.label(
             RichText::new("Unsaved changes — the preview shows them already.")
-                .size(11.5)
-                .color(chrome.warning),
+                .small()
+                .color(chrome.warn),
         );
     }
 }

@@ -76,12 +76,28 @@ pub fn ensure_fallback(ctx: &egui::Context) {
 
 /// The egui font family the terminal draws with.
 pub const TERMINAL_FAMILY: &str = "nexterm-terminal";
-/// Settings value for egui's bundled monospace font.
+/// Settings value for egui's own monospace font (Hack).
 pub const BUILTIN: &str = "Built-in monospace";
+/// Settings value for the bundled JetBrains Mono (the default).
+pub const BUNDLED_MONO: &str = crate::core::settings::DEFAULT_TERMINAL_FONT;
+/// Medium-weight UI face, for titles and the active tab.
+pub const UI_MEDIUM_FAMILY: &str = "nexterm-ui-medium";
+
+// Fonts bundled with the application (SIL Open Font License 1.1, see
+// assets/fonts/*-OFL.txt). No network access is needed at runtime.
+const INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
+const INTER_MEDIUM: &[u8] = include_bytes!("../../assets/fonts/Inter-Medium.ttf");
+const MONO_REGULAR: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMonoNL-Regular.ttf");
+const MONO_MEDIUM: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMonoNL-Medium.ttf");
 
 /// The terminal font at `size` points.
 pub fn terminal_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(TERMINAL_FAMILY.into()))
+}
+
+/// The medium-weight UI font at `size` points.
+pub fn ui_medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(UI_MEDIUM_FAMILY.into()))
 }
 
 #[derive(Default)]
@@ -91,19 +107,58 @@ struct FontState {
     terminal: Option<(String, Arc<FontData>)>,
     /// Definitions with the terminal family were installed.
     installed: bool,
+    /// The whole UI uses the mono face ("Compact mono UI").
+    compact_mono: bool,
 }
 
 static STATE: Mutex<FontState> = Mutex::new(FontState {
     fallbacks: Vec::new(),
     terminal: None,
     installed: false,
+    compact_mono: false,
 });
+
+/// Switches the UI between Inter and the mono face. Cheap when unchanged.
+pub fn set_compact_mono(ctx: &egui::Context, on: bool) {
+    {
+        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if state.compact_mono == on && state.installed && installed_in(ctx) {
+            return;
+        }
+        state.compact_mono = on;
+    }
+    rebuild(ctx);
+}
 
 /// Builds egui's font definitions from the current state and installs them.
 fn rebuild(ctx: &egui::Context) {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     state.installed = true;
     let mut defs = FontDefinitions::default();
+    for (name, bytes) in [
+        ("inter", INTER_REGULAR),
+        ("inter-medium", INTER_MEDIUM),
+        ("jbmono", MONO_REGULAR),
+        ("jbmono-medium", MONO_MEDIUM),
+    ] {
+        defs.font_data
+            .insert(name.into(), Arc::new(FontData::from_static(bytes)));
+    }
+    let (ui_regular, ui_medium) = if state.compact_mono {
+        ("jbmono", "jbmono-medium")
+    } else {
+        ("inter", "inter-medium")
+    };
+    let proportional = defs.families.entry(FontFamily::Proportional).or_default();
+    proportional.insert(0, ui_regular.into());
+    let mut medium = vec![ui_medium.to_string()];
+    medium.extend(proportional.iter().skip(1).cloned());
+    defs.families
+        .entry(FontFamily::Monospace)
+        .or_default()
+        .insert(0, "jbmono".into());
+    defs.families
+        .insert(FontFamily::Name(UI_MEDIUM_FAMILY.into()), medium);
     for (name, data) in &state.fallbacks {
         defs.font_data.insert(name.clone(), data.clone());
         for family in [FontFamily::Monospace, FontFamily::Proportional] {
@@ -113,9 +168,13 @@ fn rebuild(ctx: &egui::Context) {
     // The terminal family: the chosen font first, then the usual monospace
     // chain (built-in font, emoji, fallbacks) for characters it lacks.
     let mut chain = Vec::new();
-    if let Some((_, data)) = &state.terminal {
-        defs.font_data.insert("terminal-user".into(), data.clone());
-        chain.push("terminal-user".to_string());
+    match &state.terminal {
+        Some((_, data)) => {
+            defs.font_data.insert("terminal-user".into(), data.clone());
+            chain.push("terminal-user".to_string());
+        }
+        // "Built-in monospace" is egui's own Hack, ahead of JetBrains Mono.
+        None => chain.push("Hack".to_string()),
     }
     chain.extend(
         defs.families
@@ -159,6 +218,9 @@ pub fn set_terminal_font(ctx: &egui::Context, choice: &str) -> Result<(), String
 fn load_choice(choice: &str) -> Result<Option<Arc<FontData>>, String> {
     if choice.is_empty() || choice == BUILTIN {
         return Ok(None);
+    }
+    if choice == BUNDLED_MONO {
+        return Ok(Some(Arc::new(FontData::from_static(MONO_REGULAR))));
     }
     let path = system_monospace_fonts()
         .iter()
@@ -214,7 +276,15 @@ const KNOWN: &[(&str, &[&str])] = &[
     ),
     ("Liberation Mono", &["LiberationMono-Regular.ttf"]),
     ("Noto Sans Mono", &["NotoSansMono-Regular.ttf"]),
-    ("JetBrains Mono", &["JetBrainsMono-Regular.ttf"]),
+    // JetBrains Mono is bundled (BUNDLED_MONO), so it is not searched for.
+    (
+        "Iosevka",
+        &[
+            "Iosevka-Regular.ttf",
+            "IosevkaTerm-Regular.ttf",
+            "iosevka-regular.ttf",
+        ],
+    ),
     ("Fira Code", &["FiraCode-Regular.ttf"]),
     (
         "Fira Mono",

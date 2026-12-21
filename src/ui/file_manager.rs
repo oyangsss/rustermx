@@ -1,11 +1,12 @@
-//! The dual-pane file manager: local files on the left, the server's on the
-//! right, the transfer list below.
+//! The file panel: one pane with a Local | Remote switch (or both panes side
+//! by side), the transfer list below.
 //!
 //! Listing and file operations never block the UI: local ones run on the
 //! blocking pool, remote ones as tasks on the network runtime, and both
 //! report back through a channel drained every frame.
 
-use super::style::Chrome;
+use super::icons::{self, Icon};
+use super::tokens::{size, Tokens};
 use super::widgets;
 use crate::core::settings::SftpSettings;
 use crate::sftp::transfer::{Direction, JobState, TransferQueue};
@@ -14,17 +15,17 @@ use crate::sftp::{self, Entry};
 use crate::utils::process_stats::format_bytes;
 use crate::utils::time::format_local;
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, EventFilter, FontId, Id, Key, Layout, Modifiers,
-    Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    self, Align, Align2, Color32, CornerRadius, EventFilter, Id, Key, Layout, Modifiers, Pos2,
+    Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
 
-const ROW_H: f32 = 22.0;
-const TOOLBAR_H: f32 = 56.0;
-const HEADER_H: f32 = 20.0;
+const ROW_H: f32 = 24.0;
+const TOOLBAR_H: f32 = size::ROW + 4.0;
+const HEADER_H: f32 = 22.0;
 const QUEUE_ROW_H: f32 = 40.0;
 /// Narrower than this, the panes stack instead of sitting side by side.
 const SIDE_BY_SIDE_MIN: f32 = 640.0;
@@ -222,7 +223,9 @@ pub struct FmCtx<'a> {
     pub sftp_status: Option<(String, bool)>,
     pub transfers: &'a mut TransferQueue,
     pub settings: &'a SftpSettings,
-    pub chrome: Chrome,
+    pub chrome: Tokens,
+    /// Local and remote side by side instead of one pane with a switch.
+    pub dual_pane: bool,
     /// View › Panels › Transfer queue.
     pub show_queue: bool,
 }
@@ -548,7 +551,7 @@ impl FileManager {
         ui.allocate_rect(rect, Sense::hover());
         let chrome = fc.chrome;
         ui.painter()
-            .rect_filled(rect, CornerRadius::ZERO, chrome.app_bg);
+            .rect_filled(rect, CornerRadius::ZERO, chrome.bg_app);
 
         // Transfer list at the bottom.
         let tab_jobs = fc
@@ -569,22 +572,58 @@ impl FileManager {
             rect.min,
             Pos2::new(rect.right(), rect.bottom() - queue_h - msg_h),
         );
-        let (a, b) = if panes_rect.width() >= SIDE_BY_SIDE_MIN {
-            let mid = panes_rect.center().x;
-            (
-                Rect::from_min_max(panes_rect.min, Pos2::new(mid - 2.0, panes_rect.bottom())),
-                Rect::from_min_max(Pos2::new(mid + 2.0, panes_rect.top()), panes_rect.max),
-            )
+        let mut cmds = Vec::new();
+        // One pane with a Local | Remote switch, or both panes (Settings ›
+        // Appearance › Dual-pane file panel).
+        let mut layout: Vec<(Side, Rect)> = Vec::new();
+        let drop_rect = if fc.dual_pane {
+            let (a, b) = if panes_rect.width() >= SIDE_BY_SIDE_MIN {
+                let mid = panes_rect.center().x;
+                (
+                    Rect::from_min_max(panes_rect.min, Pos2::new(mid, panes_rect.bottom())),
+                    Rect::from_min_max(Pos2::new(mid + 1.0, panes_rect.top()), panes_rect.max),
+                )
+            } else {
+                let mid = panes_rect.center().y;
+                (
+                    Rect::from_min_max(panes_rect.min, Pos2::new(panes_rect.right(), mid)),
+                    Rect::from_min_max(Pos2::new(panes_rect.left(), mid + 1.0), panes_rect.max),
+                )
+            };
+            let divider = if panes_rect.width() >= SIDE_BY_SIDE_MIN {
+                [a.right_top(), a.right_bottom()]
+            } else {
+                [a.left_bottom(), a.right_bottom()]
+            };
+            ui.painter()
+                .line_segment(divider, Stroke::new(1.0, chrome.border_subtle));
+            layout.push((Side::Local, a));
+            layout.push((Side::Remote, b));
+            b
         } else {
-            let mid = panes_rect.center().y;
-            (
-                Rect::from_min_max(panes_rect.min, Pos2::new(panes_rect.right(), mid - 2.0)),
-                Rect::from_min_max(Pos2::new(panes_rect.left(), mid + 2.0), panes_rect.max),
-            )
+            let bar = Rect::from_min_size(
+                panes_rect.min,
+                Vec2::new(panes_rect.width(), size::ROW + 6.0),
+            );
+            let body =
+                Rect::from_min_max(Pos2::new(panes_rect.left(), bar.bottom()), panes_rect.max);
+            let mut bar_ui = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(bar.shrink2(Vec2::new(6.0, 3.0)))
+                    .layout(Layout::left_to_right(Align::Center))
+                    .id_salt("fm_switch"),
+            );
+            if let Some(side) = side_switch(&mut bar_ui, self.active, fc.tab_id, &chrome) {
+                match side {
+                    SwitchEvent::Show(s) => cmds.push(Cmd::Activate(s)),
+                    SwitchEvent::Drop(p, s) => cmds.push(Cmd::Drop(p, s)),
+                }
+            }
+            layout.push((self.active, body));
+            body
         };
 
-        let mut cmds = Vec::new();
-        for (side, r) in [(Side::Local, a), (Side::Remote, b)] {
+        for (side, r) in layout {
             let mut child = ui.new_child(
                 UiBuilder::new()
                     .max_rect(r)
@@ -599,13 +638,19 @@ impl FileManager {
             } else {
                 None
             };
-            let active = self.active == side;
             let pane = match side {
                 Side::Local => &mut self.local,
                 Side::Remote => &mut self.remote,
             };
             pane_ui(
-                &mut child, pane, fc.tab_id, &chrome, active, status, &mut cmds, &mut out,
+                &mut child,
+                pane,
+                fc.tab_id,
+                &chrome,
+                status,
+                fc.dual_pane,
+                &mut cmds,
+                &mut out,
             );
         }
 
@@ -626,18 +671,23 @@ impl FileManager {
         }
         let hovering_files = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
         if hovering_files {
+            ui.painter().rect_filled(
+                drop_rect,
+                CornerRadius::ZERO,
+                chrome.bg_selected.gamma_multiply(0.5),
+            );
             ui.painter().rect_stroke(
-                b.shrink(2.0),
-                CornerRadius::same(4),
-                Stroke::new(2.0, chrome.accent),
+                drop_rect.shrink(2.0),
+                CornerRadius::same(super::tokens::radius::CONTROL),
+                Stroke::new(1.0, chrome.text_muted),
                 StrokeKind::Inside,
             );
             ui.painter().text(
-                b.center(),
+                drop_rect.center(),
                 Align2::CENTER_CENTER,
-                "Drop to upload here",
-                FontId::proportional(15.0),
-                chrome.accent,
+                "Drop to upload to the remote folder",
+                super::style::font_title(ui),
+                chrome.text_primary,
             );
         }
 
@@ -650,15 +700,15 @@ impl FileManager {
                     Pos2::new(rect.right(), panes_rect.bottom() + msg_h),
                 );
                 let color = if *error {
-                    chrome.danger
+                    chrome.err
                 } else {
-                    chrome.text_dim
+                    chrome.text_secondary
                 };
                 ui.painter().text(
                     Pos2::new(r.left() + 10.0, r.center().y),
                     Align2::LEFT_CENTER,
                     text,
-                    FontId::proportional(12.0),
+                    super::style::font_meta(ui),
                     color,
                 );
                 ui.ctx()
@@ -792,9 +842,9 @@ impl FileManager {
         let chrome = fc.chrome;
         let r = ui.max_rect();
         ui.painter()
-            .rect_filled(r, CornerRadius::ZERO, chrome.card_bg);
+            .rect_filled(r, CornerRadius::ZERO, chrome.bg_panel);
         ui.painter()
-            .hline(r.x_range(), r.top(), Stroke::new(1.0, chrome.border));
+            .hline(r.x_range(), r.top(), Stroke::new(1.0, chrome.border_subtle));
         let ids: Vec<u64> = fc
             .transfers
             .jobs
@@ -815,18 +865,20 @@ impl FileManager {
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            let arrow = if self.queue_open { "⏷" } else { "⏵" };
-            if ui
-                .add(egui::Button::new(RichText::new(arrow).size(11.0)).frame(false))
-                .clicked()
+            let chevron = if self.queue_open {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            };
+            if icons::icon_button(ui, &chrome, chevron, "Show or hide the transfer list").clicked()
             {
                 self.queue_open = !self.queue_open;
             }
-            ui.label(RichText::new("Transfers").strong().size(12.5));
+            ui.label(widgets::header_text("Transfers", &chrome));
             ui.label(
                 RichText::new(format!("{down} download(s) · {up} upload(s) active"))
-                    .size(11.5)
-                    .color(chrome.text_dim),
+                    .small()
+                    .color(chrome.text_muted),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
@@ -864,15 +916,15 @@ impl FileManager {
                         0.0
                     };
                     let arrow = match job.direction {
-                        Direction::Upload => "⏶",
-                        Direction::Download => "⏷",
+                        Direction::Upload => Icon::Upload,
+                        Direction::Download => Icon::Download,
                     };
                     let (state_text, color) = match &job.state {
-                        JobState::Queued => ("Queued".to_string(), chrome.text_dim),
-                        JobState::Running => ("".to_string(), chrome.accent),
-                        JobState::Done => ("Done".to_string(), chrome.success),
-                        JobState::Cancelled => ("Cancelled".to_string(), chrome.text_dim),
-                        JobState::Failed(e) => (format!("Failed: {e}"), chrome.danger),
+                        JobState::Queued => ("Queued".to_string(), chrome.text_secondary),
+                        JobState::Running => ("".to_string(), chrome.text_secondary),
+                        JobState::Done => ("Done".to_string(), chrome.ok),
+                        JobState::Cancelled => ("Cancelled".to_string(), chrome.text_secondary),
+                        JobState::Failed(e) => (format!("Failed: {e}"), chrome.err),
                     };
                     let mut detail = format!("{} / {}", format_bytes(done), format_bytes(total));
                     let files_total = p.files_total.load(Ordering::Relaxed);
@@ -890,35 +942,38 @@ impl FileManager {
                         .horizontal(|ui| {
                             ui.set_height(QUEUE_ROW_H - 4.0);
                             ui.add_space(8.0);
-                            ui.label(RichText::new(arrow).color(color));
+                            icons::show(ui, arrow, color);
                             let mut c = (false, false, false);
                             ui.vertical(|ui| {
                                 ui.set_width((ui.available_width() - 110.0).max(80.0));
                                 ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::Label::new(RichText::new(job.name()).size(12.0))
-                                            .truncate(),
-                                    );
+                                    ui.add(egui::Label::new(RichText::new(job.name())).truncate());
                                     if !state_text.is_empty() {
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(&state_text).size(11.0).color(color),
+                                                RichText::new(&state_text).small().color(color),
                                             )
                                             .truncate(),
                                         );
                                     }
                                 });
                                 ui.add(
-                                    egui::ProgressBar::new(frac).desired_height(5.0).fill(color),
+                                    egui::ProgressBar::new(frac).desired_height(3.0).fill(color),
                                 );
-                                ui.label(RichText::new(&detail).size(10.5).color(chrome.text_dim));
+                                ui.label(
+                                    RichText::new(&detail)
+                                        .small()
+                                        .family(egui::FontFamily::Monospace)
+                                        .color(chrome.text_muted),
+                                );
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.add_space(8.0);
                                 if job.state.is_active() {
                                     c.0 = ui.small_button("Cancel").clicked();
                                 } else {
-                                    c.2 = ui.small_button("✖").on_hover_text("Remove").clicked();
+                                    c.2 = icons::icon_button(ui, &chrome, Icon::Close, "Remove")
+                                        .clicked();
                                     if !matches!(job.state, JobState::Done) {
                                         c.1 = ui.small_button("Retry").clicked();
                                     }
@@ -951,7 +1006,7 @@ impl FileManager {
             ui.set_width(400.0);
             match &mut dialog {
                 FmDialog::NewFolder { side, name, error } => {
-                    ui.label(RichText::new("New folder").size(17.0).strong());
+                    ui.label(RichText::new("New folder").heading().strong());
                     ui.add_space(6.0);
                     let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -959,7 +1014,7 @@ impl FileManager {
                         r.request_focus();
                     }
                     if let Some(e) = error {
-                        ui.label(RichText::new(e.as_str()).color(chrome.danger));
+                        ui.label(RichText::new(e.as_str()).color(chrome.err));
                     }
                     match ok_cancel(ui, &chrome, "Create", enter) {
                         Some(true) => match sftp::valid_name(name) {
@@ -987,7 +1042,7 @@ impl FileManager {
                     name,
                     error,
                 } => {
-                    ui.label(RichText::new("Rename").size(17.0).strong());
+                    ui.label(RichText::new("Rename").heading().strong());
                     ui.add_space(6.0);
                     let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -995,7 +1050,7 @@ impl FileManager {
                         r.request_focus();
                     }
                     if let Some(e) = error {
-                        ui.label(RichText::new(e.as_str()).color(chrome.danger));
+                        ui.label(RichText::new(e.as_str()).color(chrome.err));
                     }
                     match ok_cancel(ui, &chrome, "Rename", enter) {
                         Some(true) => match sftp::valid_name(name) {
@@ -1020,7 +1075,7 @@ impl FileManager {
                     }
                 }
                 FmDialog::Delete { side, names } => {
-                    ui.label(RichText::new("Delete").size(17.0).strong());
+                    ui.label(RichText::new("Delete").heading().strong());
                     ui.add_space(6.0);
                     let what = if names.len() == 1 {
                         format!("“{}”", names[0])
@@ -1053,7 +1108,7 @@ impl FileManager {
                     }
                 }
                 FmDialog::Chmod { names, mode, octal } => {
-                    ui.label(RichText::new("Permissions").size(17.0).strong());
+                    ui.label(RichText::new("Permissions").heading().strong());
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(if names.len() == 1 {
@@ -1061,14 +1116,14 @@ impl FileManager {
                         } else {
                             format!("{} items", names.len())
                         })
-                        .color(chrome.text_dim),
+                        .color(chrome.text_secondary),
                     );
                     ui.add_space(6.0);
                     let before = *mode;
                     egui::Grid::new("chmod_grid").num_columns(4).show(ui, |ui| {
                         ui.label("");
                         for h in ["Read", "Write", "Execute"] {
-                            ui.label(RichText::new(h).size(11.5).color(chrome.text_dim));
+                            ui.label(RichText::new(h).small().color(chrome.text_secondary));
                         }
                         ui.end_row();
                         for (row, who) in ["Owner", "Group", "Others"].iter().enumerate() {
@@ -1101,7 +1156,7 @@ impl FileManager {
                         ui.label(
                             RichText::new(sftp::perms_string(*mode & 0o777))
                                 .monospace()
-                                .color(chrome.text_dim),
+                                .color(chrome.text_secondary),
                         );
                     });
                     match ok_cancel(ui, &chrome, "Apply", false) {
@@ -1126,7 +1181,7 @@ impl FileManager {
                     names,
                     conflicts,
                 } => {
-                    ui.label(RichText::new("Replace existing files?").size(17.0).strong());
+                    ui.label(RichText::new("Replace existing files?").heading().strong());
                     ui.add_space(6.0);
                     let list = conflicts
                         .iter()
@@ -1188,7 +1243,7 @@ fn clean_local(p: &std::path::Path) -> String {
     }
 }
 
-fn ok_cancel(ui: &mut Ui, chrome: &Chrome, ok: &str, enter: bool) -> Option<bool> {
+fn ok_cancel(ui: &mut Ui, chrome: &Tokens, ok: &str, enter: bool) -> Option<bool> {
     let mut result = None;
     ui.add_space(10.0);
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1207,9 +1262,9 @@ fn pane_ui(
     ui: &mut Ui,
     pane: &mut Pane,
     tab_id: u64,
-    chrome: &Chrome,
-    active: bool,
+    chrome: &Tokens,
     status: Option<(String, bool)>,
+    show_side_label: bool,
     cmds: &mut Vec<Cmd>,
     out: &mut FmOutput,
 ) {
@@ -1235,101 +1290,70 @@ fn pane_ui(
             )
         });
     }
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(2),
-        Stroke::new(
-            1.0,
-            if focused || active {
-                chrome
-                    .accent
-                    .gamma_multiply(if focused { 0.8 } else { 0.3 })
-            } else {
-                chrome.border
-            },
-        ),
-        StrokeKind::Inside,
-    );
-
-    // Toolbar.
-    let tb = Rect::from_min_size(rect.min, Vec2::new(rect.width(), TOOLBAR_H / 2.0));
-    let path_row = Rect::from_min_size(
-        Pos2::new(rect.left(), rect.top() + TOOLBAR_H / 2.0),
-        Vec2::new(rect.width(), TOOLBAR_H / 2.0),
+    // Toolbar: up / refresh / home, the clickable path, hidden + new folder.
+    let tb = Rect::from_min_size(rect.min, Vec2::new(rect.width(), TOOLBAR_H));
+    ui.painter().line_segment(
+        [tb.left_bottom(), tb.right_bottom()],
+        Stroke::new(1.0, chrome.border_subtle),
     );
     ui.scope_builder(
         UiBuilder::new()
-            .max_rect(tb.shrink2(Vec2::new(6.0, 3.0)))
+            .max_rect(tb.shrink2(Vec2::new(4.0, 2.0)))
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
-            let label = match side {
-                Side::Local => "Local",
-                Side::Remote => "Remote",
-            };
-            ui.label(RichText::new(label).strong().size(12.0));
-            let has_parent = pane.parent().is_some();
-            if ui
-                .add_enabled(has_parent, egui::Button::new("⏶").small())
-                .on_hover_text("Up one folder (Backspace)")
-                .clicked()
-            {
-                cmds.push(Cmd::Up(side));
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if show_side_label {
+                let label = match side {
+                    Side::Local => "LOCAL",
+                    Side::Remote => "REMOTE",
+                };
+                ui.add_space(4.0);
+                ui.label(widgets::header_text(label, chrome));
+                ui.add_space(4.0);
             }
-            if ui.small_button("⟳").on_hover_text("Refresh (F5)").clicked() {
+            let has_parent = pane.parent().is_some();
+            ui.add_enabled_ui(has_parent, |ui| {
+                if icons::icon_button(ui, chrome, Icon::ArrowUp, "Up one folder (Backspace)")
+                    .clicked()
+                {
+                    cmds.push(Cmd::Up(side));
+                }
+            });
+            if icons::icon_button(ui, chrome, Icon::Refresh, "Refresh (F5)").clicked() {
                 cmds.push(Cmd::Refresh(side));
             }
-            if ui.small_button("🏠").on_hover_text("Home folder").clicked() {
+            if icons::icon_button(ui, chrome, Icon::Home, "Home folder").clicked() {
                 cmds.push(Cmd::Home(side));
             }
+            ui.add_space(4.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let eye = if pane.show_hidden {
-                    "Hidden: on"
-                } else {
-                    "Hidden: off"
-                };
-                if ui
-                    .small_button(eye)
-                    .on_hover_text("Show hidden files")
-                    .clicked()
-                {
-                    cmds.push(Cmd::ToggleHidden(side));
-                }
-                if ui
-                    .small_button("+ Folder")
-                    .on_hover_text("New folder (F7)")
-                    .clicked()
-                {
+                if icons::icon_button(ui, chrome, Icon::FolderPlus, "New folder (F7)").clicked() {
                     cmds.push(Cmd::NewFolder(side));
                 }
+                let (eye, tip) = if pane.show_hidden {
+                    (Icon::Eye, "Hidden files shown (Ctrl+H)")
+                } else {
+                    (Icon::EyeOff, "Hidden files not shown (Ctrl+H)")
+                };
+                if icons::toggle_button(ui, chrome, eye, tip, pane.show_hidden).clicked() {
+                    cmds.push(Cmd::ToggleHidden(side));
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    path_bar(ui, pane, tab_id, chrome, cmds);
+                });
             });
         },
     );
-    ui.scope_builder(
-        UiBuilder::new()
-            .max_rect(path_row.shrink2(Vec2::new(6.0, 2.0)))
-            .layout(Layout::left_to_right(Align::Center)),
-        |ui| {
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut pane.path_edit)
-                    .desired_width(ui.available_width())
-                    .font(egui::TextStyle::Monospace)
-                    .hint_text("Path — Enter to open"),
-            );
-            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                cmds.push(Cmd::Navigate(side, pane.path_edit.trim().to_string()));
-            }
-        },
-    );
 
-    let body = Rect::from_min_max(Pos2::new(rect.left(), path_row.bottom()), rect.max).shrink(1.0);
+    let body = Rect::from_min_max(Pos2::new(rect.left(), tb.bottom() + 1.0), rect.max);
     if let Some((text, error)) = status {
         ui.scope_builder(UiBuilder::new().max_rect(body.shrink(16.0)), |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(30.0);
                 ui.label(RichText::new(text).color(if error {
-                    chrome.danger
+                    chrome.err
                 } else {
-                    chrome.text_dim
+                    chrome.text_secondary
                 }));
                 if error {
                     ui.add_space(8.0);
@@ -1347,7 +1371,7 @@ fn pane_ui(
     let show_mtime = w > 380.0;
     let show_perms = side == Side::Remote && w > 480.0;
     let size_w = 76.0;
-    let mtime_w = if show_mtime { 118.0 } else { 0.0 };
+    let mtime_w = if show_mtime { 128.0 } else { 0.0 };
     let perms_w = if show_perms { 82.0 } else { 0.0 };
     let name_w = (w - size_w - mtime_w - perms_w - 16.0).max(60.0);
     let x_name = body.left() + 8.0;
@@ -1357,14 +1381,16 @@ fn pane_ui(
 
     // Header.
     let hr = Rect::from_min_size(body.min, Vec2::new(w, HEADER_H));
-    ui.painter()
-        .rect_filled(hr, CornerRadius::ZERO, chrome.card_bg);
+    ui.painter().line_segment(
+        [hr.left_bottom(), hr.right_bottom()],
+        Stroke::new(1.0, chrome.border_subtle),
+    );
     let arrow = |k: SortKey| {
         if pane.sort == k {
             if pane.ascending {
-                " ⏶"
+                " ↑"
             } else {
-                " ⏷"
+                " ↓"
             }
         } else {
             ""
@@ -1389,11 +1415,11 @@ fn pane_ui(
             pos,
             align,
             text,
-            FontId::proportional(11.5),
+            super::style::font_meta(ui),
             if resp.hovered() {
-                chrome.text
+                chrome.text_primary
             } else {
-                chrome.text_dim
+                chrome.text_muted
             },
         );
         if let (true, Some(k)) = (resp.clicked(), key) {
@@ -1438,10 +1464,15 @@ fn pane_ui(
             .pointer_hover_pos()
             .is_some_and(|p| rect.contains(p));
         if over {
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::ZERO,
+                chrome.bg_selected.gamma_multiply(0.35),
+            );
             ui.painter().rect_stroke(
                 rect.shrink(1.0),
-                CornerRadius::same(3),
-                Stroke::new(2.0, chrome.accent),
+                CornerRadius::same(super::tokens::radius::CONTROL),
+                Stroke::new(1.0, chrome.text_muted),
                 StrokeKind::Inside,
             );
             if ui.input(|i| i.pointer.any_released()) {
@@ -1454,6 +1485,9 @@ fn pane_ui(
 
     // Keyboard.
     if focused {
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
+            edit_path(ui.ctx(), pane, tab_id);
+        }
         keyboard(ui, pane, side, cmds);
     }
 
@@ -1469,13 +1503,13 @@ fn pane_ui(
     if let Some(e) = &pane.error {
         list_ui.horizontal(|ui| {
             ui.add_space(8.0);
-            ui.add(egui::Label::new(RichText::new(e).color(chrome.danger).size(12.0)).truncate());
+            ui.add(egui::Label::new(RichText::new(e).color(chrome.err).small()).truncate());
         });
     }
     if pane.view.is_empty() && !pane.loading && pane.error.is_none() {
         list_ui.add_space(12.0);
         list_ui.vertical_centered(|ui| {
-            ui.label(RichText::new("Empty folder").color(chrome.text_dim));
+            ui.label(RichText::new("Empty folder").color(chrome.text_muted));
         });
     }
 
@@ -1511,66 +1545,65 @@ fn pane_ui(
                     r,
                     CornerRadius::ZERO,
                     chrome
-                        .selection
+                        .bg_selected
                         .gamma_multiply(if focused { 1.0 } else { 0.6 }),
                 );
             } else if resp.hovered() {
                 ui.painter()
-                    .rect_filled(r, CornerRadius::ZERO, chrome.hover_bg);
+                    .rect_filled(r, CornerRadius::ZERO, chrome.bg_hover);
             }
             if focused && pane.cursor == Some(vi) {
                 ui.painter().rect_stroke(
                     r.shrink(0.5),
                     CornerRadius::ZERO,
-                    Stroke::new(1.0, chrome.accent.gamma_multiply(0.6)),
+                    Stroke::new(1.0, chrome.text_muted),
                     StrokeKind::Inside,
                 );
             }
-            let icon = if e.is_dir { "📁" } else { "📄" };
             let color = if e.is_hidden() {
-                chrome.text_dim
+                chrome.text_secondary
             } else {
-                chrome.text
+                chrome.text_primary
             };
             let painter = ui.painter_at(r);
-            painter.text(
-                Pos2::new(x_name, r.center().y),
-                Align2::LEFT_CENTER,
-                icon,
-                FontId::proportional(12.0),
-                if e.is_dir {
-                    chrome.accent
-                } else {
-                    chrome.text_dim
-                },
+            let icon_rect = Rect::from_center_size(
+                Pos2::new(x_name + size::ICON / 2.0, r.center().y),
+                Vec2::splat(size::ICON - 2.0),
             );
-            let name_font = FontId::proportional(12.5);
+            let (icon, tint) = if e.is_dir {
+                (Icon::Folder, chrome.text_secondary)
+            } else {
+                (Icon::File, chrome.file_tint(&e.name))
+            };
+            icons::paint(&painter, icon_rect, icon, tint);
             let name_galley = painter.layout(
                 if e.is_link {
                     format!("{} ↪", e.name)
                 } else {
                     e.name.clone()
                 },
-                name_font,
+                super::style::font_body(ui),
                 color,
                 f32::INFINITY,
             );
+            let name_x = x_name + size::ICON + 6.0;
             let name_clip = Rect::from_min_max(
-                Pos2::new(x_name + 20.0, r.top()),
+                Pos2::new(name_x, r.top()),
                 Pos2::new(x_size - 6.0, r.bottom()),
             );
             ui.painter_at(name_clip).galley(
-                Pos2::new(x_name + 20.0, r.center().y - name_galley.size().y / 2.0),
+                Pos2::new(name_x, r.center().y - name_galley.size().y / 2.0),
                 name_galley,
                 color,
             );
+            let data_font = super::style::font_data(ui);
             if !e.is_dir {
                 painter.text(
                     Pos2::new(x_size + size_w - 4.0, r.center().y),
                     Align2::RIGHT_CENTER,
                     format_bytes(e.size),
-                    FontId::proportional(11.5),
-                    chrome.text_dim,
+                    data_font.clone(),
+                    chrome.text_muted,
                 );
             }
             if show_mtime {
@@ -1579,8 +1612,8 @@ fn pane_ui(
                         Pos2::new(x_mtime, r.center().y),
                         Align2::LEFT_CENTER,
                         format_local(t),
-                        FontId::proportional(11.5),
-                        chrome.text_dim,
+                        data_font.clone(),
+                        chrome.text_muted,
                     );
                 }
             }
@@ -1590,8 +1623,8 @@ fn pane_ui(
                         Pos2::new(x_perms, r.center().y),
                         Align2::LEFT_CENTER,
                         sftp::perms_string(p & 0o777),
-                        FontId::monospace(11.0),
-                        chrome.text_dim,
+                        data_font,
+                        chrome.text_muted,
                     );
                 }
             }
@@ -1715,11 +1748,10 @@ fn pane_ui(
             Pos2::new(rect.right() - 10.0, hr.center().y),
             Align2::RIGHT_CENTER,
             "Loading…",
-            FontId::proportional(11.0),
-            chrome.text_dim,
+            super::style::font_meta(ui),
+            chrome.text_muted,
         );
     }
-    let _ = Color32::TRANSPARENT;
 }
 
 fn keyboard(ui: &mut Ui, pane: &mut Pane, side: Side, cmds: &mut Vec<Cmd>) {
@@ -1792,7 +1824,7 @@ fn keyboard(ui: &mut Ui, pane: &mut Pane, side: Side, cmds: &mut Vec<Cmd>) {
     }
 }
 
-/// Short status for the status bar: "Transfers: 2 ⏷ 1 ⏶" or "idle".
+/// Short status for the status bar: "Transfers: 2 download(s)" or "idle".
 pub fn transfer_summary(q: &TransferQueue) -> String {
     let (up, down) = q.active_counts();
     if up + down == 0 {
@@ -1807,4 +1839,212 @@ pub fn transfer_summary(q: &TransferQueue) -> String {
         }
         format!("Transfers: {}", parts.join(" · "))
     }
+}
+
+/// The folder path as clickable segments; click the empty space (or press
+/// Ctrl+L while the pane has focus) to type a path instead.
+fn path_bar(ui: &mut Ui, pane: &mut Pane, tab_id: u64, chrome: &Tokens, cmds: &mut Vec<Cmd>) {
+    let side = pane.side;
+    let edit_id = Id::unique(("fm_path_edit", tab_id, side as u8));
+    let mut editing = ui.data(|d| d.get_temp::<bool>(edit_id)).unwrap_or(false);
+    let area = ui.available_rect_before_wrap();
+    if editing {
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut pane.path_edit)
+                .id(edit_id.with("text"))
+                .desired_width(ui.available_width())
+                .font(egui::TextStyle::Monospace)
+                .hint_text("Path, Enter to open"),
+        );
+        if !r.has_focus() && !r.lost_focus() {
+            r.request_focus();
+        }
+        if r.lost_focus() {
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                cmds.push(Cmd::Navigate(side, pane.path_edit.trim().to_string()));
+            } else {
+                pane.path_edit = pane.path.clone();
+            }
+            editing = false;
+        }
+        ui.data_mut(|d| d.insert_temp(edit_id, editing));
+        return;
+    }
+
+    // Segments: (label, full path to open).
+    let path = pane.path.clone();
+    let mut segs: Vec<(String, String)> = Vec::new();
+    match side {
+        Side::Remote => {
+            segs.push(("/".into(), "/".into()));
+            let mut acc = String::new();
+            for part in path.split('/').filter(|p| !p.is_empty()) {
+                acc.push('/');
+                acc.push_str(part);
+                segs.push((part.to_string(), acc.clone()));
+            }
+        }
+        Side::Local => {
+            let p = std::path::Path::new(&path);
+            let mut acc = std::path::PathBuf::new();
+            for c in p.components() {
+                acc.push(c.as_os_str());
+                let label = match c {
+                    std::path::Component::Prefix(px) => {
+                        px.as_os_str().to_string_lossy().into_owned()
+                    }
+                    std::path::Component::RootDir => continue,
+                    other => other.as_os_str().to_string_lossy().into_owned(),
+                };
+                let mut target = acc.clone();
+                if matches!(c, std::path::Component::Prefix(_)) {
+                    target.push(std::path::MAIN_SEPARATOR_STR);
+                }
+                segs.push((label, target.to_string_lossy().into_owned()));
+            }
+        }
+    }
+    // Too long: keep the last segments that fit, behind an ellipsis.
+    let font = super::style::font_data(ui);
+    let sep_w = 14.0;
+    let widths: Vec<f32> = segs
+        .iter()
+        .map(|(l, _)| {
+            ui.fonts_mut(|f| f.layout_no_wrap(l.clone(), font.clone(), chrome.text_primary))
+                .size()
+                .x
+                + 8.0
+                + sep_w
+        })
+        .collect();
+    let budget = (area.width() - 24.0).max(40.0);
+    let mut first = 0;
+    while first + 1 < segs.len() && widths[first..].iter().sum::<f32>() > budget {
+        first += 1;
+    }
+
+    let row = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if first > 0 {
+            ui.label(
+                RichText::new("…")
+                    .font(font.clone())
+                    .color(chrome.text_muted),
+            );
+            ui.label(
+                RichText::new(" / ")
+                    .font(font.clone())
+                    .color(chrome.text_muted),
+            );
+        }
+        let last = segs.len().saturating_sub(1);
+        for (i, (label, target)) in segs.iter().enumerate().skip(first) {
+            let color = if i == last {
+                chrome.text_primary
+            } else {
+                chrome.text_secondary
+            };
+            let b = ui
+                .add(
+                    egui::Button::new(RichText::new(label).font(font.clone()).color(color))
+                        .frame_when_inactive(false)
+                        .min_size(Vec2::new(0.0, size::ICON_BUTTON - 4.0)),
+                )
+                .on_hover_text(target.as_str());
+            if b.clicked() && i != last {
+                cmds.push(Cmd::Navigate(side, target.clone()));
+            }
+            if i != last && !(side == Side::Remote && i == 0) {
+                ui.label(
+                    RichText::new(" / ")
+                        .font(font.clone())
+                        .color(chrome.text_muted),
+                );
+            }
+        }
+    });
+    // The empty space after the path switches to typing.
+    let rest = Rect::from_min_max(
+        Pos2::new(row.response.rect.right() + 2.0, area.top()),
+        area.right_bottom(),
+    );
+    if rest.width() > 4.0 {
+        let r = ui
+            .interact(rest, edit_id.with("rest"), Sense::click())
+            .on_hover_text("Click to type a path (Ctrl+L)");
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
+        if r.clicked() {
+            pane.path_edit = pane.path.clone();
+            ui.data_mut(|d| d.insert_temp(edit_id, true));
+        }
+    }
+}
+
+/// Starts typing a path in a pane's path bar.
+fn edit_path(ctx: &egui::Context, pane: &mut Pane, tab_id: u64) {
+    pane.path_edit = pane.path.clone();
+    let id = Id::unique(("fm_path_edit", tab_id, pane.side as u8));
+    ctx.data_mut(|d| d.insert_temp(id, true));
+}
+
+enum SwitchEvent {
+    Show(Side),
+    /// Rows from the other side were dropped on this segment.
+    Drop(DragPayload, Side),
+}
+
+/// The flat `Local | Remote` segmented switch of the single-pane layout.
+/// Dropping dragged rows on the other segment transfers them.
+fn side_switch(ui: &mut Ui, active: Side, tab_id: u64, t: &Tokens) -> Option<SwitchEvent> {
+    let mut event = None;
+    let frame = egui::Frame::NONE
+        .fill(t.bg_input)
+        .corner_radius(CornerRadius::same(super::tokens::radius::CONTROL))
+        .inner_margin(egui::Margin::same(2));
+    frame.show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for (side, label, icon) in [
+            (Side::Local, "Local", Icon::Monitor),
+            (Side::Remote, "Remote", Icon::Server),
+        ] {
+            let on = side == active;
+            let text =
+                RichText::new(label).color(if on { t.text_primary } else { t.text_secondary });
+            let b = egui::Button::new((icons::atom(icon), text))
+                .fill(if on {
+                    t.bg_selected
+                } else {
+                    Color32::TRANSPARENT
+                })
+                .frame_when_inactive(on)
+                .min_size(Vec2::new(84.0, size::ICON_BUTTON - 4.0));
+            let r = ui.add(b);
+            if r.clicked() && !on {
+                event = Some(SwitchEvent::Show(side));
+            }
+            // A drag from the visible pane onto the other segment.
+            let dragging = egui::DragAndDrop::payload::<DragPayload>(ui.ctx())
+                .filter(|p| p.tab_id == tab_id && p.side != side);
+            if dragging.is_some() && r.contains_pointer() {
+                ui.painter().rect_stroke(
+                    r.rect,
+                    CornerRadius::same(super::tokens::radius::CONTROL),
+                    Stroke::new(1.0, t.text_muted),
+                    StrokeKind::Inside,
+                );
+                if ui.input(|i| i.pointer.any_released()) {
+                    if let Some(p) = egui::DragAndDrop::take_payload::<DragPayload>(ui.ctx()) {
+                        event = Some(SwitchEvent::Drop((*p).clone(), side));
+                    }
+                }
+            }
+            r.on_hover_text(match side {
+                Side::Local => "Files on this computer. Drop remote rows here to download.",
+                Side::Remote => "Files on the server. Drop local rows here to upload.",
+            });
+        }
+    });
+    event
 }

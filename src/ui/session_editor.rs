@@ -83,7 +83,7 @@ pub fn show(ctx: &egui::Context, ed: &mut SessionEditor, dc: &mut DialogCtx) -> 
         };
         ui.horizontal(|ui| {
             widgets::protocol_badge(ui, ed.draft.protocol);
-            ui.label(RichText::new(title).size(17.0).strong());
+            ui.label(RichText::new(title).heading().strong());
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -112,13 +112,13 @@ pub fn show(ctx: &egui::Context, ed: &mut SessionEditor, dc: &mut DialogCtx) -> 
             });
         ui.separator();
         for e in &ed.errors {
-            ui.label(RichText::new(format!("•  {e}")).color(chrome.danger));
+            ui.label(RichText::new(format!("•  {e}")).color(chrome.err));
         }
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Passwords are never written to the session file.")
-                    .size(11.5)
-                    .color(chrome.text_dim),
+                    .small()
+                    .color(chrome.text_secondary),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::primary_button(ui, &chrome, if ed.is_new { "Create" } else { "Save" })
@@ -224,7 +224,10 @@ fn general(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
                     .hint_text("e.g. Production/Web  (empty = top level)")
                     .desired_width(300.0),
             );
-            ui.menu_button("⏷", |ui| {
+            egui::containers::menu::MenuButton::from_button(super::icons::ghost(
+                super::icons::Icon::ChevronDown,
+            ))
+            .ui(ui, |ui| {
                 if ui.button("(top level)").clicked() {
                     d.group.clear();
                     ui.close();
@@ -239,8 +242,32 @@ fn general(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
         });
         ui.end_row();
 
+        ui.label("Operating system");
+        ui.horizontal(|ui| {
+            let guessed = d.os();
+            let shown = if d.os_kind == crate::core::session::OsKind::Auto {
+                format!("Auto ({})", guessed.label())
+            } else {
+                d.os_kind.label().to_string()
+            };
+            egui::ComboBox::from_id_salt("session_os")
+                .selected_text(shown)
+                .width(180.0)
+                .show_ui(ui, |ui| {
+                    for os in crate::core::session::OsKind::ALL {
+                        ui.selectable_value(&mut d.os_kind, *os, os.label());
+                    }
+                });
+            ui.label(
+                RichText::new("Sets the icon in the session list")
+                    .small()
+                    .color(dc.chrome.text_muted),
+            );
+        });
+        ui.end_row();
+
         ui.label("");
-        ui.checkbox(&mut d.favorite, "★ Favorite");
+        ui.checkbox(&mut d.favorite, "Favorite");
         ui.end_row();
 
         if d.protocol.is_ftp_based() {
@@ -260,15 +287,15 @@ fn general(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
     if d.protocol == Protocol::Ftp {
         ui.add_space(6.0);
         ui.label(
-            RichText::new("⚠ Plain FTP is unencrypted: credentials and data are sent in clear text. Prefer SFTP or FTPS.")
-                .color(chrome.warning),
+            RichText::new("Plain FTP is unencrypted: credentials and data are sent in clear text. Prefer SFTP or FTPS.")
+                .color(chrome.warn),
         );
     }
     if d.protocol.is_ftp_based() && d.protocol != Protocol::Ftp && !d.ftp.verify_tls {
         ui.add_space(6.0);
         ui.label(
-            RichText::new("⚠ Certificate verification is off: the connection can be intercepted.")
-                .color(chrome.warning),
+            RichText::new("Certificate verification is off: the connection can be intercepted.")
+                .color(chrome.warn),
         );
     }
 }
@@ -322,7 +349,7 @@ fn auth(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
     ui.add_space(10.0);
     widgets::card(ui, &chrome, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("🔑 Credentials").strong());
+        ui.label(RichText::new("Credentials").strong());
         // What is saved belongs to the credential store, so it is read from
         // the stored session, not from the draft.
         let saved: Vec<SecretKind> = dc
@@ -348,8 +375,8 @@ fn auth(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
                  that prompt to save one in the credential store chosen in Settings › Security \
                  (never in the session file).",
             )
-            .size(12.0)
-            .color(chrome.text_dim),
+            .small()
+            .color(chrome.text_secondary),
         );
         if d.credential == CredentialState::RequiresInput && ui.button("Mark as reviewed").clicked()
         {
@@ -437,8 +464,8 @@ fn connection(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
         RichText::new(
             "SOCKS5 and HTTP CONNECT proxies apply to the first hop; a jump host is reached through its own settings.",
         )
-        .size(11.5)
-        .color(chrome.text_dim),
+        .small()
+        .color(chrome.text_secondary),
     );
 }
 

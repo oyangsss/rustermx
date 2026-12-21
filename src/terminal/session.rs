@@ -233,6 +233,8 @@ pub struct TerminalSession {
     pub search: Option<super::search::TermSearch>,
     /// Session log (SSH output), while one is being written.
     pub log: super::logging::SessionLog,
+    /// Arrival time of each line, for the timestamp gutter.
+    pub line_clock: super::line_clock::LineClock,
 }
 
 impl TerminalSession {
@@ -282,6 +284,7 @@ impl TerminalSession {
             sftp_pending: false,
             search: None,
             log: super::logging::new_log(),
+            line_clock: Default::default(),
         }
     }
 

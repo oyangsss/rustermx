@@ -363,9 +363,9 @@ executable (everything then lives in `./data`).
 ## 6. UI structure
 
 ```
-┌ toolbar: logo · +SSH +SFTP +FTP · Local · Open · +Tab · Split · theme picker ┐
+┌ toolbar: sidebar · logo · New ▾ · palette (Ctrl+K) · … · settings ──────────┐
 ├ sidebar ─────────────┬ tab strip ─────────────────────────────────────────────┤
-│ search / sort / +    │ Welcome | Session | Settings | Themes   (+ split pane)  │
+│ search / sort / +    │ New tab | Session | Settings | Themes   (+ split pane)  │
 │ Favorites            │                                                        │
 │ Recent               │ active view                                            │
 │ Group tree (DnD)     │                                                        │
@@ -374,8 +374,16 @@ executable (everything then lives in `./data`).
 └ status bar: state · sessions · transfers · encoding · memory ────────────────┘
 ```
 
-* `ui::style::Chrome` derives every UI color from the active terminal theme, so the
-  whole window follows the theme (or a fixed light/dark mode, per settings).
+* `ui::tokens::Tokens` is the design system: every colour, size, radius and text
+  step the UI uses comes from it, rebuilt each frame from the appearance settings
+  and the active tab's terminal theme (editor background and accent), so the
+  chrome follows a theme change at once. `ui::style` turns the tokens into egui
+  visuals only when they change. No other UI file contains a colour literal
+  (checked by grep: hex values live only in `tokens.rs`, the theme presets, the
+  settings defaults and the app-icon renderer).
+* `ui::icons` draws the single vector icon set (16 px, 1.5 stroke) with the
+  painter, plus the small OS marks of the session list; `ui::fonts` registers the
+  bundled Inter and JetBrains Mono NL faces.
 * Theme precedence: hover preview → tab override → session theme → global default.
 * Dialogs are `egui::Modal`s driven by a `Dialog` enum; at most one is open.
 

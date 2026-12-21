@@ -364,6 +364,14 @@ impl NexTermApp {
             Panel::TabBar => a.show_tab_bar = !a.show_tab_bar,
             Panel::StatusBar => a.show_status_bar = !a.show_status_bar,
             Panel::TransferQueue => a.show_transfer_queue = !a.show_transfer_queue,
+            Panel::TimestampGutter => {
+                let t = &mut self.settings.terminal;
+                t.gutter_timestamps = !t.gutter_timestamps;
+            }
+            Panel::LineNumberGutter => {
+                let t = &mut self.settings.terminal;
+                t.gutter_line_numbers = !t.gutter_line_numbers;
+            }
             Panel::FileManager => {
                 if let Some(id) = self.workspace.active_id() {
                     self.toggle_file_manager(id);

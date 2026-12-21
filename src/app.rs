@@ -15,8 +15,9 @@ use crate::themes::palette::TerminalTheme;
 use crate::ui::actions::{Action, Panel};
 use crate::ui::dialogs::{self, Dialog};
 use crate::ui::session_editor::SessionEditor;
-use crate::ui::style::{self, Chrome, StyleKey};
+use crate::ui::style::{self, StyleKey};
 use crate::ui::toasts::Toasts;
+use crate::ui::tokens::Tokens;
 use crate::ui::{conn_prompt, diagnostics, sidebar, statusbar, tabs, toolbar, ViewState};
 use crate::utils::paths::AppPaths;
 use crate::utils::process_stats::ProcessStats;
@@ -69,7 +70,7 @@ pub struct NexTermApp {
     pub toasts: Toasts,
     pub actions: Vec<Action>,
     pub stats: ProcessStats,
-    pub chrome: Chrome,
+    pub chrome: Tokens,
     pub events: EventBus,
     /// Live terminals, keyed by tab id. Dropping one closes its connection.
     pub terminals: HashMap<u64, TerminalSession>,
@@ -114,7 +115,7 @@ impl NexTermApp {
         let theme = themes
             .get_or_default(&settings.terminal.default_theme)
             .clone();
-        let chrome = Chrome::build(&settings.appearance, &theme);
+        let chrome = Tokens::build(&settings.appearance, &theme);
         let font_error =
             crate::ui::fonts::set_terminal_font(&egui_ctx, &settings.terminal.font_family).err();
         let mut app = Self {
@@ -304,7 +305,7 @@ impl NexTermApp {
             out.push(Action::NextTab);
         }
         if !in_terminal && fire(cmd, Key::K) {
-            out.push(Action::FocusSearch);
+            out.push(Action::OpenTabSwitcher);
         }
         if !in_terminal && fire(cmd, Key::N) {
             out.push(Action::NewSession {
@@ -343,7 +344,7 @@ impl NexTermApp {
     fn update_style(&mut self, ctx: &egui::Context) {
         let tab = self.workspace.active().cloned();
         let theme = self.theme_for_tab(tab.as_ref()).clone();
-        self.chrome = Chrome::build(&self.settings.appearance, &theme);
+        self.chrome = Tokens::build(&self.settings.appearance, &theme);
         let key = style::style_key(self.chrome, &self.settings.appearance);
         if self.style_key != Some(key) {
             style::apply(ctx, &self.chrome, &self.settings.appearance);

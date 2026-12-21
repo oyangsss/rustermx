@@ -27,6 +27,17 @@ pub fn file_stamp() -> String {
         .to_string()
 }
 
+/// `14:05:09`: a Unix time as local wall-clock time, for terminal timestamps.
+pub fn format_clock(secs: i64) -> String {
+    Timestamp::from_second(secs)
+        .map(|t| {
+            t.to_zoned_datetime(zone().clone())
+                .strftime("%H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

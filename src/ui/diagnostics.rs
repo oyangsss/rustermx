@@ -149,14 +149,20 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
                 .spacing([20.0, 6.0])
                 .show(ui, |ui| {
                     for (k, v) in &rows {
-                        ui.label(RichText::new(*k).color(chrome.text_dim));
+                        ui.label(RichText::new(*k).color(chrome.text_secondary));
                         ui.label(RichText::new(v).monospace());
                         ui.end_row();
                     }
                 });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.button("📋 Copy").clicked() {
+                if ui
+                    .add(egui::Button::new((
+                        super::icons::atom(super::icons::Icon::Copy),
+                        "Copy",
+                    )))
+                    .clicked()
+                {
                     let text: String = rows.iter().map(|(k, v)| format!("{k}: {v}\n")).collect();
                     ui.ctx().copy_text(format!(
                         "NexTerm {} diagnostics\n{text}",
@@ -168,8 +174,8 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
                         "Refreshes every second while open. Otherwise the UI only redraws on \
                          input or output.",
                     )
-                    .size(11.0)
-                    .color(chrome.text_dim),
+                    .small()
+                    .color(chrome.text_secondary),
                 );
             });
         });

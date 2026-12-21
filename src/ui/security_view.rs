@@ -6,7 +6,7 @@
 //! Every password typed here lives in a `Zeroizing` buffer that is wiped
 //! when the dialog closes.
 
-use super::style::Chrome;
+use super::tokens::Tokens;
 use super::widgets;
 use crate::app::NexTermApp;
 use crate::core::event::Level;
@@ -79,14 +79,14 @@ fn password_field(ui: &mut Ui, label: &str, value: &mut Secret, focus: bool) -> 
     enter
 }
 
-fn error_line(ui: &mut Ui, chrome: &Chrome, error: &Option<String>) {
+fn error_line(ui: &mut Ui, chrome: &Tokens, error: &Option<String>) {
     if let Some(e) = error {
-        ui.label(RichText::new(e).color(chrome.danger));
+        ui.label(RichText::new(e).color(chrome.err));
     }
 }
 
 /// OK / Cancel row. `Some(true)` = OK.
-fn buttons(ui: &mut Ui, chrome: &Chrome, ok: &str, enter: bool, danger: bool) -> Option<bool> {
+fn buttons(ui: &mut Ui, chrome: &Tokens, ok: &str, enter: bool, danger: bool) -> Option<bool> {
     let mut r = None;
     ui.add_space(10.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -139,7 +139,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
                 confirm,
                 error,
             } => {
-                ui.label(RichText::new("Set master password").size(17.0).strong());
+                ui.label(RichText::new("Set master password").heading().strong());
                 ui.add_space(6.0);
                 ui.label(
                     "The master password encrypts the NexTerm vault and unlocks the idle lock. \
@@ -171,7 +171,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
                 confirm,
                 error,
             } => {
-                ui.label(RichText::new("Change master password").size(17.0).strong());
+                ui.label(RichText::new("Change master password").heading().strong());
                 ui.add_space(8.0);
                 password_field(ui, "Current master password", old, true);
                 password_field(ui, "New master password", new, false);
@@ -193,7 +193,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
                 }
             }
             VaultDialog::Remove { current, error } => {
-                ui.label(RichText::new("Remove master password").size(17.0).strong());
+                ui.label(RichText::new("Remove master password").heading().strong());
                 ui.add_space(6.0);
                 ui.label(
                     "This deletes the NexTerm vault with every password saved in it, and turns \
@@ -225,7 +225,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
                 error,
                 connect,
             } => {
-                ui.label(RichText::new("Unlock the vault").size(17.0).strong());
+                ui.label(RichText::new("Unlock the vault").heading().strong());
                 ui.add_space(6.0);
                 ui.label("Enter the master password to use the passwords saved in the vault.");
                 ui.add_space(8.0);
@@ -257,7 +257,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
                 passphrase,
                 error,
             } => {
-                ui.label(RichText::new("Encrypted backup").size(17.0).strong());
+                ui.label(RichText::new("Encrypted backup").heading().strong());
                 ui.add_space(6.0);
                 ui.label(format!(
                     "“{file_name}” is encrypted. Enter the passphrase chosen when it was exported."
@@ -299,7 +299,7 @@ pub fn lock_screen(ctx: &egui::Context, app: &mut NexTermApp) {
         .fixed_pos(egui::Pos2::ZERO)
         .show(ctx, |ui| {
             let rect = ctx.content_rect();
-            ui.painter().rect_filled(rect, 0.0, chrome.app_bg);
+            ui.painter().rect_filled(rect, 0.0, chrome.bg_app);
             ui.allocate_rect(rect, egui::Sense::click_and_drag());
             let width = 340.0;
             let area = egui::Rect::from_center_size(rect.center(), egui::vec2(width, 230.0));
@@ -307,9 +307,10 @@ pub fn lock_screen(ctx: &egui::Context, app: &mut NexTermApp) {
                 ui.vertical_centered(|ui| {
                     widgets::logo(ui, 44.0, &chrome);
                     ui.add_space(8.0);
-                    ui.label(RichText::new("NexTerm is locked").size(18.0).strong());
+                    ui.label(RichText::new("NexTerm is locked").heading().strong());
                     ui.label(
-                        RichText::new("Your sessions are still connected.").color(chrome.text_dim),
+                        RichText::new("Your sessions are still connected.")
+                            .color(chrome.text_secondary),
                     );
                     ui.add_space(10.0);
                     let lock = &mut app.view.lock;
@@ -324,7 +325,7 @@ pub fn lock_screen(ctx: &egui::Context, app: &mut NexTermApp) {
                         r.request_focus();
                     }
                     if let Some(e) = &lock.error {
-                        ui.label(RichText::new(e).color(chrome.danger));
+                        ui.label(RichText::new(e).color(chrome.err));
                     }
                     ui.add_space(6.0);
                     let clicked = widgets::primary_button(ui, &chrome, "Unlock").clicked();

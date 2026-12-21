@@ -19,6 +19,8 @@ pub enum Panel {
     /// The file manager of the active SSH tab.
     FileManager,
     TransferQueue,
+    TimestampGutter,
+    LineNumberGutter,
 }
 
 pub enum Action {

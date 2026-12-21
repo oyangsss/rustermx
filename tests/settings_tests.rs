@@ -66,7 +66,12 @@ fn zoom_defaults_and_stepping() {
     assert_eq!(z.zoomed(14.0, -3.0), 11.0);
     assert_eq!(z.zoomed(9.0, -5.0), 8.0, "clamped to the minimum");
     assert_eq!(z.zoomed(31.0, 5.0), 32.0, "clamped to the maximum");
-    assert_eq!(z.clamp(f32::NAN), 14.0);
+    assert_eq!(
+        z.clamp(f32::NAN),
+        nexterm::core::settings::DEFAULT_FONT_SIZE
+    );
+    assert_eq!(z.zoomed(13.5, 1.0), 14.0, "off-grid sizes step to the grid");
+    assert_eq!(z.zoomed(13.5, -1.0), 13.0);
 }
 
 #[test]

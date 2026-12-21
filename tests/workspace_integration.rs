@@ -456,7 +456,7 @@ fn zoom_resizes_the_pty_without_reconnecting() {
         h.frame();
     }
     let size = h.app.workspace.get(id).unwrap().font_size;
-    assert_eq!(size, Some(18.0), "four notches of 1 px from 14 px");
+    assert_eq!(size, Some(17.0), "four notches of 1 px from 13.5 px");
     let after = h.app.terminals[&id].size;
     assert!(
         after.cols < before.cols && after.rows < before.rows,
@@ -476,7 +476,7 @@ fn zoom_resizes_the_pty_without_reconnecting() {
     // A plain wheel scrolls; it does not zoom.
     h.events.push(ctrl_wheel(1.0, egui::Modifiers::NONE));
     h.frame();
-    assert_eq!(h.app.workspace.get(id).unwrap().font_size, Some(18.0));
+    assert_eq!(h.app.workspace.get(id).unwrap().font_size, Some(17.0));
 
     // Zoom is clamped to the configured range and resets to the default.
     h.act(Action::Zoom {
@@ -504,16 +504,16 @@ fn zoom_is_per_tab_unless_set_global() {
         tab: Some(b),
         steps: 2.0,
     });
-    assert_eq!(h.app.workspace.get(b).unwrap().font_size, Some(16.0));
+    assert_eq!(h.app.workspace.get(b).unwrap().font_size, Some(15.0));
     assert_eq!(h.app.workspace.get(a).unwrap().font_size, None);
-    assert_eq!(h.app.settings.terminal.font_size, 14.0);
+    assert_eq!(h.app.settings.terminal.font_size, 13.5);
 
     h.app.settings.terminal.zoom.scope = nexterm::core::settings::ZoomScope::Global;
     h.act(Action::Zoom {
         tab: Some(a),
         steps: 1.0,
     });
-    assert_eq!(h.app.settings.terminal.font_size, 15.0);
+    assert_eq!(h.app.settings.terminal.font_size, 14.0);
     assert_eq!(h.app.workspace.get(a).unwrap().font_size, None);
     assert_eq!(
         h.app.workspace.get(b).unwrap().font_size,
@@ -562,7 +562,7 @@ fn workspace_survives_a_restart_without_reconnecting() {
     assert!(tabs[0].pinned);
     let hidden = tabs.iter().find(|t| t.is_hidden()).expect("hidden tab");
     assert_eq!(hidden.title.as_deref(), Some("build box"));
-    assert_eq!(hidden.font_size, Some(17.0));
+    assert_eq!(hidden.font_size, Some(16.0));
     assert!(tabs.iter().any(|t| t.kind == TabKind::NewTab));
     assert_eq!(app.workspace.active().map(|t| t.pinned), Some(true));
     assert!(

@@ -1,17 +1,23 @@
 //! Left sidebar: search, favorites, recent sessions and the group tree.
 //! Sessions can be dragged onto groups to move them.
+//!
+//! Rows are one line: OS mark and name. The endpoint appears in mono on
+//! hover (or as a second line with "Show host in sidebar"). Only sessions
+//! with a live tab get a status dot.
 
 use super::actions::Action;
-use super::style::Chrome;
-use super::widgets::{self, protocol_color};
+use super::icons::{self, Icon};
+use super::style;
+use super::tokens::{radius, size, Status, Tokens};
+use super::widgets;
 use crate::app::NexTermApp;
 use crate::core::session::{group_leaf, Protocol, SessionConfig};
 use crate::session::exporter::ExportSelection;
 use crate::session::manager::{SessionSort, SessionStore};
 use eframe::egui::{
-    self, Align2, CornerRadius, FontId, Id, Key, LayerId, Order, RichText, Sense, Stroke,
-    StrokeKind, Ui,
+    self, CornerRadius, Id, Key, LayerId, Order, RichText, Sense, Stroke, StrokeKind, Ui,
 };
+use std::collections::HashMap;
 use uuid::Uuid;
 
 /// Drag-and-drop payload for moving a session between groups.
@@ -22,40 +28,43 @@ struct RowCtx<'a> {
     store: &'a SessionStore,
     actions: &'a mut Vec<Action>,
     selected: &'a mut Option<Uuid>,
-    chrome: Chrome,
-    compact: bool,
+    t: Tokens,
+    show_host: bool,
     sort: SessionSort,
+    status: HashMap<Uuid, Status>,
 }
 
 pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
-    let chrome = app.chrome;
-    egui::Panel::left("sidebar")
+    let t = app.chrome;
+    let width = app.settings.appearance.sidebar_width;
+    let resp = egui::Panel::left("sidebar")
         .resizable(true)
-        .default_size(270.0)
-        .size_range(210.0..=460.0)
+        .default_size(width)
+        .size_range(160.0..=520.0)
         .frame(
             egui::Frame::NONE
-                .fill(chrome.sidebar_bg)
-                .inner_margin(egui::Margin::symmetric(10, 10)),
+                .fill(t.bg_panel)
+                .stroke(Stroke::new(1.0, t.border_subtle))
+                .inner_margin(egui::Margin::symmetric(6, 6)),
         )
         .show(ui, |ui| {
             if modal {
                 ui.disable();
             }
+            header_row(ui, app);
             search_box(ui, app);
             ui.add_space(4.0);
-            controls_row(ui, app);
-            ui.add_space(2.0);
 
             egui::Panel::bottom("sidebar_footer")
                 .frame(egui::Frame::NONE.inner_margin(egui::Margin {
                     left: 0,
                     right: 0,
-                    top: 8,
+                    top: 4,
                     bottom: 0,
                 }))
                 .show(ui, |ui| footer(ui, app));
 
+            let status = app.session_statuses();
             let NexTermApp {
                 sessions,
                 actions,
@@ -68,14 +77,16 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
                 store: sessions,
                 actions,
                 selected: &mut view.selected_session,
-                chrome,
-                compact: settings.appearance.compact_sidebar,
+                t,
+                show_host: settings.appearance.sidebar_show_host,
                 sort: state.sort,
+                status,
             };
             egui::ScrollArea::vertical()
                 .id_salt("sidebar_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     let query = view.search.trim();
                     if !query.is_empty() {
                         search_results(ui, &mut rc, query);
@@ -84,14 +95,61 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
                     }
                 });
         });
+    // Keep the width the user dragged to.
+    let w = resp.response.rect.width();
+    if (w - width).abs() > 0.5 && w.is_finite() {
+        app.settings.appearance.sidebar_width = w.round();
+        app.mark_settings_dirty();
+    }
     drag_preview(ui.ctx(), app);
 }
 
+fn header_row(ui: &mut Ui, app: &mut NexTermApp) {
+    let t = app.chrome;
+    ui.horizontal(|ui| {
+        ui.set_height(size::ICON_BUTTON);
+        ui.add_space(4.0);
+        widgets::section_label(ui, "Sessions", &t);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            egui::containers::menu::MenuButton::from_button(icons::ghost(Icon::Plus))
+                .ui(ui, |ui| {
+                    new_menu(ui, &mut app.actions, "");
+                })
+                .0
+                .on_hover_text("New session or group");
+            let before = app.state.sort;
+            egui::containers::menu::MenuButton::from_button(icons::ghost(Icon::Sort))
+                .ui(ui, |ui| {
+                    ui.label(widgets::header_text("Sort by", &t));
+                    for s in SessionSort::ALL {
+                        if ui
+                            .selectable_label(app.state.sort == s, s.label())
+                            .clicked()
+                        {
+                            app.state.sort = s;
+                            ui.close();
+                        }
+                    }
+                })
+                .0
+                .on_hover_text(format!("Sort: {}", app.state.sort.label()));
+            if app.state.sort != before {
+                app.mark_state_dirty();
+            }
+        });
+    });
+}
+
 fn search_box(ui: &mut Ui, app: &mut NexTermApp) {
-    let resp = ui.add(
-        egui::TextEdit::singleline(&mut app.view.search)
-            .hint_text("🔍  Search sessions   Ctrl+K")
-            .desired_width(f32::INFINITY),
+    let t = app.chrome;
+    let resp = widgets::flat_input(
+        ui,
+        &t,
+        &mut app.view.search,
+        "Search   Ctrl+K",
+        Some(Icon::Search),
+        "sidebar_search",
     );
     if app.view.focus_search {
         resp.request_focus();
@@ -108,38 +166,18 @@ fn search_box(ui: &mut Ui, app: &mut NexTermApp) {
     }
 }
 
-fn controls_row(ui: &mut Ui, app: &mut NexTermApp) {
-    ui.horizontal(|ui| {
-        let before = app.state.sort;
-        egui::ComboBox::from_id_salt("sidebar_sort")
-            .selected_text(format!("Sort: {}", app.state.sort.label()))
-            .width(150.0)
-            .show_ui(ui, |ui| {
-                for s in SessionSort::ALL {
-                    ui.selectable_value(&mut app.state.sort, s, s.label());
-                }
-            });
-        if app.state.sort != before {
-            app.mark_state_dirty();
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.menu_button(RichText::new("+").strong(), |ui| {
-                new_menu(ui, &mut app.actions, "");
-            })
-            .response
-            .on_hover_text("New session or group");
-        });
-    });
-}
-
 fn new_menu(ui: &mut Ui, actions: &mut Vec<Action>, group: &str) {
-    for (p, label) in [
-        (Protocol::Ssh, "New SSH session"),
-        (Protocol::Sftp, "New SFTP session"),
-        (Protocol::Ftp, "New FTP / FTPS session"),
-        (Protocol::LocalShell, "New local shell session"),
+    for (p, icon, label) in [
+        (Protocol::Ssh, Icon::Terminal, "New SSH session"),
+        (Protocol::Sftp, Icon::Folder, "New SFTP session"),
+        (Protocol::Ftp, Icon::Folder, "New FTP / FTPS session"),
+        (
+            Protocol::LocalShell,
+            Icon::Monitor,
+            "New local shell session",
+        ),
     ] {
-        if ui.button(label).clicked() {
+        if widgets::menu_item(ui, icon, label).clicked() {
             actions.push(Action::NewSession {
                 protocol: p,
                 group: group.to_string(),
@@ -148,53 +186,48 @@ fn new_menu(ui: &mut Ui, actions: &mut Vec<Action>, group: &str) {
         }
     }
     ui.separator();
-    if ui.button("New group…").clicked() {
+    if widgets::menu_item(ui, Icon::FolderPlus, "New group…").clicked() {
         actions.push(Action::RequestNewGroup(group.to_string()));
         ui.close();
     }
 }
 
 fn footer(ui: &mut Ui, app: &mut NexTermApp) {
+    let t = app.chrome;
     ui.horizontal(|ui| {
-        ui.menu_button("📥 Import", |ui| {
-            if ui
-                .button("Backup or WindTerm file…")
-                .on_hover_text("A NexTerm backup or a WindTerm user.sessions file")
+        ui.spacing_mut().item_spacing.x = 0.0;
+        egui::containers::menu::MenuButton::from_button(icons::ghost(Icon::Download))
+            .ui(ui, |ui| {
+                if ui
+                    .button("Backup or WindTerm file…")
+                    .on_hover_text("A NexTerm backup or a WindTerm user.sessions file")
+                    .clicked()
+                {
+                    app.actions.push(Action::ImportBackup);
+                }
+                if ui
+                    .button("WindTerm folder…")
+                    .on_hover_text("WindTerm's install folder, its profiles folder or a profile")
+                    .clicked()
+                {
+                    app.actions.push(Action::ImportWindTermFolder);
+                }
+            })
+            .0
+            .on_hover_text("Import sessions");
+        ui.add_enabled_ui(!app.sessions.is_empty(), |ui| {
+            if icons::icon_button(ui, &t, Icon::Upload, "Export all sessions to a backup file")
                 .clicked()
             {
-                app.actions.push(Action::ImportBackup);
+                app.actions
+                    .push(Action::RequestExport(ExportSelection::All));
             }
-            if ui
-                .button("WindTerm folder…")
-                .on_hover_text("WindTerm's install folder, its profiles folder or a profile")
-                .clicked()
-            {
-                app.actions.push(Action::ImportWindTermFolder);
-            }
-        })
-        .response
-        .on_hover_text("Import sessions");
-        if ui
-            .add_enabled(!app.sessions.is_empty(), egui::Button::new("📤 Export"))
-            .on_hover_text("Export all sessions to a backup file")
-            .clicked()
-        {
-            app.actions
-                .push(Action::RequestExport(ExportSelection::All));
-        }
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(egui::Button::new("⚙").frame(false))
-                .on_hover_text("Settings")
-                .clicked()
-            {
+            if icons::icon_button(ui, &t, Icon::Settings, "Settings (Ctrl+,)").clicked() {
                 app.actions.push(Action::OpenSettings);
             }
-            if ui
-                .add(egui::Button::new("🎨").frame(false))
-                .on_hover_text("Themes")
-                .clicked()
-            {
+            if icons::icon_button(ui, &t, Icon::Palette, "Themes").clicked() {
                 app.actions.push(Action::OpenThemes);
             }
         });
@@ -204,45 +237,48 @@ fn footer(ui: &mut Ui, app: &mut NexTermApp) {
 fn search_results(ui: &mut Ui, rc: &mut RowCtx, query: &str) {
     let store = rc.store;
     let results = store.search(query, rc.sort);
-    widgets::section_label(ui, &format!("{} result(s)", results.len()), &rc.chrome);
+    widgets::section_header(ui, &rc.t, "Results", Some(results.len()), None);
     if results.is_empty() {
-        ui.label(RichText::new("No sessions match your search.").color(rc.chrome.text_dim));
+        ui.add_space(6.0);
+        ui.label(RichText::new("  No sessions match.").color(rc.t.text_muted));
     }
     for s in results {
-        session_row(ui, rc, s, true);
+        session_row(ui, rc, s, 0.0);
     }
 }
 
 fn session_tree(ui: &mut Ui, rc: &mut RowCtx, recent: &[Uuid]) {
     let store = rc.store;
+    let t = rc.t;
     if store.is_empty() && store.groups().is_empty() {
-        ui.add_space(20.0);
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new("No saved sessions yet").color(rc.chrome.text_dim));
-            ui.add_space(6.0);
-            if ui.button("+ New SSH session").clicked() {
-                rc.actions.push(Action::NewSession {
-                    protocol: Protocol::Ssh,
-                    group: String::new(),
-                });
-            }
-            if ui.button("📥 Import sessions").clicked() {
-                rc.actions.push(Action::ImportBackup);
-            }
-            if ui.button("📁 Import WindTerm folder").clicked() {
-                rc.actions.push(Action::ImportWindTermFolder);
-            }
-        });
+        ui.add_space(12.0);
+        ui.label(RichText::new("No saved sessions yet.").color(t.text_secondary));
+        ui.add_space(8.0);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        if widgets::menu_item(ui, Icon::Plus, "New SSH session").clicked() {
+            rc.actions.push(Action::NewSession {
+                protocol: Protocol::Ssh,
+                group: String::new(),
+            });
+        }
+        if widgets::menu_item(ui, Icon::Download, "Import sessions").clicked() {
+            rc.actions.push(Action::ImportBackup);
+        }
+        if widgets::menu_item(ui, Icon::Folder, "Import WindTerm folder").clicked() {
+            rc.actions.push(Action::ImportWindTermFolder);
+        }
         return;
     }
 
     let favorites = store.favorites(rc.sort);
     if !favorites.is_empty() {
-        widgets::section_label(ui, "★ Favorites", &rc.chrome);
-        for s in favorites {
-            session_row(ui, rc, s, true);
+        let open = section(ui, rc, "fav", "Favorites", favorites.len());
+        if open {
+            for s in favorites {
+                session_row(ui, rc, s, 0.0);
+            }
         }
-        ui.add_space(8.0);
+        ui.add_space(4.0);
     }
 
     let recent: Vec<&SessionConfig> = recent
@@ -251,59 +287,83 @@ fn session_tree(ui: &mut Ui, rc: &mut RowCtx, recent: &[Uuid]) {
         .take(5)
         .collect();
     if !recent.is_empty() {
-        widgets::section_label(ui, "🕓 Recent", &rc.chrome);
-        for s in recent {
-            session_row(ui, rc, s, true);
+        let open = section(ui, rc, "recent", "Recent", recent.len());
+        if open {
+            for s in recent {
+                session_row(ui, rc, s, 0.0);
+            }
         }
-        ui.add_space(8.0);
+        ui.add_space(4.0);
     }
 
     // Root drop target / header.
-    let header = widgets::section_label(ui, "Sessions", &rc.chrome).interact(Sense::click());
+    let total = store.len();
+    let key = Id::unique(("sidebar_section", "all"));
+    let open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(true);
+    let header = widgets::section_header(ui, &t, "All sessions", Some(total), Some(open));
+    if header.clicked() {
+        ui.data_mut(|d| d.insert_temp(key, !open));
+    }
     drop_target(ui, rc, &header, "");
     header.context_menu(|ui| new_menu(ui, rc.actions, ""));
-    group_children(ui, rc, "");
+    if open {
+        group_children(ui, rc, "", 0.0);
+    }
 }
 
-fn group_children(ui: &mut Ui, rc: &mut RowCtx, parent: &str) {
+/// A collapsible section header; returns whether it is open.
+fn section(ui: &mut Ui, rc: &RowCtx, key: &str, title: &str, count: usize) -> bool {
+    let id = Id::unique(("sidebar_section", key));
+    let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
+    if widgets::section_header(ui, &rc.t, title, Some(count), Some(open)).clicked() {
+        ui.data_mut(|d| d.insert_temp(id, !open));
+    }
+    open
+}
+
+fn group_children(ui: &mut Ui, rc: &mut RowCtx, parent: &str, indent: f32) {
     let store = rc.store;
     for child in store.child_groups(parent) {
-        let id = ui.make_persistent_id(("group", &child));
+        let id = Id::unique(("sidebar_group", &child));
+        let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
         let count = store.count_within(&child);
-        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true)
-            .show_header(ui, |ui| group_header(ui, rc, &child, count))
-            .body(|ui| group_children(ui, rc, &child));
+        let resp = ui
+            .horizontal(|ui| {
+                ui.add_space(indent);
+                widgets::section_header(ui, &rc.t, group_leaf(&child), Some(count), Some(open))
+            })
+            .inner;
+        if resp.clicked() {
+            ui.data_mut(|d| d.insert_temp(id, !open));
+        }
+        group_menu(rc, &resp, &child);
+        drop_target(ui, rc, &resp, &child);
+        if open {
+            group_children(ui, rc, &child, indent + 10.0);
+        }
     }
     for s in store.sessions_in(parent, rc.sort) {
-        session_row(ui, rc, s, false);
+        session_row(ui, rc, s, indent);
     }
 }
 
-fn group_header(ui: &mut Ui, rc: &mut RowCtx, path: &str, count: usize) {
-    let text = RichText::new(format!("📁 {}", group_leaf(path))).strong();
-    let resp = ui.add(egui::Label::new(text).sense(Sense::click()).truncate());
-    ui.label(
-        RichText::new(count.to_string())
-            .size(11.0)
-            .color(rc.chrome.text_dim),
-    );
-    drop_target(ui, rc, &resp, path);
+fn group_menu(rc: &mut RowCtx, resp: &egui::Response, path: &str) {
     resp.context_menu(|ui| {
         new_menu(ui, rc.actions, path);
         ui.separator();
-        if ui.button("Rename group…").clicked() {
+        if widgets::menu_item(ui, Icon::Pencil, "Rename group…").clicked() {
             rc.actions
                 .push(Action::RequestRenameGroup(path.to_string()));
             ui.close();
         }
-        if ui.button("Export group…").clicked() {
+        if widgets::menu_item(ui, Icon::Upload, "Export group…").clicked() {
             rc.actions
                 .push(Action::RequestExport(ExportSelection::Group(
                     path.to_string(),
                 )));
             ui.close();
         }
-        if ui.button("Delete group…").clicked() {
+        if widgets::menu_item(ui, Icon::Trash, "Delete group…").clicked() {
             rc.actions
                 .push(Action::RequestDeleteGroup(path.to_string()));
             ui.close();
@@ -314,10 +374,10 @@ fn group_header(ui: &mut Ui, rc: &mut RowCtx, path: &str, count: usize) {
 fn drop_target(ui: &Ui, rc: &mut RowCtx, resp: &egui::Response, group: &str) {
     if resp.dnd_hover_payload::<SessionDrag>().is_some() {
         ui.painter().rect_stroke(
-            resp.rect.expand(3.0),
-            CornerRadius::same(4),
-            Stroke::new(1.5, rc.chrome.accent),
-            StrokeKind::Outside,
+            resp.rect,
+            CornerRadius::same(radius::CONTROL),
+            Stroke::new(1.0, rc.t.accent),
+            StrokeKind::Inside,
         );
     }
     if let Some(p) = resp.dnd_release_payload::<SessionDrag>() {
@@ -325,60 +385,105 @@ fn drop_target(ui: &Ui, rc: &mut RowCtx, resp: &egui::Response, group: &str) {
     }
 }
 
-fn session_row(ui: &mut Ui, rc: &mut RowCtx, s: &SessionConfig, show_group: bool) {
-    let h = if rc.compact { 24.0 } else { 36.0 };
+fn session_row(ui: &mut Ui, rc: &mut RowCtx, s: &SessionConfig, indent: f32) {
+    let h = if rc.show_host { 38.0 } else { size::ROW };
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::click_and_drag());
     let selected = *rc.selected == Some(s.id);
+    let t = rc.t;
     if ui.is_rect_visible(rect) {
         let p = ui.painter_at(rect);
-        let ch = &rc.chrome;
-        if selected {
-            p.rect_filled(rect, CornerRadius::same(5), ch.selection);
-        } else if resp.hovered() {
-            p.rect_filled(rect, CornerRadius::same(5), ch.hover_bg);
-        }
-        let dot = egui::pos2(rect.left() + 9.0, rect.center().y);
-        p.circle_filled(dot, 4.0, protocol_color(s.protocol));
-        let x = rect.left() + 20.0;
-        let star_w = if s.favorite { 16.0 } else { 0.0 };
-        let name_font = FontId::proportional(13.0);
-        if rc.compact {
-            p.text(
-                egui::pos2(x, rect.center().y),
-                Align2::LEFT_CENTER,
-                &s.name,
-                name_font,
-                ch.text,
+        let hot = icons::hover_fade(ui, resp.id, resp.hovered());
+        let bg = if selected {
+            p.rect_filled(rect, CornerRadius::same(radius::CONTROL), t.bg_selected);
+            // 2 px accent bar on the left.
+            p.rect_filled(
+                egui::Rect::from_min_size(rect.min, egui::vec2(size::INDICATOR, rect.height())),
+                CornerRadius::ZERO,
+                t.accent,
             );
+            t.bg_selected
+        } else if hot > 0.0 {
+            p.rect_filled(
+                rect,
+                CornerRadius::same(radius::CONTROL),
+                t.bg_hover.gamma_multiply(hot),
+            );
+            t.bg_hover
         } else {
-            p.text(
-                egui::pos2(x, rect.top() + 4.0),
-                Align2::LEFT_TOP,
-                &s.name,
-                name_font,
-                ch.text,
-            );
-            let mut sub = s.endpoint();
-            if show_group && !s.group.is_empty() {
-                sub = format!("{sub}  ·  {}", s.group);
-            }
-            p.text(
-                egui::pos2(x, rect.bottom() - 4.0),
-                Align2::LEFT_BOTTOM,
-                sub,
-                FontId::proportional(11.0),
-                ch.text_dim,
-            );
+            t.bg_panel
+        };
+        let left = rect.left() + 8.0 + indent;
+        let line1_y = if rc.show_host {
+            rect.top() + 12.0
+        } else {
+            rect.center().y
+        };
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(left + 7.0, line1_y),
+            egui::vec2(size::ICON, size::ICON),
+        );
+        widgets::paint_session_icon(&p, icon_rect, s, &t, bg);
+        let x = left + 22.0;
+
+        // Right side: status dot (live sessions only), favourite mark.
+        let mut right = rect.right() - 8.0;
+        if let Some(st) = rc.status.get(&s.id) {
+            widgets::status_dot(&p, egui::pos2(right - 3.0, line1_y), &t, *st);
+            right -= 14.0;
         }
         if s.favorite {
-            p.text(
-                egui::pos2(rect.right() - star_w + 2.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                "★",
-                FontId::proportional(11.0),
-                ch.warning,
+            let r = egui::Rect::from_center_size(
+                egui::pos2(right - 6.0, line1_y),
+                egui::vec2(11.0, 11.0),
             );
+            icons::paint(&p, r, Icon::StarFilled, t.text_muted);
+            right -= 16.0;
+        }
+        let body = style::font_body(ui);
+        let name_color = if selected {
+            t.text_primary
+        } else {
+            icons::lerp(t.text_secondary, t.text_primary, hot.max(0.6))
+        };
+        let name = truncate_galley(ui, &s.name, right - x - 4.0, body.clone(), name_color)
+            .unwrap_or_else(|| ui.painter().layout_no_wrap(String::new(), body, name_color));
+        let name_w = name.size().x;
+        p.galley(
+            egui::pos2(x, line1_y - name.size().y / 2.0),
+            name,
+            name_color,
+        );
+
+        let endpoint = s.endpoint();
+        if rc.show_host {
+            if let Some(g) = truncate_galley(
+                ui,
+                &endpoint,
+                rect.right() - x - 8.0,
+                style::font_data(ui),
+                t.text_muted,
+            ) {
+                p.galley(
+                    egui::pos2(x, rect.bottom() - 6.0 - g.size().y),
+                    g,
+                    t.text_muted,
+                );
+            }
+        } else if resp.hovered() && !endpoint.is_empty() {
+            // The endpoint fades in to the right of the name when there is room.
+            let room = right - (x + name_w + 12.0);
+            if room > 40.0 {
+                if let Some(g) =
+                    truncate_galley(ui, &endpoint, room, style::font_data(ui), t.text_muted)
+                {
+                    p.galley(
+                        egui::pos2(right - g.size().x, line1_y - g.size().y / 2.0),
+                        g,
+                        t.text_muted,
+                    );
+                }
+            }
         }
     }
 
@@ -398,11 +503,11 @@ fn session_row(ui: &mut Ui, rc: &mut RowCtx, s: &SessionConfig, show_group: bool
     let id = s.id;
     resp.context_menu(|ui| {
         *rc.selected = Some(id);
-        if ui.button("▶  Open").clicked() {
+        if widgets::menu_item(ui, Icon::Play, "Open").clicked() {
             rc.actions.push(Action::OpenSession(id));
             ui.close();
         }
-        if ui.button("✏  Edit…").clicked() {
+        if widgets::menu_item(ui, Icon::Pencil, "Edit…").clicked() {
             rc.actions.push(Action::EditSession(id));
             ui.close();
         }
@@ -410,16 +515,16 @@ fn session_row(ui: &mut Ui, rc: &mut RowCtx, s: &SessionConfig, show_group: bool
             rc.actions.push(Action::RequestRenameSession(id));
             ui.close();
         }
-        if ui.button("Duplicate").clicked() {
+        if widgets::menu_item(ui, Icon::Copy, "Duplicate").clicked() {
             rc.actions.push(Action::DuplicateSession(id));
             ui.close();
         }
-        let fav = if s.favorite {
-            "☆  Remove from favorites"
+        let (icon, fav) = if s.favorite {
+            (Icon::Star, "Remove from favorites")
         } else {
-            "★  Add to favorites"
+            (Icon::StarFilled, "Add to favorites")
         };
-        if ui.button(fav).clicked() {
+        if widgets::menu_item(ui, icon, fav).clicked() {
             rc.actions.push(Action::ToggleFavorite(id));
             ui.close();
         }
@@ -438,26 +543,51 @@ fn session_row(ui: &mut Ui, rc: &mut RowCtx, s: &SessionConfig, show_group: bool
                 }
             }
         });
-        if ui.button("Export…").clicked() {
+        if widgets::menu_item(ui, Icon::Upload, "Export…").clicked() {
             rc.actions
                 .push(Action::RequestExport(ExportSelection::Sessions(vec![id])));
             ui.close();
         }
         ui.separator();
         if ui
-            .button(RichText::new("🗑  Delete…").color(rc.chrome.danger))
+            .add(egui::Button::new((
+                icons::atom_colored(Icon::Trash, rc.t.err),
+                RichText::new("Delete…").color(rc.t.err),
+            )))
             .clicked()
         {
             rc.actions.push(Action::RequestDeleteSession(id));
             ui.close();
         }
     });
-    resp.on_hover_text_at_pointer(format!(
-        "{}\n{} · {}\nDouble-click to open · drag onto a group to move",
-        s.name,
-        s.protocol.label(),
-        s.endpoint()
-    ));
+    resp.on_hover_ui_at_pointer(|ui| {
+        ui.label(&s.name);
+        let mut line = format!("{} · {}", s.protocol.label(), s.endpoint());
+        if !s.group.is_empty() {
+            line.push_str(&format!(" · {}", s.group));
+        }
+        ui.label(widgets::mono(line, &rc.t));
+        ui.label(widgets::meta(
+            "Double-click to open · drag onto a group to move",
+            &rc.t,
+        ));
+    });
+}
+
+/// One line of text cut to `width` with an ellipsis; `None` if no room.
+fn truncate_galley(
+    ui: &Ui,
+    text: &str,
+    width: f32,
+    font: egui::FontId,
+    color: egui::Color32,
+) -> Option<std::sync::Arc<egui::Galley>> {
+    if width < 12.0 {
+        return None;
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    Some(ui.fonts_mut(|f| f.layout_job(job)))
 }
 
 /// Floating label that follows the pointer while dragging a session.
@@ -468,6 +598,7 @@ fn drag_preview(ctx: &egui::Context, app: &NexTermApp) {
     let Some(pos) = ctx.pointer_interact_pos() else {
         return;
     };
+    let t = app.chrome;
     let name = app
         .sessions
         .get(payload.0)
@@ -475,15 +606,18 @@ fn drag_preview(ctx: &egui::Context, app: &NexTermApp) {
         .unwrap_or_default();
     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("session_drag")));
-    let galley = painter.layout_no_wrap(name, FontId::proportional(12.5), app.chrome.on_accent);
+    let font = ctx.global_style().text_styles[&egui::TextStyle::Body].clone();
+    let galley = painter.layout_no_wrap(name, font, t.text_primary);
     let rect = egui::Rect::from_min_size(
         pos + egui::vec2(14.0, 6.0),
         galley.size() + egui::vec2(16.0, 8.0),
     );
-    painter.rect_filled(rect, CornerRadius::same(5), app.chrome.accent);
-    painter.galley(
-        rect.min + egui::vec2(8.0, 4.0),
-        galley,
-        app.chrome.on_accent,
+    painter.rect(
+        rect,
+        CornerRadius::same(radius::CONTROL),
+        t.bg_elevated,
+        Stroke::new(1.0, t.border_subtle),
+        StrokeKind::Inside,
     );
+    painter.galley(rect.min + egui::vec2(8.0, 4.0), galley, t.text_primary);
 }

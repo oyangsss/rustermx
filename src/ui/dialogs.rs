@@ -2,7 +2,7 @@
 
 use super::actions::Action;
 use super::session_editor::{self, SessionEditor};
-use super::style::Chrome;
+use super::tokens::Tokens;
 use super::widgets;
 use crate::app::NexTermApp;
 use crate::core::session::{normalize_group, parent_group};
@@ -86,7 +86,7 @@ pub struct DialogCtx<'a> {
     pub themes: &'a ThemeManager,
     pub settings: &'a AppSettings,
     pub actions: &'a mut Vec<Action>,
-    pub chrome: Chrome,
+    pub chrome: Tokens,
 }
 
 enum Outcome {
@@ -295,7 +295,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
     }
 }
 
-fn buttons(ui: &mut Ui, chrome: &Chrome, ok: &str, danger: bool) -> Option<bool> {
+fn buttons(ui: &mut Ui, chrome: &Tokens, ok: &str, danger: bool) -> Option<bool> {
     let mut result = None;
     ui.add_space(10.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -317,7 +317,7 @@ fn buttons(ui: &mut Ui, chrome: &Chrome, ok: &str, danger: bool) -> Option<bool>
 /// `Some(true)` confirmed, `Some(false)` cancelled, `None` still open.
 fn confirm(
     ctx: &egui::Context,
-    chrome: &Chrome,
+    chrome: &Tokens,
     title: &str,
     body: &str,
     ok: &str,
@@ -325,7 +325,7 @@ fn confirm(
     let mut result = None;
     let m = egui::Modal::new(Id::unique(("confirm", title))).show(ctx, |ui| {
         ui.set_width(420.0);
-        ui.label(RichText::new(title).size(17.0).strong());
+        ui.label(RichText::new(title).heading().strong());
         ui.add_space(6.0);
         ui.label(body);
         result = buttons(ui, chrome, ok, true);
@@ -338,7 +338,7 @@ fn confirm(
 
 fn text_prompt(
     ctx: &egui::Context,
-    chrome: &Chrome,
+    chrome: &Tokens,
     title: &str,
     label: &str,
     value: &mut String,
@@ -346,7 +346,7 @@ fn text_prompt(
     let mut result = None;
     let m = egui::Modal::new(Id::unique(("prompt", title))).show(ctx, |ui| {
         ui.set_width(420.0);
-        ui.label(RichText::new(title).size(17.0).strong());
+        ui.label(RichText::new(title).heading().strong());
         ui.add_space(8.0);
         ui.label(label);
         let r = ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
@@ -400,7 +400,7 @@ fn export_options(
     let mut result = None;
     let m = egui::Modal::new(Id::unique("export_options")).show(ctx, |ui| {
         ui.set_width(460.0);
-        ui.label(RichText::new("Export sessions").size(17.0).strong());
+        ui.label(RichText::new("Export sessions").heading().strong());
         ui.add_space(6.0);
         ui.label(what);
         ui.add_space(6.0);
@@ -432,15 +432,15 @@ fn export_options(
             );
             enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if let Some(e) = &secure.error {
-                ui.label(RichText::new(e).color(chrome.danger));
+                ui.label(RichText::new(e).color(chrome.err));
             }
             ui.label(
                 RichText::new(
                     "The file is encrypted (Argon2id + ChaCha20-Poly1305). Without the passphrase \
                      it cannot be opened, and NexTerm cannot recover it.",
                 )
-                .size(12.0)
-                .color(chrome.text_dim),
+                .small()
+                .color(chrome.text_secondary),
             );
         } else {
             ui.add_space(6.0);
@@ -448,8 +448,8 @@ fn export_options(
                 RichText::new(
                     "A plain export never contains passwords, passphrases or private keys.",
                 )
-                .size(12.0)
-                .color(chrome.text_dim),
+                .small()
+                .color(chrome.text_secondary),
             );
         }
         result = buttons(ui, &chrome, "Export…", false);
@@ -512,8 +512,8 @@ fn import_preview(ctx: &egui::Context, dc: &DialogCtx, p: &mut ImportPreview) ->
     let mut result = None;
     let m = egui::Modal::new(Id::unique("import_preview")).show(ctx, |ui| {
         ui.set_width(560.0);
-        ui.label(RichText::new("Import NexTerm backup").size(17.0).strong());
-        ui.label(RichText::new(&p.file_name).color(chrome.text_dim));
+        ui.label(RichText::new("Import NexTerm backup").heading().strong());
+        ui.label(RichText::new(&p.file_name).color(chrome.text_secondary));
         ui.add_space(8.0);
         egui::Grid::new("import_summary")
             .num_columns(2)
@@ -556,7 +556,7 @@ fn import_preview(ctx: &egui::Context, dc: &DialogCtx, p: &mut ImportPreview) ->
                 }
             });
         for w in &p.bundle.warnings {
-            ui.label(RichText::new(format!("⚠ {w}")).color(chrome.warning));
+            ui.label(RichText::new(w.to_string()).color(chrome.warn));
         }
         ui.add_space(8.0);
         egui::ScrollArea::vertical()
@@ -569,11 +569,11 @@ fn import_preview(ctx: &egui::Context, dc: &DialogCtx, p: &mut ImportPreview) ->
                         ui.label(&s.name);
                         ui.label(
                             RichText::new(s.endpoint())
-                                .color(chrome.text_dim)
-                                .size(11.5),
+                                .color(chrome.text_secondary)
+                                .small(),
                         );
                         if *dup {
-                            ui.label(RichText::new("duplicate").size(11.0).color(chrome.warning));
+                            ui.label(RichText::new("duplicate").small().color(chrome.warn));
                         }
                     });
                 }
@@ -604,22 +604,23 @@ fn import_preview(ctx: &egui::Context, dc: &DialogCtx, p: &mut ImportPreview) ->
     }
 }
 
-fn about(ctx: &egui::Context, chrome: &Chrome) -> Outcome {
+fn about(ctx: &egui::Context, chrome: &Tokens) -> Outcome {
     let mut close = false;
     let m = egui::Modal::new(Id::unique("about")).show(ctx, |ui| {
         ui.set_width(400.0);
         ui.horizontal(|ui| {
             widgets::logo(ui, 44.0, chrome);
             ui.vertical(|ui| {
-                ui.label(RichText::new("NexTerm").size(20.0).strong());
+                ui.label(RichText::new("NexTerm").heading().strong());
                 ui.label(
-                    RichText::new(format!("Version {}", crate::APP_VERSION)).color(chrome.text_dim),
+                    RichText::new(format!("Version {}", crate::APP_VERSION))
+                        .color(chrome.text_secondary),
                 );
             });
         });
         ui.add_space(8.0);
         ui.label("A lightweight, native SSH, SFTP and FTP client written in Rust.");
-        ui.label(RichText::new(crate::BUILD_MILESTONE).color(chrome.text_dim));
+        ui.label(RichText::new(crate::BUILD_MILESTONE).color(chrome.text_secondary));
         ui.add_space(8.0);
         close = widgets::primary_button(ui, chrome, "Close").clicked();
     });

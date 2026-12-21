@@ -59,7 +59,8 @@ if [[ " $formats " == *" tar "* ]]; then
     stage_prefix "$work/tar-prefix"
     cp "$work/tar-prefix/bin/nexterm" "$t/"
     cp -r "$work/tar-prefix/share" "$t/"
-    cp packaging/linux/install.sh README.md CHANGELOG.md docs/USER_GUIDE.md LICENSE-MIT LICENSE-APACHE "$t/"
+    cp packaging/linux/install.sh README.md CHANGELOG.md docs/USER_GUIDE.md LICENSE-MIT LICENSE-APACHE \
+        assets/fonts/Inter-OFL.txt assets/fonts/JetBrainsMono-OFL.txt "$t/"
     tar -C "$work" --owner=0 --group=0 -czf "$dist/$name.tar.gz" "$name"
     artifacts+=("$dist/$name.tar.gz")
     echo "tarball: $dist/$name.tar.gz"
@@ -72,6 +73,8 @@ if [[ " $formats " == *" deb "* ]]; then
     doc="$d/usr/share/doc/nexterm"
     install -Dm644 README.md "$doc/README.md"
     install -Dm644 docs/USER_GUIDE.md "$doc/USER_GUIDE.md"
+    install -Dm644 assets/fonts/Inter-OFL.txt "$doc/Inter-OFL.txt"
+    install -Dm644 assets/fonts/JetBrainsMono-OFL.txt "$doc/JetBrainsMono-OFL.txt"
     gzip -9n -c CHANGELOG.md > "$doc/changelog.gz"
     chmod 644 "$doc/changelog.gz"
     {
@@ -85,6 +88,13 @@ if [[ " $formats " == *" deb "* ]]; then
         echo " /usr/share/common-licenses/Apache-2.0. The MIT license follows."
         echo " ."
         sed -e 's/^$/./' -e 's/^/ /' LICENSE-MIT
+        echo
+        echo "Files: assets/fonts/*"
+        echo "Copyright: The Inter Project Authors; The JetBrains Mono Project Authors"
+        echo "License: OFL-1.1"
+        echo " Inter and JetBrains Mono NL are embedded in the nexterm binary. The full"
+        echo " licence texts are in /usr/share/doc/nexterm/Inter-OFL.txt and"
+        echo " /usr/share/doc/nexterm/JetBrainsMono-OFL.txt."
     } > "$doc/copyright"
 
     # Linked libraries (libc, libgcc) come from dpkg-shlibdeps when it is

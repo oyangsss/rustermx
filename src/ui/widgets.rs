@@ -1,169 +1,232 @@
-//! Small reusable widgets shared by several views.
+//! Small reusable widgets shared by several views. Everything draws with
+//! the design tokens; nothing here picks its own colour.
 
-use super::style::Chrome;
-use crate::core::session::Protocol;
+use super::icons::{self, Icon};
+use super::style;
+use super::tokens::{self, radius, size, Status, Tokens};
+use crate::core::session::{OsKind, Protocol, SessionConfig};
 use crate::themes::palette::TerminalTheme;
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Response, RichText, Sense, Stroke, StrokeKind, Ui,
+    self, Align2, Color32, CornerRadius, Response, RichText, Sense, Stroke, StrokeKind, Ui,
 };
 
-pub fn protocol_color(p: Protocol) -> Color32 {
+/// Neutral line icon for a protocol (used when the OS is unknown).
+pub fn protocol_icon(p: Protocol) -> Icon {
     match p {
-        Protocol::Ssh => Color32::from_rgb(0x3d, 0xc9, 0xa8),
-        Protocol::Sftp => Color32::from_rgb(0x5e, 0xa8, 0xff),
-        Protocol::Ftp => Color32::from_rgb(0xf0, 0x8c, 0x3c),
-        Protocol::FtpsExplicit | Protocol::FtpsImplicit => Color32::from_rgb(0x9c, 0xc8, 0x4c),
-        Protocol::LocalShell => Color32::from_rgb(0xa0, 0xa8, 0xb8),
+        Protocol::Ssh => Icon::Terminal,
+        Protocol::Sftp | Protocol::Ftp | Protocol::FtpsExplicit | Protocol::FtpsImplicit => {
+            Icon::Folder
+        }
+        Protocol::LocalShell => Icon::Monitor,
     }
 }
 
-/// The NexTerm mark: a rounded tile with a `>_` prompt.
-pub fn logo(ui: &mut Ui, size: f32, chrome: &Chrome) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), Sense::hover());
+/// The session's mark: its coloured OS icon, or the neutral protocol icon.
+pub fn paint_session_icon(
+    p: &egui::Painter,
+    rect: egui::Rect,
+    s: &SessionConfig,
+    t: &Tokens,
+    bg: Color32,
+) {
+    paint_kind_icon(p, rect, s.os(), s.protocol, t, bg);
+}
+
+pub fn paint_kind_icon(
+    p: &egui::Painter,
+    rect: egui::Rect,
+    os: OsKind,
+    protocol: Protocol,
+    t: &Tokens,
+    bg: Color32,
+) {
+    let os_rect =
+        egui::Rect::from_center_size(rect.center(), egui::vec2(size::OS_ICON, size::OS_ICON));
+    if !icons::paint_os(p, os_rect, os, bg) {
+        icons::paint(p, rect, protocol_icon(protocol), t.text_secondary);
+    }
+}
+
+/// The NexTerm mark: a neutral tile with a `>_` prompt.
+pub fn logo(ui: &mut Ui, side: f32, t: &Tokens) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let r = CornerRadius::same((size * 0.24) as u8);
-        p.rect_filled(rect, r, chrome.accent);
-        let inner = rect.shrink(size * 0.06);
-        p.rect_filled(
-            egui::Rect::from_min_max(inner.center_top(), inner.right_bottom()),
-            r,
-            chrome.accent.gamma_multiply(0.85),
-        );
-        p.text(
-            rect.center() + egui::vec2(0.0, -size * 0.02),
-            Align2::CENTER_CENTER,
-            ">_",
-            FontId::monospace(size * 0.48),
-            chrome.on_accent,
-        );
+        p.rect_filled(rect, CornerRadius::same(radius::CONTROL), t.bg_selected);
+        icons::paint(p, rect.shrink(side * 0.18), Icon::Terminal, t.text_primary);
     }
     resp
 }
 
-/// A small coloured pill with the protocol's short name.
+/// The protocol's short name as quiet mono text (no coloured pill).
 pub fn protocol_badge(ui: &mut Ui, p: Protocol) -> Response {
-    let color = protocol_color(p);
-    let font = FontId::proportional(10.5);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(p.short().to_string(), font, color);
-    let size = galley.size() + egui::vec2(12.0, 4.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    ui.label(RichText::new(p.short()).monospace().weak())
+}
+
+/// Technical data (host, path, size, port): mono, `--text-secondary`.
+pub fn mono(text: impl Into<String>, t: &Tokens) -> RichText {
+    RichText::new(text).monospace().color(t.text_secondary)
+}
+
+/// Meta text: 11 px, `--text-muted`.
+pub fn meta(text: impl Into<String>, t: &Tokens) -> RichText {
+    RichText::new(text).small().color(t.text_muted)
+}
+
+/// Section / group header: 11 px uppercase, letter-spaced, muted.
+pub fn section_label(ui: &mut Ui, text: &str, t: &Tokens) -> Response {
+    ui.label(header_text(text, t))
+}
+
+pub fn header_text(text: &str, t: &Tokens) -> RichText {
+    RichText::new(text.to_uppercase())
+        .small()
+        .extra_letter_spacing(0.44)
+        .color(t.text_muted)
+}
+
+/// A full-width section header with an optional count on the right and an
+/// optional disclosure chevron. Returns the clickable row.
+pub fn section_header(
+    ui: &mut Ui,
+    t: &Tokens,
+    text: &str,
+    count: Option<usize>,
+    open: Option<bool>,
+) -> Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        p.rect(
-            rect,
-            CornerRadius::same(4),
-            color.gamma_multiply(0.15),
-            Stroke::new(1.0, color.gamma_multiply(0.6)),
+        let mut x = rect.left() + 4.0;
+        if let Some(open) = open {
+            let r = egui::Rect::from_center_size(
+                egui::pos2(x + 6.0, rect.center().y),
+                egui::vec2(12.0, 12.0),
+            );
+            let icon = if open {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            };
+            icons::paint(p, r, icon, t.text_muted);
+            x += 16.0;
+        }
+        let galley = egui::WidgetText::from(header_text(text, t)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            rect.width() - (x - rect.left()) - 30.0,
+            egui::TextStyle::Small,
+        );
+        p.galley(
+            egui::pos2(x, rect.center().y - galley.size().y / 2.0),
+            galley,
+            t.text_muted,
+        );
+        if let Some(n) = count {
+            p.text(
+                egui::pos2(rect.right() - 6.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                n.to_string(),
+                style::font_meta(ui),
+                t.text_muted,
+            );
+        }
+    }
+    resp
+}
+
+/// A small status dot; nothing for idle connections.
+pub fn status_dot(p: &egui::Painter, center: egui::Pos2, t: &Tokens, status: Status) {
+    if let Some(c) = tokens::status_color(t, status) {
+        p.circle_filled(center, size::STATUS_DOT / 2.0, c);
+    }
+}
+
+/// Flat single-line input: `--bg-input`, no border, an optional leading
+/// icon and an accent focus ring.
+pub fn flat_input(
+    ui: &mut Ui,
+    t: &Tokens,
+    text: &mut String,
+    hint: &str,
+    icon: Option<Icon>,
+    id: &str,
+) -> Response {
+    let width = ui.available_width();
+    let (outer, _) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::hover());
+    let pad_left = if icon.is_some() { 26.0 } else { 8.0 };
+    let inner = egui::Rect::from_min_max(
+        outer.min + egui::vec2(pad_left, 0.0),
+        outer.max - egui::vec2(6.0, 0.0),
+    );
+    ui.painter()
+        .rect_filled(outer, CornerRadius::same(radius::CONTROL), t.bg_input);
+    if let Some(icon) = icon {
+        let r = egui::Rect::from_center_size(
+            egui::pos2(outer.left() + 14.0, outer.center().y),
+            egui::vec2(14.0, 14.0),
+        );
+        icons::paint(ui.painter(), r, icon, t.text_muted);
+    }
+    let resp = ui.put(
+        inner,
+        egui::TextEdit::singleline(text)
+            .id_salt(id)
+            .frame(egui::Frame::NONE)
+            .hint_text(RichText::new(hint).color(t.text_muted))
+            .align(egui::Align2::LEFT_CENTER)
+            .desired_width(inner.width()),
+    );
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            outer,
+            CornerRadius::same(radius::CONTROL),
+            Stroke::new(1.0, t.accent),
             StrokeKind::Inside,
         );
-        p.galley(rect.center() - galley.size() / 2.0, galley, color);
     }
     resp
 }
 
-/// Uppercase, dim section label.
-pub fn section_label(ui: &mut Ui, text: &str, chrome: &Chrome) -> Response {
-    ui.label(
-        RichText::new(text.to_uppercase())
-            .size(10.5)
-            .strong()
-            .color(chrome.text_dim),
-    )
-}
-
-/// A framed card container.
-pub fn card<R>(ui: &mut Ui, chrome: &Chrome, add: impl FnOnce(&mut Ui) -> R) -> R {
+/// A quiet container: panel fill, subtle 1 px border, 6 px radius.
+pub fn card<R>(ui: &mut Ui, t: &Tokens, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::NONE
-        .fill(chrome.card_bg)
-        .stroke(Stroke::new(1.0, chrome.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(14))
+        .fill(t.bg_panel)
+        .stroke(Stroke::new(1.0, t.border_subtle))
+        .corner_radius(CornerRadius::same(radius::MENU))
+        .inner_margin(egui::Margin::same(12))
         .show(ui, add)
         .inner
 }
 
-/// Accent-filled primary button.
-pub fn primary_button(ui: &mut Ui, chrome: &Chrome, text: &str) -> Response {
+/// The one accent-filled button on a screen.
+pub fn primary_button(ui: &mut Ui, t: &Tokens, text: &str) -> Response {
     ui.add(
-        egui::Button::new(RichText::new(text).color(chrome.on_accent).strong())
-            .fill(chrome.accent)
-            .corner_radius(CornerRadius::same(6))
-            .min_size(egui::vec2(84.0, 28.0)),
+        egui::Button::new(RichText::new(text).color(t.on_accent))
+            .fill(t.accent)
+            .corner_radius(CornerRadius::same(radius::CONTROL))
+            .min_size(egui::vec2(80.0, 26.0)),
     )
 }
 
-/// Red button for destructive actions.
-pub fn danger_button(ui: &mut Ui, chrome: &Chrome, text: &str) -> Response {
+/// Destructive action: error-coloured text on a quiet fill.
+pub fn danger_button(ui: &mut Ui, t: &Tokens, text: &str) -> Response {
     ui.add(
-        egui::Button::new(RichText::new(text).color(Color32::WHITE).strong())
-            .fill(chrome.danger)
-            .corner_radius(CornerRadius::same(6))
-            .min_size(egui::vec2(84.0, 28.0)),
+        egui::Button::new(RichText::new(text).color(t.err))
+            .fill(t.bg_hover)
+            .corner_radius(CornerRadius::same(radius::CONTROL))
+            .min_size(egui::vec2(80.0, 26.0)),
     )
 }
 
 pub fn secondary_button(ui: &mut Ui, text: &str) -> Response {
-    ui.add(egui::Button::new(text).min_size(egui::vec2(84.0, 28.0)))
+    ui.add(egui::Button::new(text).min_size(egui::vec2(80.0, 26.0)))
 }
 
-/// Large clickable card with icon, title and subtitle (welcome page).
-pub fn action_card(
-    ui: &mut Ui,
-    chrome: &Chrome,
-    icon: &str,
-    title: &str,
-    subtitle: &str,
-    width: f32,
-) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 86.0), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        let hovered = resp.hovered();
-        p.rect(
-            rect,
-            CornerRadius::same(10),
-            if hovered {
-                chrome.hover_bg
-            } else {
-                chrome.card_bg
-            },
-            Stroke::new(
-                1.0,
-                if hovered {
-                    chrome.accent
-                } else {
-                    chrome.border
-                },
-            ),
-            StrokeKind::Inside,
-        );
-        let left = rect.left() + 16.0;
-        p.text(
-            egui::pos2(left, rect.top() + 14.0),
-            Align2::LEFT_TOP,
-            icon,
-            FontId::proportional(20.0),
-            chrome.accent,
-        );
-        p.text(
-            egui::pos2(left, rect.top() + 42.0),
-            Align2::LEFT_TOP,
-            title,
-            FontId::proportional(14.0),
-            chrome.text,
-        );
-        p.text(
-            egui::pos2(left, rect.top() + 62.0),
-            Align2::LEFT_TOP,
-            subtitle,
-            FontId::proportional(11.5),
-            chrome.text_dim,
-        );
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+/// Menu entry with a leading icon.
+pub fn menu_item(ui: &mut Ui, icon: Icon, text: &str) -> Response {
+    ui.add(egui::Button::new((icons::atom(icon), text)))
 }
 
 /// Tiny theme swatch: background with foreground and a few ANSI colours.
@@ -171,7 +234,7 @@ pub fn theme_swatch(ui: &mut Ui, theme: &TerminalTheme, size: egui::Vec2) -> Res
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(3), theme.background.to_color32());
+        p.rect_filled(rect, CornerRadius::same(2), theme.background.to_color32());
         let n = 4.0;
         let w = (rect.width() - 6.0) / n;
         for (i, idx) in [1usize, 2, 4, 5].iter().enumerate() {
@@ -192,8 +255,8 @@ pub fn theme_swatch(ui: &mut Ui, theme: &TerminalTheme, size: egui::Vec2) -> Res
         );
         p.rect_stroke(
             rect,
-            CornerRadius::same(3),
-            Stroke::new(1.0, Color32::from_gray(128).gamma_multiply(0.4)),
+            CornerRadius::same(2),
+            ui.visuals().widgets.noninteractive.bg_stroke,
             StrokeKind::Inside,
         );
     }
@@ -201,11 +264,11 @@ pub fn theme_swatch(ui: &mut Ui, theme: &TerminalTheme, size: egui::Vec2) -> Res
 }
 
 /// Two-column key/value row inside a `Grid`.
-pub fn kv(ui: &mut Ui, chrome: &Chrome, key: &str, value: impl Into<String>) {
-    ui.label(RichText::new(key).color(chrome.text_dim));
+pub fn kv(ui: &mut Ui, t: &Tokens, key: &str, value: impl Into<String>) {
+    ui.label(RichText::new(key).color(t.text_secondary));
     let v: String = value.into();
     if v.is_empty() {
-        ui.label(RichText::new("—").color(chrome.text_dim));
+        ui.label(RichText::new("—").color(t.text_muted));
     } else {
         ui.add(egui::Label::new(v).truncate());
     }

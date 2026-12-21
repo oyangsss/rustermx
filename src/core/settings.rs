@@ -12,7 +12,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SETTINGS_VERSION: u32 = 1;
+pub const SETTINGS_VERSION: u32 = 2;
 
 macro_rules! simple_enum {
     ($(#[$m:meta])* $name:ident { $($(#[$vm:meta])* $variant:ident => $label:expr),+ $(,)? }) => {
@@ -139,13 +139,24 @@ pub struct TerminalSettings {
     pub background_opacity: f32,
     pub encoding: String,
     pub zoom: ZoomSettings,
+    /// Gutter left of the terminal with the time each line arrived.
+    pub gutter_timestamps: bool,
+    /// Gutter left of the terminal with line numbers.
+    pub gutter_line_numbers: bool,
 }
+
+/// The bundled terminal font (JetBrains Mono, SIL OFL).
+pub const DEFAULT_TERMINAL_FONT: &str = "JetBrains Mono";
+/// UI base text size (pixels); meta text is 1.5 px smaller, titles 1.5 px larger.
+pub const DEFAULT_UI_FONT_SIZE: f32 = 12.5;
+/// Custom accent when it is not taken from the terminal theme.
+pub const DEFAULT_ACCENT: Rgb = Rgb::from_hex(0xc8a96a);
 
 impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
-            font_family: "Built-in monospace".into(),
-            font_size: 14.0,
+            font_family: DEFAULT_TERMINAL_FONT.into(),
+            font_size: DEFAULT_FONT_SIZE,
             line_height: 1.25,
             cursor_style: CursorStyle::Block,
             cursor_blink: true,
@@ -158,6 +169,8 @@ impl Default for TerminalSettings {
             background_opacity: 1.0,
             encoding: "UTF-8".into(),
             zoom: ZoomSettings::default(),
+            gutter_timestamps: false,
+            gutter_line_numbers: false,
         }
     }
 }
@@ -166,7 +179,7 @@ impl Default for TerminalSettings {
 /// ([`ZoomSettings`]) lies within them.
 pub const MIN_FONT_SIZE: f32 = 8.0;
 pub const MAX_FONT_SIZE: f32 = 40.0;
-pub const DEFAULT_FONT_SIZE: f32 = 14.0;
+pub const DEFAULT_FONT_SIZE: f32 = 13.5;
 
 /// Terminal zoom: Ctrl + mouse wheel, Ctrl+= / Ctrl+- / Ctrl+0, and the
 /// zoom buttons in a terminal tab's header.
@@ -206,10 +219,19 @@ impl ZoomSettings {
         }
     }
 
-    /// `size` changed by `steps` zoom steps, rounded to the step grid.
+    /// `size` changed by `steps` zoom steps, landing on the step grid. From
+    /// an off-grid size (13.5 with step 1) the first step goes to the nearest
+    /// grid point in that direction (14 or 13).
     pub fn zoomed(&self, size: f32, steps: f32) -> f32 {
-        let raw = size + steps * self.step;
-        self.clamp((raw / self.step).round() * self.step)
+        let units = size / self.step;
+        let base = if steps > 0.0 {
+            (units + 1e-3).floor()
+        } else if steps < 0.0 {
+            (units - 1e-3).ceil()
+        } else {
+            units.round()
+        };
+        self.clamp((base + steps.round()) * self.step)
     }
 }
 
@@ -246,6 +268,7 @@ pub struct SftpSettings {
     pub confirm_overwrite: bool,
     pub confirm_delete: bool,
     pub show_hidden: bool,
+    /// Open the file panel with every SSH session (off: Ctrl+Shift+E).
     pub open_with_ssh: bool,
     pub panel_position: PanelPosition,
 }
@@ -259,7 +282,7 @@ impl Default for SftpSettings {
             confirm_overwrite: true,
             confirm_delete: true,
             show_hidden: false,
-            open_with_ssh: true,
+            open_with_ssh: false,
             panel_position: PanelPosition::Right,
         }
     }
@@ -287,9 +310,22 @@ impl Default for FtpSettings {
 #[serde(default)]
 pub struct AppearanceSettings {
     pub mode: UiMode,
+    /// Custom accent, used when `accent_from_theme` is off.
     pub accent: Rgb,
+    /// Take the accent from the active terminal theme.
+    pub accent_from_theme: bool,
     pub ui_scale: f32,
     pub ui_font_size: f32,
+    /// Draw the whole UI in the mono face (WindTerm style).
+    pub compact_mono_ui: bool,
+    /// Second line with user@host:port under each saved session.
+    pub sidebar_show_host: bool,
+    /// Sidebar width in points, kept across restarts.
+    pub sidebar_width: f32,
+    /// Local and remote side by side instead of a Local | Remote switcher.
+    pub file_panel_dual_pane: bool,
+    /// Turn hover fades off.
+    pub reduce_motion: bool,
     pub show_sidebar: bool,
     pub show_toolbar: bool,
     pub show_status_bar: bool,
@@ -307,9 +343,15 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             mode: UiMode::Dark,
-            accent: Rgb::from_hex(0x4c9aff),
+            accent: DEFAULT_ACCENT,
+            accent_from_theme: true,
             ui_scale: 1.0,
-            ui_font_size: 13.5,
+            ui_font_size: DEFAULT_UI_FONT_SIZE,
+            compact_mono_ui: false,
+            sidebar_show_host: false,
+            sidebar_width: 240.0,
+            file_panel_dual_pane: false,
+            reduce_motion: false,
             show_sidebar: true,
             show_toolbar: true,
             show_status_bar: true,
@@ -435,6 +477,21 @@ impl AppSettings {
 
     /// Clamps numeric values into supported ranges.
     pub fn sanitize(&mut self) {
+        if self.version < 2 {
+            // Version 2 brought the neutral design: bundled fonts and the
+            // smaller UI text. Values the user never changed move along.
+            if self.terminal.font_family == "Built-in monospace" {
+                self.terminal.font_family = DEFAULT_TERMINAL_FONT.into();
+            }
+            if self.appearance.ui_font_size == 13.5 {
+                self.appearance.ui_font_size = DEFAULT_UI_FONT_SIZE;
+            }
+            if self.appearance.accent == Rgb::from_hex(0x4c9aff) {
+                self.appearance.accent = DEFAULT_ACCENT;
+            }
+            // The file panel now starts closed (Ctrl+Shift+E opens it).
+            self.sftp.open_with_ssh = false;
+        }
         self.version = SETTINGS_VERSION;
         let t = &mut self.terminal;
         let z = &mut t.zoom;
@@ -465,7 +522,8 @@ impl AppSettings {
         self.ftp.connect_timeout_secs = self.ftp.connect_timeout_secs.clamp(1, 300);
         let a = &mut self.appearance;
         a.ui_scale = finite_or(a.ui_scale, 1.0).clamp(0.75, 2.0);
-        a.ui_font_size = finite_or(a.ui_font_size, 13.5).clamp(10.0, 20.0);
+        a.ui_font_size = finite_or(a.ui_font_size, DEFAULT_UI_FONT_SIZE).clamp(10.0, 20.0);
+        a.sidebar_width = finite_or(a.sidebar_width, 240.0).clamp(160.0, 520.0);
         self.security.lock_timeout_minutes = self.security.lock_timeout_minutes.clamp(1, 24 * 60);
         self.performance.max_active_sessions = self.performance.max_active_sessions.clamp(1, 256);
     }
