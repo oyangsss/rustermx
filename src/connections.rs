@@ -427,6 +427,80 @@ impl NexTermApp {
         }
     }
 
+    /// Files dropped from the operating system anywhere on the window are
+    /// uploaded through the active tab's file panel, which opens if needed.
+    /// (The windowing library gives no pointer position during an OS drag,
+    /// so the target is the remote folder the panel shows.)
+    pub fn route_dropped_files(&mut self, ctx: &eframe::egui::Context) {
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
+        });
+        if dropped.is_empty() {
+            return;
+        }
+        let tab = self.workspace.active_id();
+        let Some(fm) = tab.and_then(|id| self.file_managers.get_mut(&id)) else {
+            self.toasts.push(
+                Level::Info,
+                "To upload files, drop them on an SSH, SFTP or FTP session tab.",
+            );
+            return;
+        };
+        fm.drop_files(dropped);
+        if let Some(t) = tab.and_then(|id| self.terminals.get_mut(&id)) {
+            if t.state.is_open() && t.sftp.is_none() && !t.sftp_pending {
+                t.request_sftp();
+            }
+        }
+    }
+
+    /// While files are dragged over the window: where they will go, for a
+    /// tab whose file panel is closed (the open panel shows its own).
+    pub fn file_drop_hint(&self, ctx: &eframe::egui::Context) {
+        if ctx.input(|i| i.raw.hovered_files.is_empty()) {
+            return;
+        }
+        let fm = self
+            .workspace
+            .active_id()
+            .and_then(|id| self.file_managers.get(&id));
+        if fm.is_some_and(|f| f.visible) {
+            return;
+        }
+        let text = match fm {
+            Some(f) if !f.remote_path().is_empty() => {
+                format!("Drop to upload to {}", f.remote_path())
+            }
+            Some(_) => "Drop to upload to the server".to_string(),
+            None => "Files can be uploaded to SSH, SFTP and FTP sessions".to_string(),
+        };
+        let t = self.chrome;
+        let rect = ctx.content_rect().shrink(12.0);
+        let p = ctx.layer_painter(eframe::egui::LayerId::new(
+            eframe::egui::Order::Foreground,
+            eframe::egui::Id::unique("file_drop_hint"),
+        ));
+        p.rect_filled(rect, 8.0, t.bg_app.gamma_multiply(0.85));
+        p.rect_stroke(
+            rect,
+            8.0,
+            eframe::egui::Stroke::new(1.5, if fm.is_some() { t.accent } else { t.text_muted }),
+            eframe::egui::StrokeKind::Inside,
+        );
+        p.text(
+            rect.center(),
+            eframe::egui::Align2::CENTER_CENTER,
+            text,
+            eframe::egui::FontId::proportional(18.0),
+            t.text_primary,
+        );
+    }
+
     /// Collects finished transfers and starts queued ones. Runs every frame.
     pub fn poll_transfers(&mut self) {
         for f in self.transfers.poll() {
@@ -436,6 +510,22 @@ impl NexTermApp {
             }
             if !f.ok && !f.cancelled {
                 self.toasts.push(Level::Error, f.message);
+            } else if f.ok && f.direction == crate::sftp::transfer::Direction::Download {
+                use crate::ui::toasts::ToastAction;
+                let name = f
+                    .local
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.toasts.push_with(
+                    Level::Success,
+                    format!("“{name}” saved to"),
+                    Some(f.local.display().to_string()),
+                    vec![
+                        ToastAction::ShowInFolder(f.local.clone()),
+                        ToastAction::Open(f.local.clone()),
+                    ],
+                );
             }
         }
         let queued = self

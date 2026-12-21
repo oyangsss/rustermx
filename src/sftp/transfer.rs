@@ -71,15 +71,37 @@ pub struct Job {
 }
 
 impl Job {
+    /// The name the item gets at its destination (it may have been renamed
+    /// to avoid a conflict).
     pub fn name(&self) -> String {
         match self.direction {
-            Direction::Upload => self
+            Direction::Upload => super::remote_name(&self.remote).to_string(),
+            Direction::Download => self
                 .local
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| self.local.display().to_string()),
-            Direction::Download => super::remote_name(&self.remote).to_string(),
         }
+    }
+
+    /// Where the item ends up: the local path of a download, the remote path
+    /// of an upload.
+    pub fn destination(&self) -> String {
+        match self.direction {
+            Direction::Upload => self.remote.clone(),
+            Direction::Download => self.local.display().to_string(),
+        }
+    }
+
+    /// Estimated time left while running, from the average speed so far.
+    pub fn eta(&self) -> Option<std::time::Duration> {
+        if self.state != JobState::Running {
+            return None;
+        }
+        let speed = self.speed().filter(|s| *s > 0.0)?;
+        let total = self.progress.total.load(Ordering::Relaxed);
+        let done = self.progress.done.load(Ordering::Relaxed);
+        (total > done).then(|| std::time::Duration::from_secs_f64((total - done) as f64 / speed))
     }
 
     /// Average speed in bytes/s while running or after finishing.
@@ -94,6 +116,10 @@ impl Job {
 /// A finished job, reported once so the panes of its tab can refresh.
 pub struct Finished {
     pub tab_id: u64,
+    pub id: u64,
+    /// The local side (for a download: the file or folder that was saved).
+    pub local: PathBuf,
+    pub remote: String,
     pub direction: Direction,
     pub ok: bool,
     pub cancelled: bool,
@@ -224,6 +250,9 @@ impl TransferQueue {
             };
             out.push(Finished {
                 tab_id: job.tab_id,
+                id: job.id,
+                local: job.local.clone(),
+                remote: job.remote.clone(),
                 direction: job.direction,
                 ok: r.is_ok(),
                 cancelled,

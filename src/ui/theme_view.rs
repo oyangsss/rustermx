@@ -11,7 +11,11 @@ use eframe::egui::{self, Align2, CornerRadius, RichText, Sense, Stroke, StrokeKi
 
 pub fn show(ui: &mut Ui, app: &mut NexTermApp) {
     let chrome = app.chrome;
-    let global = app.settings.terminal.default_theme.clone();
+    let global = app
+        .settings
+        .terminal
+        .global_theme(app.settings.appearance.mode)
+        .to_string();
     let selected_id = app
         .view
         .gallery_selected

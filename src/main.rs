@@ -18,16 +18,23 @@ fn main() -> Result<()> {
     let boot = Bootstrap::load(paths);
     let [w, h] = boot.state.window.unwrap_or([1280.0, 800.0]);
 
-    let options = eframe::NativeOptions {
+    let general = &boot.settings.general;
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(nexterm::APP_NAME)
             .with_app_id("nexterm")
             .with_inner_size([w.clamp(760.0, 7680.0), h.clamp(480.0, 4320.0)])
             .with_min_inner_size([760.0, 480.0])
-            .with_icon(nexterm::ui::icon::app_icon()),
+            .with_icon(nexterm::ui::icon::app_icon())
+            // NexTerm draws its own title bar unless the system's is asked for
+            // (Settings › Appearance › Use native window decorations).
+            .with_decorations(general.native_decorations),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
+    #[cfg(target_os = "linux")]
+    linux_backend(&mut options, general.linux_x11);
 
     eframe::run_native(
         nexterm::APP_NAME,
@@ -111,4 +118,25 @@ fn init_logging() {
         .with_max_level(level)
         .with_target(false)
         .try_init();
+}
+
+/// On a Wayland desktop, runs through XWayland unless the user turned that
+/// off (Settings › General): the windowing library (winit 0.30) implements
+/// file drag-and-drop for X11 but not yet for Wayland, so without XWayland
+/// files dropped from the file manager never reach NexTerm.
+#[cfg(target_os = "linux")]
+fn linux_backend(options: &mut eframe::NativeOptions, prefer_x11: bool) {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    let x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+    if !(wayland && x11 && prefer_x11) {
+        if wayland {
+            tracing::info!("native Wayland: dropping files on the window is not supported");
+        }
+        return;
+    }
+    tracing::info!("Wayland session: using XWayland so files can be dropped on the window");
+    options.event_loop_builder = Some(Box::new(|builder| {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        builder.with_x11();
+    }));
 }

@@ -23,6 +23,8 @@ pub struct Tokens {
     pub bg_panel: Color32,
     /// Behind the terminal and the active tab: the terminal theme background.
     pub bg_editor: Color32,
+    /// The terminal theme foreground, for text drawn on `bg_editor`.
+    pub editor_fg: Color32,
     /// Menus, dropdowns, tooltips and dialogs.
     pub bg_elevated: Color32,
     /// Text inputs.
@@ -98,11 +100,46 @@ pub const DEFAULT_ACCENT: Rgb = Rgb::from_hex(0xc8a96a);
 /// Accent presets offered in Settings › Appearance: warm, muted hues that
 /// stay calm next to the neutral chrome.
 pub const ACCENT_PRESETS: [u32; 6] = [0xc8a96a, 0x8fb38a, 0x8aa8c8, 0xb592b8, 0xc98a74, 0xa3a3ab];
+/// The close button's hover fill (the platform convention), with a white icon.
+pub const CLOSE_HOVER: Color32 = Color32::from_rgb(0xc4, 0x2b, 0x1c);
 
 /// Dark ink for text on light accents.
 const INK: Rgb = Rgb::from_hex(0x17181b);
 
 impl Tokens {
+    /// The tokens for chrome drawn on the terminal background (the session
+    /// header, the active tab): text, hover and selection colours come from
+    /// the terminal theme, so a light theme in a dark interface (or the other
+    /// way round) stays readable.
+    pub fn on_editor(&self) -> Tokens {
+        let rgb = |c: Color32| Rgb(c.r(), c.g(), c.b());
+        let bg = rgb(self.bg_editor);
+        let mut fg = rgb(self.editor_fg);
+        let dark = rel_luminance(bg) < rel_luminance(fg);
+        let toward = if dark { Rgb::WHITE } else { Rgb::BLACK };
+        for _ in 0..16 {
+            if contrast(fg, bg) >= 4.6 {
+                break;
+            }
+            fg = fg.mix(toward, 0.1);
+        }
+        let accent = readable_accent(rgb(self.accent), bg, dark);
+        let c = Rgb::to_color32;
+        Tokens {
+            dark,
+            bg_hover: c(bg.mix(fg, 0.07)),
+            bg_selected: c(bg.mix(fg, 0.12)),
+            bg_input: c(bg.mix(fg, 0.04)),
+            border_subtle: c(bg.mix(fg, 0.1)),
+            text_primary: c(fg),
+            text_secondary: c(fg.mix(bg, 0.3)),
+            text_muted: c(fg.mix(bg, 0.5)),
+            accent: c(accent),
+            on_accent: c(on(accent)),
+            ..*self
+        }
+    }
+
     /// Dim tint of a file icon by extension: archives, code, images,
     /// documents, executables and keys each get a muted hue; everything else
     /// is plain text_muted.
@@ -136,14 +173,15 @@ impl Tokens {
             appearance.accent
         };
         match appearance.mode {
-            UiMode::Dark => from_base(&DARK, true, terminal.background, accent),
-            UiMode::Light => from_base(&LIGHT, false, terminal.background, accent),
+            UiMode::Dark => from_base(&DARK, true, terminal, accent),
+            UiMode::Light => from_base(&LIGHT, false, terminal, accent),
             UiMode::MatchTerminal => derived(terminal, accent),
         }
     }
 }
 
-fn from_base(b: &Base, dark: bool, editor: Rgb, accent: Rgb) -> Tokens {
+fn from_base(b: &Base, dark: bool, terminal: &TerminalTheme, accent: Rgb) -> Tokens {
+    let editor = terminal.background;
     let c = |v: u32| Rgb::from_hex(v).to_color32();
     let bg = Rgb::from_hex(b.bg_app);
     let accent = readable_accent(accent, bg, dark);
@@ -152,6 +190,7 @@ fn from_base(b: &Base, dark: bool, editor: Rgb, accent: Rgb) -> Tokens {
         bg_app: c(b.bg_app),
         bg_panel: c(b.bg_panel),
         bg_editor: editor.to_color32(),
+        editor_fg: terminal.foreground.to_color32(),
         bg_elevated: c(b.bg_elevated),
         bg_input: c(b.bg_input),
         bg_hover: c(b.bg_hover),
@@ -199,6 +238,7 @@ fn derived(t: &TerminalTheme, accent: Rgb) -> Tokens {
         bg_app: c(app),
         bg_panel: c(bg.mix(away, 0.08)),
         bg_editor: c(bg),
+        editor_fg: c(t.foreground),
         bg_elevated: c(bg.mix(toward, 0.06)),
         bg_input: c(bg.mix(away, 0.3)),
         bg_hover: c(bg.mix(toward, 0.06)),
@@ -316,6 +356,12 @@ pub mod size {
     pub const ROW: f32 = 26.0;
     pub const TAB: f32 = 32.0;
     pub const TOOLBAR: f32 = 36.0;
+    /// The custom title bar (menus and window buttons).
+    pub const TITLEBAR: f32 = 36.0;
+    /// Hit area of a window button (minimise, maximise, close).
+    pub const WINDOW_BUTTON_W: f32 = 46.0;
+    /// Width of the window edges that resize an undecorated window.
+    pub const RESIZE_EDGE: f32 = 4.0;
     pub const STATUS: f32 = 24.0;
     pub const ICON: f32 = 16.0;
     pub const ICON_STROKE: f32 = 1.5;
@@ -401,6 +447,23 @@ mod tests {
         assert!(acc.0 > acc.2 + 50 && acc.1 > acc.2 + 30, "{acc:?}");
         // The neutral chrome itself does not change.
         assert_eq!(k1.bg_app, k2.bg_app);
+    }
+
+    #[test]
+    fn chrome_on_the_terminal_background_stays_readable() {
+        // Every theme under a dark and a light interface: header text on the
+        // terminal background meets AA.
+        for mode in [UiMode::Dark, UiMode::Light] {
+            let a = AppearanceSettings {
+                mode,
+                ..Default::default()
+            };
+            for t in builtin_themes() {
+                let e = Tokens::build(&a, &t).on_editor();
+                let ratio = contrast(rgb(e.text_primary), rgb(e.bg_editor));
+                assert!(ratio >= 4.5, "{} in {mode:?}: {ratio:.2}", t.id);
+            }
+        }
     }
 
     #[test]

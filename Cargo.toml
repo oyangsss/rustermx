@@ -104,6 +104,9 @@ windows-native-keyring-store = { version = "1.1", default-features = false }
 # Secret Service (GNOME Keyring, KWallet) over D-Bus, pure Rust (zbus): no
 # libdbus development package is needed to build.
 zbus-secret-service-keyring-store = { version = "1.0", features = ["crypto-rust"] }
+# Only to choose the X11 backend (XWayland) at start-up; the version eframe
+# already uses.
+winit = { version = "0.30", default-features = false, features = ["x11"] }
 
 [build-dependencies]
 # Icon and version information in nexterm.exe (Windows targets only; does

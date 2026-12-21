@@ -7,6 +7,8 @@ use crate::utils::fs::write_atomic;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_THEME_ID: &str = "nexterm-dark";
+/// Inherited theme in a light interface.
+pub const DEFAULT_LIGHT_THEME_ID: &str = "nexterm-light";
 const CUSTOM_PREFIX: &str = "custom-";
 
 #[derive(Debug, thiserror::Error)]

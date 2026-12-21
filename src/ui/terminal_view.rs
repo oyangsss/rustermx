@@ -575,6 +575,58 @@ pub fn show(
     }
     ui.data_mut(|d| d.insert_temp(id, mem));
 
+    // ----- scrollbar ------------------------------------------------------------
+    // A strip along the right edge: drag the thumb, click the track to page.
+    // Registered after the terminal's own response, so it wins the hit test
+    // there and a drag on it never starts a selection.
+    let (history, offset0) = {
+        let t = sess.term.lock();
+        (t.grid().history_size(), t.grid().display_offset())
+    };
+    let track = scrollbar_track(rect);
+    let mut sb_active = false;
+    if history > 0 {
+        let strip = Rect::from_min_max(Pos2::new(track.left() - 6.0, rect.top()), rect.max);
+        let sb = ui.interact(strip, id.with("sb_hit"), Sense::click_and_drag());
+        let thumb = scrollbar_thumb(track, history, offset0, rows as usize);
+        let grab_id = id.with("sb_grab");
+        if sb.hovered() || sb.dragged() {
+            ctx.set_cursor_icon(egui::CursorIcon::Default);
+        }
+        if sb.drag_started_by(PointerButton::Primary) {
+            if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
+                // Grabbing the track jumps the thumb's middle to the pointer.
+                let grab = if thumb.y_range().contains(p.y) {
+                    p.y - thumb.top()
+                } else {
+                    thumb.height() / 2.0
+                };
+                ctx.data_mut(|d| d.insert_temp(grab_id, grab));
+            }
+        }
+        if sb.dragged_by(PointerButton::Primary) {
+            if let Some(p) = sb.interact_pointer_pos() {
+                let grab = ctx
+                    .data(|d| d.get_temp::<f32>(grab_id))
+                    .unwrap_or(thumb.height() / 2.0);
+                let want = offset_for_thumb_top(track, thumb.height(), history, p.y - grab);
+                let delta = want as i32 - offset0 as i32;
+                if delta != 0 {
+                    sess.term.lock().scroll_display(Scroll::Delta(delta));
+                }
+            }
+        } else if sb.clicked() {
+            if let Some(p) = sb.interact_pointer_pos() {
+                if p.y < thumb.top() {
+                    sess.term.lock().scroll_display(Scroll::PageUp);
+                } else if p.y > thumb.bottom() {
+                    sess.term.lock().scroll_display(Scroll::PageDown);
+                }
+            }
+        }
+        sb_active = sb.hovered() || sb.dragged();
+    }
+
     // ----- paint ----------------------------------------------------------------
     let painter = ui.painter_at(rect);
     let ppp = ctx.pixels_per_point();
@@ -920,29 +972,35 @@ pub fn show(
         last_change
     };
     ctx.data_mut(|d| d.insert_temp(sb_id, (offset_now, last_change)));
-    let near_edge = resp.hover_pos().is_some_and(|p| p.x > rect.right() - 16.0);
+    let near_edge = ui
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|p| rect.contains(p) && p.x > rect.right() - 16.0);
     let recent = now - last_change < 1.0;
-    let show_bar = history > 0 && (offset_now > 0 || near_edge || recent);
+    let show_bar = history > 0 && (offset_now > 0 || near_edge || recent || sb_active);
     let alpha = ctx.animate_bool_with_time(sb_id.with("fade"), show_bar, 0.15);
     if recent {
         ctx.request_repaint_after(std::time::Duration::from_millis(1050));
     }
     if alpha > 0.0 && history > 0 {
-        let total = (history + rows as usize) as f32;
-        let w = super::tokens::size::SCROLLBAR;
-        let track = Rect::from_min_max(
-            Pos2::new(rect.right() - w - 2.0, rect.top() + 2.0),
-            Pos2::new(rect.right() - 2.0, rect.bottom() - 2.0),
-        );
-        let h = (rows as f32 / total * track.height()).max(16.0);
-        let top = track.top()
-            + (history - offset_now) as f32 / total
-                * (track.height() - h)
-                * (total / (total - rows as f32)).min(1.0);
+        let thumb = scrollbar_thumb(track, history, offset_now, rows as usize);
+        let fg = theme.foreground.to_color32();
+        if sb_active {
+            // Hovered or dragged: a faint track and a wider, stronger thumb.
+            painter.rect_filled(
+                track.expand2(Vec2::new(2.0, 0.0)),
+                CornerRadius::same(super::tokens::radius::CONTROL),
+                fg.gamma_multiply(0.06 * alpha),
+            );
+        }
+        let thumb = if sb_active {
+            thumb.expand2(Vec2::new(2.0, 0.0))
+        } else {
+            thumb
+        };
         painter.rect_filled(
-            Rect::from_min_size(Pos2::new(track.left(), top), Vec2::new(track.width(), h)),
+            thumb,
             CornerRadius::same(super::tokens::radius::CONTROL),
-            theme.foreground.to_color32().gamma_multiply(0.32 * alpha),
+            fg.gamma_multiply(if sb_active { 0.5 } else { 0.32 } * alpha),
         );
     }
     if offset_now > 0 {
@@ -1049,5 +1107,80 @@ fn to_ansi_rgb(c: Rgb) -> alacritty_terminal::vte::ansi::Rgb {
         r: c.0,
         g: c.1,
         b: c.2,
+    }
+}
+
+/// The scrollbar's track: a thin strip inside the right edge of `rect`.
+fn scrollbar_track(rect: Rect) -> Rect {
+    let w = super::tokens::size::SCROLLBAR;
+    Rect::from_min_max(
+        Pos2::new(rect.right() - w - 2.0, rect.top() + 2.0),
+        Pos2::new(rect.right() - 2.0, rect.bottom() - 2.0),
+    )
+}
+
+/// The thumb for a view `offset` lines above the bottom of a buffer with
+/// `history` lines of scrollback and `rows` visible lines: at the top of the
+/// track when scrolled all the way back, at the bottom when following output.
+fn scrollbar_thumb(track: Rect, history: usize, offset: usize, rows: usize) -> Rect {
+    let total = (history + rows).max(1) as f32;
+    let h = (rows as f32 / total * track.height())
+        .max(24.0)
+        .min(track.height());
+    let frac = if history == 0 {
+        1.0
+    } else {
+        1.0 - offset.min(history) as f32 / history as f32
+    };
+    let top = track.top() + frac * (track.height() - h);
+    Rect::from_min_size(Pos2::new(track.left(), top), Vec2::new(track.width(), h))
+}
+
+/// The display offset that puts the thumb (of height `thumb_h`) at `top`.
+fn offset_for_thumb_top(track: Rect, thumb_h: f32, history: usize, top: f32) -> usize {
+    let span = (track.height() - thumb_h).max(1.0);
+    let frac = ((top - track.top()) / span).clamp(0.0, 1.0);
+    ((1.0 - frac) * history as f32).round() as usize
+}
+
+#[cfg(test)]
+mod scrollbar_tests {
+    use super::*;
+
+    fn track() -> Rect {
+        Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(6.0, 500.0))
+    }
+
+    #[test]
+    fn thumb_spans_the_whole_track() {
+        let t = track();
+        // Following output: the thumb touches the bottom of the track.
+        let bottom = scrollbar_thumb(t, 5000, 0, 40);
+        assert!((bottom.bottom() - t.bottom()).abs() < 0.01, "{bottom:?}");
+        // All the way back: the top.
+        let top = scrollbar_thumb(t, 5000, 5000, 40);
+        assert!((top.top() - t.top()).abs() < 0.01, "{top:?}");
+        // Halfway back: the middle.
+        let mid = scrollbar_thumb(t, 5000, 2500, 40);
+        assert!((mid.center().y - t.center().y).abs() < 1.0, "{mid:?}");
+    }
+
+    #[test]
+    fn thumb_stays_grabbable() {
+        let th = scrollbar_thumb(track(), 1_000_000, 0, 30);
+        assert!(th.height() >= 24.0);
+    }
+
+    #[test]
+    fn dragging_the_thumb_round_trips() {
+        let t = track();
+        for offset in [0, 1, 17, 2500, 4999, 5000] {
+            let th = scrollbar_thumb(t, 5000, offset, 40);
+            let back = offset_for_thumb_top(t, th.height(), 5000, th.top());
+            assert_eq!(back, offset);
+        }
+        // Past either end clamps.
+        assert_eq!(offset_for_thumb_top(t, 30.0, 5000, -100.0), 5000);
+        assert_eq!(offset_for_thumb_top(t, 30.0, 5000, 900.0), 0);
     }
 }

@@ -29,6 +29,13 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
     let switched = active_id != app.view.last_active_tab;
     if switched {
         app.view.last_active_tab = active_id;
+        // The sidebar highlights the session of the focused tab.
+        if let Some(TabKind::Session(sid)) = active_id
+            .and_then(|id| app.workspace.get(id))
+            .map(|t| t.kind.clone())
+        {
+            app.view.selected_session = Some(sid);
+        }
         if let Some(t) = active_id.and_then(|id| app.terminals.get_mut(&id)) {
             t.focus_requested = true;
         }
@@ -204,7 +211,11 @@ fn pane(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64, rect: Rect, header: bool
 /// Pane title bar in split view; the focused pane's bar carries the
 /// accent line, like the active tab.
 fn pane_header(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64, head: Rect, focused: bool) {
-    let t = app.chrome;
+    let t = if focused {
+        app.chrome.on_editor()
+    } else {
+        app.chrome
+    };
     let Some(tab) = app.workspace.get(tab_id) else {
         return;
     };
@@ -433,10 +444,14 @@ fn tab_strip(ui: &mut Ui, app: &mut NexTermApp, switched: bool) {
     let dragging = egui::DragAndDrop::payload::<TabDrag>(ui.ctx()).map(|d| d.0);
     let mut rects: Vec<(usize, Rect)> = Vec::new();
 
+    let mut overflow_left = ui.max_rect().right();
+    let mut plus_right = ui.max_rect().left();
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         // Overflow: every tab, searchable (also Ctrl+Shift+P).
-        if icons::icon_button(ui, &t, Icon::ChevronDown, "All tabs… (Ctrl+Shift+P)").clicked() {
+        let overflow = icons::icon_button(ui, &t, Icon::ChevronDown, "All tabs… (Ctrl+Shift+P)");
+        overflow_left = overflow.rect.left();
+        if overflow.clicked() {
             app.actions.push(Action::OpenTabSwitcher);
         }
         ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
@@ -469,9 +484,14 @@ fn tab_strip(ui: &mut Ui, app: &mut NexTermApp, switched: bool) {
                             egui::vec2(size::ICON_BUTTON, size::TAB),
                             Layout::left_to_right(Align::Center),
                             |ui| {
-                                if icons::icon_button(ui, &t, Icon::Plus, "New tab (Ctrl+Shift+T)")
-                                    .clicked()
-                                {
+                                let plus = icons::icon_button(
+                                    ui,
+                                    &t,
+                                    Icon::Plus,
+                                    "New tab (Ctrl+Shift+T)",
+                                );
+                                plus_right = plus.rect.right();
+                                if plus.clicked() {
                                     app.actions.push(Action::NewTab);
                                 }
                             },
@@ -480,6 +500,17 @@ fn tab_strip(ui: &mut Ui, app: &mut NexTermApp, switched: bool) {
                 });
         });
     });
+
+    // The empty part of the tab bar moves the window and maximises it on a
+    // double click (tabs and buttons keep their clicks: they are not in it).
+    if dragging.is_none() {
+        let strip = ui.max_rect();
+        let empty = Rect::from_min_max(
+            egui::pos2(plus_right.max(strip.left()) + 4.0, strip.top()),
+            egui::pos2(overflow_left - 4.0, strip.bottom()),
+        );
+        super::titlebar::drag_region(ui, empty, egui::Id::unique("tab_bar_drag"));
+    }
 
     // Reordering: a line marks where the dragged tab will land.
     if let (Some(id), Some(pos)) = (dragging, ui.ctx().pointer_hover_pos()) {
@@ -520,6 +551,10 @@ fn tab_button(
     it: &TabItem,
     s: &TabState,
 ) -> egui::Response {
+    // The active tab sits on the terminal background: its colours come from
+    // the terminal theme.
+    let on_editor = t.on_editor();
+    let t = if s.active { &on_editor } else { t };
     let text_color = if s.active {
         t.text_primary
     } else if it.look.ended {

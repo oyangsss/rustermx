@@ -167,14 +167,17 @@ fn entries(app: &NexTermApp, q: &str) -> Vec<Entry> {
             });
         }
     }
-    let current = &app.settings.terminal.default_theme;
+    let current = app
+        .settings
+        .terminal
+        .global_theme(app.settings.appearance.mode);
     for t in app.themes.all() {
         let title = format!("Theme: {}", t.name);
         if matches(q, &[&title, "theme"]) && !q.is_empty() {
             out.push(Entry {
                 pick: Pick::Theme(t.id.clone()),
                 group: "Terminal themes",
-                detail: if &t.id == current {
+                detail: if t.id == current {
                     "current".into()
                 } else {
                     String::new()
@@ -281,7 +284,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
             ));
         });
     if let Some(id) = hover_theme {
-        app.view.hover_theme = Some(id);
+        app.view.hover_theme_next = Some(id);
     }
     let mut close = modal.should_close() || esc;
     if let Some(p) = pick {

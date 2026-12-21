@@ -18,15 +18,17 @@ use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, EventFilter, Id, Key, Layout, Modifiers, Pos2,
     Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
-use std::collections::HashSet;
-use std::sync::atomic::Ordering;
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
 
 const ROW_H: f32 = 24.0;
 const TOOLBAR_H: f32 = size::ROW + 4.0;
 const HEADER_H: f32 = 22.0;
-const QUEUE_ROW_H: f32 = 40.0;
+/// Default height of the transfer list (header and three rows).
+const QUEUE_DEFAULT_H: f32 =
+    super::transfers_view::HEADER_H + 3.0 * super::transfers_view::ROW_H + 4.0;
 /// Narrower than this, the panes stack instead of sitting side by side.
 const SIDE_BY_SIDE_MIN: f32 = 640.0;
 
@@ -173,6 +175,101 @@ impl Pane {
     }
 }
 
+/// One item about to be transferred, with its final source and destination.
+#[derive(Debug, Clone, PartialEq)]
+struct Planned {
+    dir: Direction,
+    local: PathBuf,
+    remote: String,
+    is_dir: bool,
+}
+
+impl Planned {
+    /// The item's name at the destination.
+    fn dest_name(&self) -> String {
+        match self.dir {
+            Direction::Upload => sftp::remote_name(&self.remote).to_string(),
+            Direction::Download => self
+                .local
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The folder the item goes into.
+    fn dest_dir(&self) -> String {
+        match self.dir {
+            Direction::Upload => sftp::remote_parent(&self.remote),
+            Direction::Download => self
+                .local
+                .parent()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The same item under another name at the destination.
+    fn renamed(&self, name: &str) -> Planned {
+        let mut p = self.clone();
+        match self.dir {
+            Direction::Upload => p.remote = sftp::remote_join(&self.dest_dir(), name),
+            Direction::Download => p.local.set_file_name(name),
+        }
+        p
+    }
+}
+
+/// Uploads of local `paths` into the remote folder `remote_dir`.
+fn plan_upload(paths: &[PathBuf], remote_dir: &str) -> Vec<Planned> {
+    paths
+        .iter()
+        .filter_map(|p| {
+            let name = p.file_name()?.to_string_lossy().into_owned();
+            Some(Planned {
+                dir: Direction::Upload,
+                local: p.clone(),
+                remote: sftp::remote_join(remote_dir, &name),
+                is_dir: p.is_dir(),
+            })
+        })
+        .collect()
+}
+
+/// Downloads of remote `(path, is_dir)` items into the local `dir`.
+fn plan_download(items: &[(String, bool)], dir: &Path) -> Vec<Planned> {
+    items
+        .iter()
+        .map(|(remote, is_dir)| Planned {
+            dir: Direction::Download,
+            local: dir.join(sftp::remote_name(remote)),
+            remote: remote.clone(),
+            is_dir: *is_dir,
+        })
+        .collect()
+}
+
+/// `name` made unique among `taken`: "report (1).pdf", "logs (2)".
+fn unique_name(name: &str, taken: &HashSet<String>) -> String {
+    // A leading dot is part of the stem (".bashrc"), not an extension.
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    (1..)
+        .map(|n| format!("{stem} ({n}){ext}"))
+        .find(|c| !taken.contains(c))
+        .unwrap_or_else(|| name.to_string())
+}
+
+/// What a file picker was opened for.
+enum Picked {
+    /// Upload the chosen files or folder into this remote folder.
+    Upload { remote_dir: String },
+    /// Download these remote items into the chosen folder.
+    DownloadTo { items: Vec<(String, bool)> },
+}
+
 enum FmEvent {
     Listed {
         side: Side,
@@ -185,6 +282,13 @@ enum FmEvent {
         side: Side,
         result: Result<(), String>,
     },
+    /// The names in a remote destination folder, read to find conflicts.
+    Checked {
+        plans: Vec<Planned>,
+        taken: HashSet<String>,
+    },
+    /// A file dialog closed (empty: cancelled).
+    Picked { what: Picked, paths: Vec<PathBuf> },
 }
 
 enum FmDialog {
@@ -208,11 +312,23 @@ enum FmDialog {
         mode: u32,
         octal: String,
     },
-    Overwrite {
-        from: Side,
-        names: Vec<String>,
-        conflicts: Vec<String>,
+    /// Items whose name already exists at the destination, asked one by one.
+    Conflict {
+        /// Items cleared to go once every conflict is answered.
+        ready: Vec<Planned>,
+        pending: VecDeque<Planned>,
+        /// Names in the destination, including the ones chosen by "Rename".
+        taken: HashSet<String>,
+        apply_all: bool,
     },
+}
+
+/// An answer in the conflict dialog.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Resolve {
+    Overwrite,
+    Rename,
+    Skip,
 }
 
 /// What the file manager needs from the app for one frame.
@@ -228,12 +344,20 @@ pub struct FmCtx<'a> {
     pub dual_pane: bool,
     /// View › Panels › Transfer queue.
     pub show_queue: bool,
+    /// Where downloads go (Settings › General › Default download folder).
+    pub download_dir: PathBuf,
+    /// Ask for a folder on every download instead.
+    pub ask_download_location: bool,
+    /// The tab has a terminal ("Open in terminal" changes its directory).
+    pub has_terminal: bool,
 }
 
 #[derive(Default)]
 pub struct FmOutput {
     /// The user asked to (re)open SFTP on the connection.
     pub request_sftp: bool,
+    /// "Open in terminal": change the terminal's directory to this path.
+    pub cd_in_terminal: Option<String>,
 }
 
 /// Commands collected while drawing a pane, applied afterwards.
@@ -244,6 +368,17 @@ enum Cmd {
     Home(Side),
     Open(Side, usize),
     Transfer(Side, Vec<String>),
+    /// Download the remote items into a folder chosen in a dialog.
+    DownloadTo(Vec<String>),
+    /// Pick files (or a folder) to upload into a remote folder.
+    PickUpload {
+        folder: bool,
+        remote_dir: String,
+    },
+    /// Rows dragged onto a folder row of the other pane.
+    DropInto(DragPayload, Side, String),
+    CdInTerminal(String),
+    ShowInFolder(String),
     NewFolder(Side),
     Rename(Side, String),
     Delete(Side, Vec<String>),
@@ -258,8 +393,6 @@ enum Cmd {
 pub struct FileManager {
     /// Shown next to / below the terminal (SSH tabs).
     pub visible: bool,
-    /// Share of the tab used by the file manager when beside a terminal.
-    pub ratio: f32,
     local: Pane,
     remote: Pane,
     remote_start: String,
@@ -270,6 +403,13 @@ pub struct FileManager {
     rx: Receiver<FmEvent>,
     dialog: Option<FmDialog>,
     queue_open: bool,
+    /// Height of the transfer list (drag its top edge).
+    queue_height: f32,
+    /// Files dropped from the operating system before the remote folder was
+    /// known (the panel was closed or SFTP still opening).
+    pending_drops: Vec<PathBuf>,
+    /// "Open in terminal" was chosen; handed to the app by `show`.
+    cd_request: Option<String>,
     message: Option<(String, bool, Instant)>,
     repaint: egui::Context,
 }
@@ -291,7 +431,6 @@ impl FileManager {
         let (tx, rx) = channel();
         Self {
             visible,
-            ratio: 0.45,
             local: Pane::new(Side::Local, local, settings.show_hidden),
             remote: Pane::new(Side::Remote, String::new(), settings.show_hidden),
             remote_start,
@@ -302,6 +441,9 @@ impl FileManager {
             rx,
             dialog: None,
             queue_open: true,
+            queue_height: QUEUE_DEFAULT_H,
+            pending_drops: Vec::new(),
+            cd_request: None,
             message: None,
             repaint,
         }
@@ -415,7 +557,8 @@ impl FileManager {
         });
     }
 
-    fn poll(&mut self, sftp: &Option<Remote>) {
+    fn poll(&mut self, fc: &mut FmCtx) {
+        let sftp = &fc.sftp.clone();
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 FmEvent::Listed {
@@ -454,79 +597,223 @@ impl FileManager {
                     }
                     self.refresh(side, sftp);
                 }
+                FmEvent::Checked { plans, taken } => self.resolve(plans, taken, fc),
+                FmEvent::Picked { what, paths } => {
+                    if paths.is_empty() {
+                        continue;
+                    }
+                    match what {
+                        Picked::Upload { remote_dir } => self.upload_into(&paths, &remote_dir, fc),
+                        Picked::DownloadTo { items } => self.download_into(&items, &paths[0], fc),
+                    }
+                }
             }
         }
     }
 
-    /// Queues transfers of `names` from `from` to the other side, asking
-    /// first if that would overwrite something.
-    fn transfer(&mut self, from: Side, names: Vec<String>, fc: &mut FmCtx, confirmed: bool) {
+    /// Transfers `names` from `from` to the other side: uploads go to the
+    /// remote folder shown, downloads to the local folder shown (both panes
+    /// visible) or else to the download folder (Settings › General).
+    fn transfer(&mut self, from: Side, names: Vec<String>, fc: &mut FmCtx) {
         if names.is_empty() {
             return;
         }
+        match from {
+            Side::Local => {
+                if self.local.path == sftp::DRIVES {
+                    return;
+                }
+                let paths: Vec<PathBuf> = names
+                    .iter()
+                    .map(|n| sftp::local_join(&self.local.path, n))
+                    .collect();
+                let dir = self.remote.path.clone();
+                self.upload_into(&paths, &dir, fc);
+            }
+            Side::Remote => {
+                let items = self.remote_items(&names);
+                if fc.ask_download_location {
+                    self.pick(Picked::DownloadTo { items }, true, true, fc);
+                    return;
+                }
+                let dir = if fc.dual_pane && self.local.path != sftp::DRIVES {
+                    PathBuf::from(&self.local.path)
+                } else {
+                    fc.download_dir.clone()
+                };
+                self.download_into(&items, &dir, fc);
+            }
+        }
+    }
+
+    /// `(remote path, is_dir)` of the named entries of the remote pane.
+    fn remote_items(&self, names: &[String]) -> Vec<(String, bool)> {
+        names
+            .iter()
+            .map(|n| {
+                (
+                    self.remote.full_path(n),
+                    self.remote.find(n).is_some_and(|e| e.is_dir),
+                )
+            })
+            .collect()
+    }
+
+    fn upload_into(&mut self, paths: &[PathBuf], remote_dir: &str, fc: &mut FmCtx) {
+        if fc.sftp.is_none() || remote_dir.is_empty() {
+            self.message = Some(("Not connected.".into(), true, Instant::now()));
+            return;
+        }
+        let plans = plan_upload(paths, remote_dir);
+        self.submit(plans, fc);
+    }
+
+    fn download_into(&mut self, items: &[(String, bool)], dir: &Path, fc: &mut FmCtx) {
         if fc.sftp.is_none() {
             self.message = Some(("Not connected.".into(), true, Instant::now()));
             return;
         }
-        if from == Side::Local && self.local.path == sftp::DRIVES {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            self.message = Some((
+                format!("Cannot use {}: {e}", dir.display()),
+                true,
+                Instant::now(),
+            ));
             return;
         }
-        let to = match from {
-            Side::Local => &self.remote,
-            Side::Remote => &self.local,
+        let plans = plan_download(items, dir);
+        self.submit(plans, fc);
+    }
+
+    /// Finds which planned items already exist at their destination (one
+    /// folder per call), then asks about those or queues everything.
+    fn submit(&mut self, plans: Vec<Planned>, fc: &mut FmCtx) {
+        let Some(first) = plans.first() else {
+            return;
         };
-        if !confirmed && fc.settings.confirm_overwrite {
-            let conflicts: Vec<String> = names
-                .iter()
-                .filter(|n| to.find(n).is_some())
-                .cloned()
-                .collect();
-            if !conflicts.is_empty() {
-                self.dialog = Some(FmDialog::Overwrite {
-                    from,
-                    names,
-                    conflicts,
+        if !fc.settings.confirm_overwrite {
+            self.enqueue(plans, fc);
+            return;
+        }
+        let dest = first.dest_dir();
+        match first.dir {
+            Direction::Download => {
+                let taken: HashSet<String> = std::fs::read_dir(&dest)
+                    .map(|rd| {
+                        rd.flatten()
+                            .map(|e| e.file_name().to_string_lossy().into_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.resolve(plans, taken, fc);
+            }
+            Direction::Upload if dest == self.remote.path && !self.remote.loading => {
+                let taken = self.remote.entries.iter().map(|e| e.name.clone()).collect();
+                self.resolve(plans, taken, fc);
+            }
+            Direction::Upload => {
+                // Another folder (a folder row): list it first.
+                let Some(s) = fc.sftp.clone() else { return };
+                let tx = self.tx.clone();
+                let repaint = self.repaint.clone();
+                crate::ssh::runtime().spawn(async move {
+                    // A folder that cannot be listed (not there yet) has no
+                    // conflicts; the transfer reports real errors.
+                    let taken = sftp::list_remote(&s, &dest)
+                        .await
+                        .map(|l| l.into_iter().map(|e| e.name).collect())
+                        .unwrap_or_default();
+                    let _ = tx.send(FmEvent::Checked { plans, taken });
+                    repaint.request_repaint();
                 });
-                return;
             }
         }
-        let src = match from {
-            Side::Local => &self.local,
-            Side::Remote => &self.remote,
-        };
-        for name in &names {
-            let is_dir = src.find(name).is_some_and(|e| e.is_dir);
-            let local = sftp::local_join(&self.local.path, name);
-            let remote = sftp::remote_join(&self.remote.path, name);
-            let dir = match from {
-                Side::Local => Direction::Upload,
-                Side::Remote => Direction::Download,
-            };
-            fc.transfers.add(fc.tab_id, dir, local, remote, is_dir);
+    }
+
+    /// Queues the items without a conflict; asks about the others.
+    fn resolve(&mut self, plans: Vec<Planned>, taken: HashSet<String>, fc: &mut FmCtx) {
+        let (pending, ready): (Vec<Planned>, Vec<Planned>) = plans
+            .into_iter()
+            .partition(|p| taken.contains(&p.dest_name()));
+        if pending.is_empty() {
+            self.enqueue(ready, fc);
+        } else {
+            self.dialog = Some(FmDialog::Conflict {
+                ready,
+                pending: pending.into(),
+                taken,
+                apply_all: false,
+            });
+        }
+    }
+
+    fn enqueue(&mut self, plans: Vec<Planned>, fc: &mut FmCtx) {
+        if plans.is_empty() {
+            return;
+        }
+        for p in plans {
+            fc.transfers
+                .add(fc.tab_id, p.dir, p.local, p.remote, p.is_dir);
         }
         self.queue_open = true;
     }
 
-    /// Uploads files dropped from the operating system.
-    fn upload_paths(&mut self, paths: Vec<std::path::PathBuf>, fc: &mut FmCtx) {
+    /// Opens a file dialog on a worker thread (it would block drawing);
+    /// the answer arrives as [`FmEvent::Picked`].
+    fn pick(&mut self, what: Picked, folder: bool, single: bool, fc: &FmCtx) {
         if fc.sftp.is_none() {
             self.message = Some(("Not connected.".into(), true, Instant::now()));
             return;
         }
-        for p in paths {
-            let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-                continue;
+        let tx = self.tx.clone();
+        let repaint = self.repaint.clone();
+        let start = match &what {
+            Picked::Upload { .. } if self.local.path != sftp::DRIVES => {
+                PathBuf::from(&self.local.path)
+            }
+            Picked::Upload { .. } => sftp::home_dir(),
+            Picked::DownloadTo { .. } => fc.download_dir.clone(),
+        };
+        let title = match (&what, folder) {
+            (Picked::Upload { .. }, false) => "Upload files",
+            (Picked::Upload { .. }, true) => "Upload folder",
+            (Picked::DownloadTo { .. }, _) => "Download to",
+        };
+        std::thread::spawn(move || {
+            let d = rfd::FileDialog::new()
+                .set_title(title)
+                .set_directory(&start);
+            let paths = match (folder, single) {
+                (true, _) => d.pick_folder().into_iter().collect(),
+                (false, _) => d.pick_files().unwrap_or_default(),
             };
-            let remote = sftp::remote_join(&self.remote.path, &name);
-            fc.transfers
-                .add(fc.tab_id, Direction::Upload, p.clone(), remote, p.is_dir());
-        }
-        self.queue_open = true;
+            let _ = tx.send(FmEvent::Picked { what, paths });
+            repaint.request_repaint();
+        });
+    }
+
+    /// Uploads files dropped from the operating system into the remote
+    /// folder shown (as soon as it is known).
+    pub fn drop_files(&mut self, paths: Vec<PathBuf>) {
+        self.pending_drops.extend(paths);
+        self.visible = true;
+        self.active = Side::Remote;
+        self.repaint.request_repaint();
+    }
+
+    /// Whether dropped files would be uploaded right now (or are waiting).
+    pub fn has_pending_drops(&self) -> bool {
+        !self.pending_drops.is_empty()
+    }
+
+    /// The remote folder shown (empty until SFTP has listed it).
+    pub fn remote_path(&self) -> &str {
+        &self.remote.path
     }
 
     pub fn show(&mut self, ui: &mut Ui, fc: &mut FmCtx) -> FmOutput {
         let mut out = FmOutput::default();
-        self.poll(&fc.sftp);
+        self.poll(fc);
         if !self.local_started {
             self.local_started = true;
             let p = self.local.path.clone();
@@ -560,12 +847,21 @@ impl FileManager {
             .iter()
             .filter(|j| j.tab_id == fc.tab_id)
             .count();
+        use super::transfers_view::{HEADER_H as Q_HEAD, ROW_H as Q_ROW};
+        // The list takes its own height (drag the top edge to change it),
+        // never more than the rows need nor more than 60 % of the panel, so
+        // the folder listing always keeps some room.
         let queue_h = if tab_jobs == 0 || !fc.show_queue {
             0.0
         } else if self.queue_open {
-            24.0 + (tab_jobs.min(4) as f32) * QUEUE_ROW_H
+            let need = Q_HEAD + tab_jobs as f32 * Q_ROW + 4.0;
+            let max = (rect.height() * 0.6).max(Q_HEAD + Q_ROW + 4.0);
+            self.queue_height
+                .min(need)
+                .clamp(Q_HEAD + Q_ROW + 4.0, max)
+                .min(need)
         } else {
-            24.0
+            Q_HEAD
         };
         let msg_h = if self.message.is_some() { 24.0 } else { 0.0 };
         let panes_rect = Rect::from_min_max(
@@ -649,25 +945,22 @@ impl FileManager {
                 &chrome,
                 status,
                 fc.dual_pane,
+                fc.has_terminal,
                 &mut cmds,
                 &mut out,
             );
         }
 
-        // OS file drops upload to the remote folder.
-        let dropped: Vec<std::path::PathBuf> = ui.ctx().input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|f| f.path().to_path_buf())
-                .filter(|p| !p.as_os_str().is_empty())
-                .collect()
-        });
-        if !dropped.is_empty() {
-            let pointer = ui.ctx().input(|i| i.pointer.latest_pos());
-            if pointer.is_none_or(|p| rect.contains(p)) {
-                self.upload_paths(dropped, fc);
-            }
+        // Files dropped from the operating system (anywhere on the window,
+        // routed here by the app) go to the remote folder once it is listed.
+        if !self.pending_drops.is_empty()
+            && fc.sftp.is_some()
+            && !self.remote.path.is_empty()
+            && !self.remote.loading
+        {
+            let paths = std::mem::take(&mut self.pending_drops);
+            let dir = self.remote.path.clone();
+            self.upload_into(&paths, &dir, fc);
         }
         let hovering_files = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
         if hovering_files {
@@ -685,7 +978,11 @@ impl FileManager {
             ui.painter().text(
                 drop_rect.center(),
                 Align2::CENTER_CENTER,
-                "Drop to upload to the remote folder",
+                if self.remote.path.is_empty() {
+                    "Drop to upload to the server".to_string()
+                } else {
+                    format!("Drop to upload to {}", self.remote.path)
+                },
                 super::style::font_title(ui),
                 chrome.text_primary,
             );
@@ -718,7 +1015,26 @@ impl FileManager {
 
         if queue_h > 0.0 {
             let r = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - queue_h), rect.max);
+            if self.queue_open {
+                // Drag the top edge to resize the list.
+                let edge = Rect::from_center_size(
+                    Pos2::new(r.center().x, r.top()),
+                    Vec2::new(r.width(), 6.0),
+                );
+                let h = ui.interact(
+                    edge,
+                    Id::unique(("fm_queue_resize", fc.tab_id)),
+                    Sense::drag(),
+                );
+                if h.hovered() || h.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                }
+                if h.dragged() {
+                    self.queue_height = (queue_h - h.drag_delta().y).max(Q_HEAD + Q_ROW + 4.0);
+                }
+            }
             let mut child = ui.new_child(UiBuilder::new().max_rect(r).id_salt("fm_queue"));
+            child.set_clip_rect(r);
             self.queue_ui(&mut child, fc);
         }
 
@@ -726,6 +1042,7 @@ impl FileManager {
             self.apply(c, fc);
         }
         self.dialog_ui(ui.ctx(), fc);
+        out.cd_in_terminal = self.cd_request.take();
         out
     }
 
@@ -755,13 +1072,38 @@ impl FileManager {
                     let p = self.pane(side).full_path(&e.name);
                     self.navigate(side, p, &sftp);
                 } else {
-                    self.transfer(side, vec![e.name], fc, false);
+                    self.transfer(side, vec![e.name], fc);
                 }
             }
-            Cmd::Transfer(side, names) => self.transfer(side, names, fc, false),
+            Cmd::Transfer(side, names) => self.transfer(side, names, fc),
+            Cmd::DownloadTo(names) => {
+                let items = self.remote_items(&names);
+                self.pick(Picked::DownloadTo { items }, true, true, fc);
+            }
+            Cmd::PickUpload { folder, remote_dir } => {
+                self.pick(Picked::Upload { remote_dir }, folder, false, fc);
+            }
             Cmd::Drop(p, onto) => {
                 if p.tab_id == fc.tab_id && p.side != onto {
-                    self.transfer(p.side, p.names, fc, false);
+                    // Dropped on a pane: into the folder it shows.
+                    let dir = self.pane(onto).path.clone();
+                    self.drop_payload(p, onto, dir, fc);
+                }
+            }
+            Cmd::DropInto(p, onto, folder) => {
+                if p.tab_id == fc.tab_id && p.side != onto {
+                    let dir = self.pane(onto).full_path(&folder);
+                    self.drop_payload(p, onto, dir, fc);
+                }
+            }
+            Cmd::CdInTerminal(path) => self.cd_request = Some(path),
+            Cmd::ShowInFolder(path) => {
+                if let Err(e) = crate::utils::reveal::show_in_folder(Path::new(&path)) {
+                    self.message = Some((
+                        format!("Could not open the file manager: {e}"),
+                        true,
+                        Instant::now(),
+                    ));
                 }
             }
             Cmd::NewFolder(side) => {
@@ -820,6 +1162,28 @@ impl FileManager {
         }
     }
 
+    /// Rows dragged from the other pane, dropped into the folder `dir` of
+    /// `onto`.
+    fn drop_payload(&mut self, p: DragPayload, onto: Side, dir: String, fc: &mut FmCtx) {
+        match onto {
+            Side::Remote => {
+                let paths: Vec<PathBuf> = p
+                    .names
+                    .iter()
+                    .map(|n| sftp::local_join(&self.local.path, n))
+                    .collect();
+                self.upload_into(&paths, &dir, fc);
+            }
+            Side::Local => {
+                if dir == sftp::DRIVES {
+                    return;
+                }
+                let items = self.remote_items(&p.names);
+                self.download_into(&items, Path::new(&dir), fc);
+            }
+        }
+    }
+
     fn delete(&mut self, side: Side, names: Vec<String>, sftp: &Option<Remote>) {
         let paths: Vec<String> = names.iter().map(|n| self.pane(side).full_path(n)).collect();
         match side {
@@ -839,6 +1203,7 @@ impl FileManager {
     }
 
     fn queue_ui(&mut self, ui: &mut Ui, fc: &mut FmCtx) {
+        use super::transfers_view as tv;
         let chrome = fc.chrome;
         let r = ui.max_rect();
         ui.painter()
@@ -852,147 +1217,34 @@ impl FileManager {
             .filter(|j| j.tab_id == fc.tab_id)
             .map(|j| j.id)
             .collect();
-        let (up, down) = {
-            let mine = fc.transfers.jobs.iter().filter(|j| j.tab_id == fc.tab_id);
-            mine.fold((0, 0), |(u, d), j| {
-                match (j.state.is_active(), j.direction) {
-                    (true, Direction::Upload) => (u + 1, d),
-                    (true, Direction::Download) => (u, d + 1),
-                    _ => (u, d),
-                }
-            })
-        };
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            let chevron = if self.queue_open {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronRight
-            };
-            if icons::icon_button(ui, &chrome, chevron, "Show or hide the transfer list").clicked()
-            {
-                self.queue_open = !self.queue_open;
-            }
-            ui.label(widgets::header_text("Transfers", &chrome));
-            ui.label(
-                RichText::new(format!("{down} download(s) · {up} upload(s) active"))
-                    .small()
-                    .color(chrome.text_muted),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(8.0);
-                if ui.small_button("Clear finished").clicked() {
-                    fc.transfers.clear_finished();
-                }
-                if up + down > 0 && ui.small_button("Cancel all").clicked() {
-                    for id in &ids {
-                        fc.transfers.cancel(*id);
-                    }
-                }
-            });
-        });
+        if tv::header(ui, fc.transfers, &ids, &chrome, Some(self.queue_open)) {
+            self.queue_open = !self.queue_open;
+        }
         if !self.queue_open {
             return;
         }
+        let mut actions = Vec::new();
         egui::ScrollArea::vertical()
             .id_salt("fm_queue_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for id in ids {
-                    let Some(job) = fc.transfers.jobs.iter().find(|j| j.id == id) else {
-                        continue;
-                    };
-                    let p = &job.progress;
-                    let (done, total) = (
-                        p.done.load(Ordering::Relaxed),
-                        p.total.load(Ordering::Relaxed),
-                    );
-                    let frac = if total > 0 {
-                        done as f32 / total as f32
-                    } else if job.state == JobState::Done {
-                        1.0
-                    } else {
-                        0.0
-                    };
-                    let arrow = match job.direction {
-                        Direction::Upload => Icon::Upload,
-                        Direction::Download => Icon::Download,
-                    };
-                    let (state_text, color) = match &job.state {
-                        JobState::Queued => ("Queued".to_string(), chrome.text_secondary),
-                        JobState::Running => ("".to_string(), chrome.text_secondary),
-                        JobState::Done => ("Done".to_string(), chrome.ok),
-                        JobState::Cancelled => ("Cancelled".to_string(), chrome.text_secondary),
-                        JobState::Failed(e) => (format!("Failed: {e}"), chrome.err),
-                    };
-                    let mut detail = format!("{} / {}", format_bytes(done), format_bytes(total));
-                    let files_total = p.files_total.load(Ordering::Relaxed);
-                    if job.is_dir && files_total > 0 {
-                        detail.push_str(&format!(
-                            " · file {}/{}",
-                            p.files_done.load(Ordering::Relaxed),
-                            files_total
-                        ));
-                    }
-                    if let Some(speed) = job.speed().filter(|_| job.state == JobState::Running) {
-                        detail.push_str(&format!(" · {}/s", format_bytes(speed as u64)));
-                    }
-                    let (action_cancel, action_retry, action_remove) = ui
-                        .horizontal(|ui| {
-                            ui.set_height(QUEUE_ROW_H - 4.0);
-                            ui.add_space(8.0);
-                            icons::show(ui, arrow, color);
-                            let mut c = (false, false, false);
-                            ui.vertical(|ui| {
-                                ui.set_width((ui.available_width() - 110.0).max(80.0));
-                                ui.horizontal(|ui| {
-                                    ui.add(egui::Label::new(RichText::new(job.name())).truncate());
-                                    if !state_text.is_empty() {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&state_text).small().color(color),
-                                            )
-                                            .truncate(),
-                                        );
-                                    }
-                                });
-                                ui.add(
-                                    egui::ProgressBar::new(frac).desired_height(3.0).fill(color),
-                                );
-                                ui.label(
-                                    RichText::new(&detail)
-                                        .small()
-                                        .family(egui::FontFamily::Monospace)
-                                        .color(chrome.text_muted),
-                                );
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.add_space(8.0);
-                                if job.state.is_active() {
-                                    c.0 = ui.small_button("Cancel").clicked();
-                                } else {
-                                    c.2 = icons::icon_button(ui, &chrome, Icon::Close, "Remove")
-                                        .clicked();
-                                    if !matches!(job.state, JobState::Done) {
-                                        c.1 = ui.small_button("Retry").clicked();
-                                    }
-                                }
-                            });
-                            c
-                        })
-                        .inner;
-                    if action_cancel {
-                        fc.transfers.cancel(id);
-                    }
-                    if action_retry {
-                        fc.transfers.retry(id);
-                    }
-                    if action_remove {
-                        fc.transfers.remove(id);
-                    }
-                }
+                ui.spacing_mut().item_spacing.y = 0.0;
+                actions = tv::rows(ui, fc.transfers, &ids, &chrome);
             });
+        for a in tv::apply(fc.transfers, actions) {
+            if let Some(e) = tv::run_local(&a) {
+                self.message = Some((e, true, Instant::now()));
+            }
+        }
+        if fc
+            .transfers
+            .jobs
+            .iter()
+            .any(|j| j.tab_id == fc.tab_id && j.state == JobState::Running)
+        {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
+        }
     }
 
     fn dialog_ui(&mut self, ctx: &egui::Context, fc: &mut FmCtx) {
@@ -1176,48 +1428,87 @@ impl FileManager {
                         None => {}
                     }
                 }
-                FmDialog::Overwrite {
-                    from,
-                    names,
-                    conflicts,
+                FmDialog::Conflict {
+                    ready,
+                    pending,
+                    taken,
+                    apply_all,
                 } => {
-                    ui.label(RichText::new("Replace existing files?").heading().strong());
+                    let Some(item) = pending.front().cloned() else {
+                        keep = false;
+                        return;
+                    };
+                    let name = item.dest_name();
+                    let place = match item.dir {
+                        Direction::Upload => "on the server",
+                        Direction::Download => "on this computer",
+                    };
+                    ui.label(RichText::new("Name already in use").heading().strong());
                     ui.add_space(6.0);
-                    let list = conflicts
-                        .iter()
-                        .take(5)
-                        .map(|c| format!("“{c}”"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let more = conflicts.len().saturating_sub(5);
-                    ui.label(format!(
-                        "{list}{} already exist{} in the destination. Folders are merged; files are replaced.",
-                        if more > 0 { format!(" and {more} more") } else { String::new() },
-                        if conflicts.len() == 1 { "s" } else { "" },
+                    ui.label(format!("“{name}” already exists {place} in"));
+                    ui.add(egui::Label::new(
+                        RichText::new(item.dest_dir())
+                            .font(super::style::font_data(ui))
+                            .color(chrome.text_secondary),
                     ));
+                    ui.add_space(4.0);
+                    let new_name = unique_name(&name, taken);
+                    ui.label(
+                        RichText::new(if item.is_dir {
+                            format!(
+                                "Overwrite merges the folders (files with the same name are \
+                                 replaced). Rename uploads it as “{new_name}”."
+                            )
+                        } else {
+                            format!("Rename keeps both: the new one is saved as “{new_name}”.")
+                        })
+                        .small()
+                        .color(chrome.text_muted),
+                    );
+                    if pending.len() > 1 {
+                        ui.add_space(6.0);
+                        ui.checkbox(
+                            apply_all,
+                            format!("Apply to all {} conflicts", pending.len()),
+                        );
+                    }
                     ui.add_space(10.0);
                     let mut choice = None;
+                    let mut cancel = false;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::danger_button(ui, &chrome, "Replace").clicked() {
-                            choice = Some(2);
+                        if widgets::danger_button(ui, &chrome, "Overwrite").clicked() {
+                            choice = Some(Resolve::Overwrite);
                         }
-                        if widgets::secondary_button(ui, "Skip existing").clicked() {
-                            choice = Some(1);
+                        if widgets::secondary_button(ui, "Rename").clicked() {
+                            choice = Some(Resolve::Rename);
+                        }
+                        if widgets::secondary_button(ui, "Skip").clicked() {
+                            choice = Some(Resolve::Skip);
                         }
                         if widgets::secondary_button(ui, "Cancel").clicked() {
-                            choice = Some(0);
+                            cancel = true;
                         }
                     });
-                    if let Some(c) = choice {
-                        let from = *from;
-                        let mut names = std::mem::take(names);
-                        if c == 1 {
-                            names.retain(|n| !conflicts.contains(n));
-                        }
+                    if cancel {
                         keep = false;
-                        if c > 0 {
-                            // The dialog is taken; transfer() may not reopen it.
-                            self.transfer(from, names, fc, true);
+                    } else if let Some(c) = choice {
+                        let n = if *apply_all { pending.len() } else { 1 };
+                        for _ in 0..n {
+                            let Some(item) = pending.pop_front() else { break };
+                            match c {
+                                Resolve::Overwrite => ready.push(item),
+                                Resolve::Skip => {}
+                                Resolve::Rename => {
+                                    let new = unique_name(&item.dest_name(), taken);
+                                    taken.insert(new.clone());
+                                    ready.push(item.renamed(&new));
+                                }
+                            }
+                        }
+                        if pending.is_empty() {
+                            keep = false;
+                            let ready = std::mem::take(ready);
+                            self.enqueue(ready, fc);
                         }
                     }
                 }
@@ -1265,6 +1556,7 @@ fn pane_ui(
     chrome: &Tokens,
     status: Option<(String, bool)>,
     show_side_label: bool,
+    has_terminal: bool,
     cmds: &mut Vec<Cmd>,
     out: &mut FmOutput,
 ) {
@@ -1329,6 +1621,55 @@ fn pane_ui(
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if icons::icon_button(ui, chrome, Icon::FolderPlus, "New folder (F7)").clicked() {
                     cmds.push(Cmd::NewFolder(side));
+                }
+                match side {
+                    Side::Remote if status.is_none() => {
+                        let selection = pane.selection();
+                        ui.add_enabled_ui(!selection.is_empty(), |ui| {
+                            if icons::icon_button(
+                                ui,
+                                chrome,
+                                Icon::Download,
+                                "Download the selected items (Ctrl+Enter)",
+                            )
+                            .clicked()
+                            {
+                                cmds.push(Cmd::Transfer(side, selection.clone()));
+                            }
+                        });
+                        icons::menu(ui, Icon::Upload, "Upload to this folder", |ui| {
+                            if widgets::menu_item(ui, Icon::File, "Upload files…").clicked() {
+                                cmds.push(Cmd::PickUpload {
+                                    folder: false,
+                                    remote_dir: pane.path.clone(),
+                                });
+                                ui.close();
+                            }
+                            if widgets::menu_item(ui, Icon::Folder, "Upload folder…").clicked() {
+                                cmds.push(Cmd::PickUpload {
+                                    folder: true,
+                                    remote_dir: pane.path.clone(),
+                                });
+                                ui.close();
+                            }
+                        });
+                    }
+                    Side::Local => {
+                        let selection = pane.selection();
+                        ui.add_enabled_ui(!selection.is_empty(), |ui| {
+                            if icons::icon_button(
+                                ui,
+                                chrome,
+                                Icon::Upload,
+                                "Upload the selected items (Ctrl+Enter)",
+                            )
+                            .clicked()
+                            {
+                                cmds.push(Cmd::Transfer(side, selection.clone()));
+                            }
+                        });
+                    }
+                    _ => {}
                 }
                 let (eye, tip) = if pane.show_hidden {
                     (Icon::Eye, "Hidden files shown (Ctrl+H)")
@@ -1458,6 +1799,8 @@ fn pane_ui(
     // Drop target for rows dragged from the other pane.
     let payload_here = egui::DragAndDrop::payload::<DragPayload>(ui.ctx())
         .filter(|p| p.tab_id == tab_id && p.side != side);
+    let mut release_on_pane = false;
+    let mut taken_by_row = false;
     if payload_here.is_some() {
         let over = ui
             .ctx()
@@ -1475,11 +1818,7 @@ fn pane_ui(
                 Stroke::new(1.0, chrome.text_muted),
                 StrokeKind::Inside,
             );
-            if ui.input(|i| i.pointer.any_released()) {
-                if let Some(p) = egui::DragAndDrop::take_payload::<DragPayload>(ui.ctx()) {
-                    cmds.push(Cmd::Drop((*p).clone(), side));
-                }
-            }
+            release_on_pane = ui.input(|i| i.pointer.any_released());
         }
     }
 
@@ -1551,6 +1890,26 @@ fn pane_ui(
             } else if resp.hovered() {
                 ui.painter()
                     .rect_filled(r, CornerRadius::ZERO, chrome.bg_hover);
+            }
+            // A folder row under rows dragged from the other pane: drop into it.
+            if e.is_dir
+                && payload_here.is_some()
+                && ui.ctx().pointer_hover_pos().is_some_and(|p| r.contains(p))
+            {
+                ui.painter()
+                    .rect_filled(r, CornerRadius::ZERO, chrome.bg_selected);
+                ui.painter().rect_stroke(
+                    r.shrink(0.5),
+                    CornerRadius::same(super::tokens::radius::CONTROL),
+                    Stroke::new(1.5, chrome.accent),
+                    StrokeKind::Inside,
+                );
+                if ui.input(|i| i.pointer.any_released()) {
+                    if let Some(p) = egui::DragAndDrop::take_payload::<DragPayload>(ui.ctx()) {
+                        cmds.push(Cmd::DropInto((*p).clone(), side, e.name.clone()));
+                        taken_by_row = true;
+                    }
+                }
             }
             if focused && pane.cursor == Some(vi) {
                 ui.painter().rect_stroke(
@@ -1691,15 +2050,36 @@ fn pane_ui(
                     cmds.push(Cmd::Open(side, vi));
                     ui.close();
                 }
-                let verb = match side {
-                    Side::Local => "Upload",
-                    Side::Remote => "Download",
+                let (verb, icon) = match side {
+                    Side::Local => ("Upload", Icon::Upload),
+                    Side::Remote => ("Download", Icon::Download),
                 };
                 if ui
-                    .add(egui::Button::new(verb).shortcut_text("Ctrl+Enter"))
+                    .add(egui::Button::new((icons::atom(icon), verb)).shortcut_text("Ctrl+Enter"))
                     .clicked()
                 {
                     cmds.push(Cmd::Transfer(side, names.clone()));
+                    ui.close();
+                }
+                if side == Side::Remote && ui.button("Download to…").clicked() {
+                    cmds.push(Cmd::DownloadTo(names.clone()));
+                    ui.close();
+                }
+                if side == Side::Remote && e.is_dir && one {
+                    if ui.button("Upload files here…").clicked() {
+                        cmds.push(Cmd::PickUpload {
+                            folder: false,
+                            remote_dir: pane.full_path(&e.name),
+                        });
+                        ui.close();
+                    }
+                    if has_terminal && ui.button("Open in terminal").clicked() {
+                        cmds.push(Cmd::CdInTerminal(pane.full_path(&e.name)));
+                        ui.close();
+                    }
+                }
+                if side == Side::Local && one && ui.button("Show in folder").clicked() {
+                    cmds.push(Cmd::ShowInFolder(pane.full_path(&e.name)));
                     ui.close();
                 }
                 ui.separator();
@@ -1741,6 +2121,56 @@ fn pane_ui(
                     ui.close();
                 }
             });
+        }
+    });
+    if release_on_pane && !taken_by_row {
+        if let Some(p) = egui::DragAndDrop::take_payload::<DragPayload>(ui.ctx()) {
+            cmds.push(Cmd::Drop((*p).clone(), side));
+        }
+    }
+    // Right-click on the empty part of the list.
+    bg.context_menu(|ui| {
+        if side == Side::Remote {
+            if widgets::menu_item(ui, Icon::File, "Upload files…").clicked() {
+                cmds.push(Cmd::PickUpload {
+                    folder: false,
+                    remote_dir: pane.path.clone(),
+                });
+                ui.close();
+            }
+            if widgets::menu_item(ui, Icon::Folder, "Upload folder…").clicked() {
+                cmds.push(Cmd::PickUpload {
+                    folder: true,
+                    remote_dir: pane.path.clone(),
+                });
+                ui.close();
+            }
+            if has_terminal && ui.button("Open in terminal").clicked() {
+                cmds.push(Cmd::CdInTerminal(pane.path.clone()));
+                ui.close();
+            }
+            ui.separator();
+        } else if pane.path != sftp::DRIVES && ui.button("Show in folder").clicked() {
+            cmds.push(Cmd::ShowInFolder(pane.path.clone()));
+            ui.close();
+        }
+        if ui
+            .add(egui::Button::new("New folder").shortcut_text("F7"))
+            .clicked()
+        {
+            cmds.push(Cmd::NewFolder(side));
+            ui.close();
+        }
+        if ui
+            .add(egui::Button::new("Refresh").shortcut_text("F5"))
+            .clicked()
+        {
+            cmds.push(Cmd::Refresh(side));
+            ui.close();
+        }
+        if ui.button("Copy path").clicked() {
+            cmds.push(Cmd::CopyPath(pane.path.clone()));
+            ui.close();
         }
     });
     if pane.loading && !pane.entries.is_empty() {
@@ -1821,23 +2251,6 @@ fn keyboard(ui: &mut Ui, pane: &mut Pane, side: Side, cmds: &mut Vec<Cmd>) {
             Key::H if mods.command => cmds.push(Cmd::ToggleHidden(side)),
             _ => {}
         }
-    }
-}
-
-/// Short status for the status bar: "Transfers: 2 download(s)" or "idle".
-pub fn transfer_summary(q: &TransferQueue) -> String {
-    let (up, down) = q.active_counts();
-    if up + down == 0 {
-        "Transfers: idle".into()
-    } else {
-        let mut parts = Vec::new();
-        if down > 0 {
-            parts.push(format!("{down} download(s)"));
-        }
-        if up > 0 {
-            parts.push(format!("{up} upload(s)"));
-        }
-        format!("Transfers: {}", parts.join(" · "))
     }
 }
 
@@ -2047,4 +2460,66 @@ fn side_switch(ui: &mut Ui, active: Side, tab_id: u64, t: &Tokens) -> Option<Swi
         }
     });
     event
+}
+
+#[cfg(test)]
+mod transfer_plan_tests {
+    use super::*;
+
+    fn set(names: &[&str]) -> HashSet<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn unique_names_keep_the_extension() {
+        assert_eq!(
+            unique_name("report.pdf", &set(&["report.pdf"])),
+            "report (1).pdf"
+        );
+        assert_eq!(
+            unique_name("report.pdf", &set(&["report.pdf", "report (1).pdf"])),
+            "report (2).pdf"
+        );
+        assert_eq!(unique_name("logs", &set(&["logs"])), "logs (1)");
+        assert_eq!(unique_name(".bashrc", &set(&[".bashrc"])), ".bashrc (1)");
+        assert_eq!(unique_name("a.tar.gz", &set(&["a.tar.gz"])), "a.tar (1).gz");
+    }
+
+    #[test]
+    fn uploads_go_into_the_given_remote_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "x").unwrap();
+        let sub = dir.path().join("photos");
+        std::fs::create_dir(&sub).unwrap();
+        let plans = plan_upload(&[file.clone(), sub.clone()], "/srv/www");
+        assert_eq!(plans.len(), 2);
+        assert_eq!(plans[0].remote, "/srv/www/notes.txt");
+        assert!(!plans[0].is_dir);
+        assert_eq!(plans[1].remote, "/srv/www/photos");
+        assert!(plans[1].is_dir, "folders upload recursively");
+        assert_eq!(plans[0].dest_dir(), "/srv/www");
+        assert_eq!(plans[0].dest_name(), "notes.txt");
+        let renamed = plans[0].renamed("notes (1).txt");
+        assert_eq!(renamed.remote, "/srv/www/notes (1).txt");
+        assert_eq!(renamed.local, file, "the source stays the same");
+    }
+
+    #[test]
+    fn downloads_go_into_the_given_local_folder() {
+        let dir = std::path::Path::new("/home/me/Downloads");
+        let plans = plan_download(
+            &[
+                ("/var/log/syslog".into(), false),
+                ("/etc/nginx".into(), true),
+            ],
+            dir,
+        );
+        assert_eq!(plans[0].local, dir.join("syslog"));
+        assert_eq!(plans[1].local, dir.join("nginx"));
+        assert!(plans[1].is_dir);
+        let renamed = plans[0].renamed("syslog (1)");
+        assert_eq!(renamed.local, dir.join("syslog (1)"));
+        assert_eq!(renamed.remote, "/var/log/syslog");
+    }
 }

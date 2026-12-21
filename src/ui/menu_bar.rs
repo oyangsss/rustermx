@@ -5,6 +5,7 @@
 //! checkboxes reflect the persisted settings.
 
 use super::actions::{Action, Panel};
+use super::tokens::size;
 use crate::app::NexTermApp;
 use crate::core::session::Protocol;
 use crate::core::workspace::SplitDir;
@@ -12,22 +13,54 @@ use eframe::egui::{self, Button, Ui};
 
 pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
     let chrome = app.chrome;
-    egui::Panel::top("menu_bar")
-        .frame(
-            egui::Frame::NONE
-                .fill(chrome.bg_app)
-                .inner_margin(egui::Margin::symmetric(6, 2)),
-        )
-        .show(ui, |ui| {
-            if modal {
-                ui.disable();
-            }
-            egui::MenuBar::new().ui(ui, |ui| {
-                file_menu(ui, app);
-                view_menu(ui, app);
-                help_menu(ui, app);
+    // Without the system's decorations this row is the title bar: logo,
+    // menus, a drag area and the window buttons.
+    let custom = !app.settings.general.native_decorations;
+    let mut panel =
+        egui::Panel::top("menu_bar").frame(egui::Frame::NONE.fill(chrome.bg_app).inner_margin(
+            if custom {
+                egui::Margin {
+                    left: 10,
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                }
+            } else {
+                egui::Margin::symmetric(6, 2)
+            },
+        ));
+    if custom {
+        panel = panel.exact_size(size::TITLEBAR);
+    }
+    panel.show(ui, |ui| {
+        let bar = ui.max_rect();
+        ui.horizontal_centered(|ui| {
+            let mut menus_right = bar.left();
+            ui.add_enabled_ui(!modal, |ui| {
+                if custom {
+                    super::widgets::logo(ui, 16.0, &chrome);
+                    ui.add_space(6.0);
+                }
+                egui::MenuBar::new().ui(ui, |ui| {
+                    file_menu(ui, app);
+                    view_menu(ui, app);
+                    menus_right = help_menu(ui, app);
+                });
             });
+            if custom {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    super::titlebar::window_buttons(ui, &chrome);
+                    let free = ui.available_rect_before_wrap();
+                    let drag = egui::Rect::from_min_max(
+                        egui::pos2(menus_right + 8.0, bar.top()),
+                        egui::pos2(free.right(), bar.bottom()),
+                    );
+                    super::titlebar::drag_region(ui, drag, egui::Id::unique("titlebar_drag"));
+                });
+            }
         });
+    });
 }
 
 /// A menu entry that pushes `action` when clicked.
@@ -348,11 +381,16 @@ fn view_menu(ui: &mut Ui, app: &mut NexTermApp) {
     });
 }
 
-fn help_menu(ui: &mut Ui, app: &mut NexTermApp) {
+/// Returns the right edge of the Help button (where the title bar's drag
+/// area starts).
+fn help_menu(ui: &mut Ui, app: &mut NexTermApp) -> f32 {
     let a = &mut app.actions;
     ui.menu_button("Help", |ui| {
         item(ui, a, "Welcome page", "", Action::OpenWelcome);
         item(ui, a, "Diagnostics", "", Action::ToggleDiagnostics);
         item(ui, a, "About NexTerm", "", Action::ShowAbout);
-    });
+    })
+    .response
+    .rect
+    .right()
 }

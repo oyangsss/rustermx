@@ -477,7 +477,11 @@ fn terminal(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
         .collect();
     let global_name = dc
         .themes
-        .get_or_default(&dc.settings.terminal.default_theme)
+        .get_or_default(
+            dc.settings
+                .terminal
+                .global_theme(dc.settings.appearance.mode),
+        )
         .name
         .clone();
     let d = &mut ed.draft;

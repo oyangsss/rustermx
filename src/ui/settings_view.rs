@@ -202,6 +202,26 @@ fn general(ui: &mut Ui, app: &mut NexTermApp) {
         ui.label("Default download folder");
         path_picker(ui, &mut g.default_download_dir, "System Downloads folder");
         ui.end_row();
+        ui.label("");
+        ui.checkbox(
+            &mut g.ask_download_location,
+            "Always ask where to save downloads",
+        );
+        ui.end_row();
+        ui.label("Window");
+        ui.checkbox(&mut g.native_decorations, "Use native window decorations")
+            .on_hover_text("The system's title bar instead of NexTerm's own");
+        ui.end_row();
+        if cfg!(target_os = "linux") {
+            ui.label("");
+            ui.checkbox(&mut g.linux_x11, "Run through XWayland on Wayland desktops")
+                .on_hover_text(
+                    "Needed to drop files from the file manager onto NexTerm (native \
+                     Wayland has no file drag-and-drop in the windowing library yet). With \
+                     fractional display scaling, text may look softer. Applies after a restart.",
+                );
+            ui.end_row();
+        }
         ui.label("Confirm before closing");
         ui.checkbox(
             &mut g.confirm_close_with_connections,
@@ -350,22 +370,38 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
         ui.label("");
         ui.checkbox(&mut t.cursor_blink, "Blinking cursor");
         ui.end_row();
-        ui.label("Default theme");
-        let current = theme_names
-            .iter()
-            .find(|(id, _)| *id == t.default_theme)
-            .map(|(_, n)| n.clone())
-            .unwrap_or_default();
-        egui::ComboBox::from_id_salt("default_theme")
-            .selected_text(current)
-            .width(260.0)
-            .height(360.0)
-            .show_ui(ui, |ui| {
-                for (id, name) in &theme_names {
-                    ui.selectable_value(&mut t.default_theme, id.clone(), name.as_str());
-                }
-            });
-        ui.end_row();
+        for (label, salt, light) in [
+            ("Default theme (dark interface)", "default_theme", false),
+            (
+                "Default theme (light interface)",
+                "default_light_theme",
+                true,
+            ),
+        ] {
+            ui.label(label);
+            let value = if light {
+                &mut t.default_light_theme
+            } else {
+                &mut t.default_theme
+            };
+            let current = theme_names
+                .iter()
+                .find(|(id, _)| id == value)
+                .map(|(_, n)| n.clone())
+                .unwrap_or_default();
+            egui::ComboBox::from_id_salt(salt)
+                .selected_text(current)
+                .width(260.0)
+                .height(360.0)
+                .show_ui(ui, |ui| {
+                    for (id, name) in &theme_names {
+                        ui.selectable_value(value, id.clone(), name.as_str());
+                    }
+                })
+                .response
+                .on_hover_text("Used by tabs whose theme is \"Inherit\". A light interface uses the light one.");
+            ui.end_row();
+        }
         ui.label("Terminal type ($TERM)");
         ui.add(egui::TextEdit::singleline(&mut t.default_terminal_type).desired_width(200.0));
         ui.end_row();

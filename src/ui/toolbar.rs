@@ -34,8 +34,11 @@ pub fn show(ui: &mut egui::Ui, app: &mut NexTermApp, modal: bool) {
                     app.actions.push(Action::TogglePanel(Panel::Sidebar));
                 }
                 ui.add_space(4.0);
-                widgets::logo(ui, 18.0, &t);
-                ui.label(RichText::new("NexTerm").color(t.text_secondary));
+                // The custom title bar already shows the logo.
+                if app.settings.general.native_decorations {
+                    widgets::logo(ui, 18.0, &t);
+                    ui.label(RichText::new("NexTerm").color(t.text_secondary));
+                }
                 ui.add_space(10.0);
 
                 new_split_button(ui, app);

@@ -170,3 +170,28 @@ pub fn font_data(ui: &egui::Ui) -> FontId {
 pub fn font_medium(ui: &egui::Ui) -> FontId {
     super::fonts::ui_medium(font_body(ui).size)
 }
+
+/// Restyles `ui` (not the popups it opens, which use the context style) for
+/// chrome drawn on the terminal background: text, hover and pressed colours
+/// from `t`, usually [`Tokens::on_editor`].
+pub fn on_surface(ui: &mut egui::Ui, t: &Tokens) {
+    let v = ui.visuals_mut();
+    v.override_text_color = Some(t.text_primary);
+    v.weak_text_color = Some(t.text_secondary);
+    v.selection.bg_fill = t.bg_selected;
+    v.selection.stroke = Stroke::new(1.0, t.text_primary);
+    let w = &mut v.widgets;
+    w.noninteractive.fg_stroke = Stroke::new(1.0, t.text_primary);
+    w.inactive.fg_stroke = Stroke::new(1.0, t.text_primary);
+    w.inactive.weak_bg_fill = t.bg_hover;
+    w.inactive.bg_fill = t.bg_input;
+    for s in [&mut w.hovered, &mut w.active, &mut w.open] {
+        s.fg_stroke = Stroke::new(s.fg_stroke.width, t.text_primary);
+    }
+    w.hovered.bg_fill = t.bg_hover;
+    w.hovered.weak_bg_fill = t.bg_hover;
+    w.active.bg_fill = t.bg_selected;
+    w.active.weak_bg_fill = t.bg_selected;
+    w.open.bg_fill = t.bg_hover;
+    w.open.weak_bg_fill = t.bg_hover;
+}

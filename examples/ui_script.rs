@@ -1,0 +1,373 @@
+//! Drives the real NexTerm window from a small script, for reproducing bugs
+//! and taking screenshots. It runs with a throw-away profile (passwords are
+//! never stored) and a "Dev server" session pointing at
+//! `examples/dev_ssh_server.rs` (account `tester` / `secret`, typed into the
+//! prompts by this driver).
+//!
+//! ```text
+//! cargo run --release --example dev_ssh_server -- 2222   # in another shell
+//! cargo run --release --example ui_script -- script.txt out-dir [port]
+//! ```
+//!
+//! Script lines (`#` starts a comment):
+//!
+//! ```text
+//! connect                 open the Dev server session, wait until connected
+//! files                   toggle the file panel of the first tab
+//! wait 30                 run 30 frames
+//! move 100 200            move the pointer
+//! click 100 200           left click (also: rclick, dclick)
+//! press 10 20 / release   mouse button down / up (drags in between with move)
+//! scroll 100 200 -3       mouse wheel lines at a point (negative: down)
+//! key Escape              press a key (egui::Key name; Ctrl+K style allowed)
+//! type ls -la             type text and press Enter
+//! hover_file C:\a.txt     an OS file drag hovering over the window
+//! drop C:\a.txt           drop files (separate several with |)
+//! theme github-light      the default terminal theme
+//! mode light              interface mode: dark, light or match
+//! shot name               save out-dir/name.png
+//! ```
+
+use eframe::egui;
+use nexterm::app::{Bootstrap, NexTermApp};
+use nexterm::core::session::{AuthMethod, Protocol, SessionConfig};
+use nexterm::core::settings::{CredentialStorage, StartupBehavior, UiMode};
+use nexterm::terminal::session::{ConnState, PromptAnswer, PromptKind};
+use nexterm::ui::actions::Action;
+use nexterm::utils::paths::AppPaths;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use zeroize::Zeroizing;
+
+struct Driver {
+    app: NexTermApp,
+    out: PathBuf,
+    session: uuid::Uuid,
+    script: VecDeque<String>,
+    wait: u32,
+    waiting_connect: bool,
+    shot_done: Arc<AtomicBool>,
+    shot_pending: bool,
+    inject: Vec<egui::Event>,
+    hover: Vec<egui::HoveredFile>,
+    drop: Vec<egui::DroppedFileHandle>,
+    pointer: egui::Pos2,
+}
+
+fn parse_key(s: &str) -> (egui::Key, egui::Modifiers) {
+    let mut mods = egui::Modifiers::NONE;
+    let mut key = None;
+    for part in s.split('+') {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "cmd" => mods |= egui::Modifiers::COMMAND,
+            "shift" => mods |= egui::Modifiers::SHIFT,
+            "alt" => mods |= egui::Modifiers::ALT,
+            _ => key = egui::Key::from_name(part),
+        }
+    }
+    (key.unwrap_or_else(|| panic!("unknown key {s}")), mods)
+}
+
+impl Driver {
+    fn button(&mut self, pos: egui::Pos2, button: egui::PointerButton, pressed: bool) {
+        self.inject.push(egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+
+    fn move_to(&mut self, pos: egui::Pos2) {
+        self.pointer = pos;
+        self.inject.push(egui::Event::PointerMoved(pos));
+    }
+
+    fn answer_prompts(&mut self) {
+        for sess in self.app.terminals.values_mut() {
+            while let Some(p) = sess.prompts.pop_front() {
+                let a = match &p.kind {
+                    PromptKind::HostKey { .. } => PromptAnswer::TrustOnce,
+                    PromptKind::Secret { .. } => {
+                        PromptAnswer::Values(vec![Zeroizing::new("secret".to_string())])
+                    }
+                    _ => PromptAnswer::Cancel,
+                };
+                p.answer(a);
+            }
+        }
+    }
+
+    /// Runs one script line. Returns the frames to wait afterwards.
+    fn run(&mut self, line: &str, ctx: &egui::Context) -> u32 {
+        let (cmd, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let nums: Vec<f32> = rest
+            .split_whitespace()
+            .filter_map(|n| n.parse().ok())
+            .collect();
+        let pt = |i: usize| egui::pos2(nums[i], nums[i + 1]);
+        match cmd {
+            "connect" => {
+                self.app.actions.push(Action::OpenSession(self.session));
+                self.waiting_connect = true;
+                10
+            }
+            "files" => {
+                if let Some(id) = self.app.workspace.active_id() {
+                    self.app.actions.push(Action::ToggleFiles(id));
+                }
+                30
+            }
+            "wait" => nums.first().copied().unwrap_or(10.0) as u32,
+            "move" => {
+                self.move_to(pt(0));
+                3
+            }
+            "click" | "rclick" | "dclick" => {
+                let p = pt(0);
+                self.move_to(p);
+                let b = if cmd == "rclick" {
+                    egui::PointerButton::Secondary
+                } else {
+                    egui::PointerButton::Primary
+                };
+                let n = if cmd == "dclick" { 2 } else { 1 };
+                for _ in 0..n {
+                    self.button(p, b, true);
+                    self.button(p, b, false);
+                }
+                5
+            }
+            "press" => {
+                let p = pt(0);
+                self.move_to(p);
+                self.button(p, egui::PointerButton::Primary, true);
+                3
+            }
+            "release" => {
+                let p = pt(0);
+                self.move_to(p);
+                self.button(p, egui::PointerButton::Primary, false);
+                3
+            }
+            "scroll" => {
+                let p = pt(0);
+                self.move_to(p);
+                self.inject.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, nums.get(2).copied().unwrap_or(-3.0)),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                5
+            }
+            "key" => {
+                let (key, modifiers) = parse_key(rest.trim());
+                for pressed in [true, false] {
+                    self.inject.push(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    });
+                }
+                5
+            }
+            "type" => {
+                self.inject.push(egui::Event::Text(rest.into()));
+                for pressed in [true, false] {
+                    self.inject.push(egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                10
+            }
+            "hover_file" => {
+                self.hover = rest
+                    .split('|')
+                    .map(|p| egui::HoveredFile {
+                        path: Some(PathBuf::from(p.trim())),
+                        ..Default::default()
+                    })
+                    .collect();
+                5
+            }
+            "drop" => {
+                self.hover.clear();
+                self.drop = rest
+                    .split('|')
+                    .map(|p| -> egui::DroppedFileHandle {
+                        Arc::new(ScriptFile(PathBuf::from(p.trim())))
+                    })
+                    .collect();
+                5
+            }
+            "theme" => {
+                self.app.settings.terminal.default_theme = rest.trim().into();
+                10
+            }
+            "mode" => {
+                self.app.settings.appearance.mode = match rest.trim() {
+                    "light" => UiMode::Light,
+                    "match" => UiMode::MatchTerminal,
+                    _ => UiMode::Dark,
+                };
+                10
+            }
+            "shot" => {
+                let path = self.out.join(format!("{}.png", rest.trim()));
+                self.shot_pending = true;
+                let done = self.shot_done.clone();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                    egui::ScreenshotCallback::new(move |img: Arc<egui::ColorImage>| {
+                        save_png(&path, &img);
+                        println!("saved {}", path.display());
+                        done.store(true, Ordering::SeqCst);
+                    }),
+                ));
+                0
+            }
+            other => panic!("unknown script command: {other}"),
+        }
+    }
+}
+
+impl eframe::App for Driver {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        raw.events.append(&mut self.inject);
+        raw.hovered_files.clone_from(&self.hover);
+        raw.dropped_files.append(&mut self.drop);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.answer_prompts();
+        self.app.run_frame(ui);
+        let ctx = ui.ctx().clone();
+        ctx.request_repaint();
+        if self.shot_pending {
+            if !self.shot_done.swap(false, Ordering::SeqCst) {
+                return;
+            }
+            self.shot_pending = false;
+        }
+        if self.waiting_connect {
+            let ok = !self.app.terminals.is_empty()
+                && self
+                    .app
+                    .terminals
+                    .values()
+                    .all(|t| t.state == ConnState::Connected);
+            if !ok {
+                return;
+            }
+            self.waiting_connect = false;
+            self.wait = 30;
+        }
+        if self.wait > 0 {
+            self.wait -= 1;
+            return;
+        }
+        match self.script.pop_front() {
+            Some(line) => self.wait = self.run(&line, &ctx),
+            None => {
+                self.app.view.quit_confirmed = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ScriptFile(PathBuf);
+
+impl egui::DroppedFile for ScriptFile {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+fn save_png(path: &std::path::Path, img: &egui::ColorImage) {
+    let [w, h] = img.resolution();
+    let mut bytes = Vec::with_capacity(w * h * 4);
+    for p in img.pixels() {
+        bytes.extend_from_slice(&p.to_srgba_unmultiplied());
+    }
+    let file = std::fs::File::create(path).expect("create png");
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header().expect("png header");
+    writer.write_image_data(&bytes).expect("png data");
+}
+
+fn main() -> eframe::Result {
+    let mut args = std::env::args().skip(1);
+    let script_path = PathBuf::from(args.next().expect("script file"));
+    let out = PathBuf::from(args.next().unwrap_or_else(|| "screenshots".into()));
+    let port: u16 = args.next().and_then(|p| p.parse().ok()).unwrap_or(2222);
+    std::fs::create_dir_all(&out).expect("output folder");
+    let script: VecDeque<String> = std::fs::read_to_string(&script_path)
+        .expect("script")
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+
+    let profile = tempfile::tempdir().expect("temp profile");
+    let mut boot = Bootstrap::load(AppPaths::at(profile.path(), true));
+    boot.settings.security.credentials = CredentialStorage::Never;
+    boot.settings.general.startup = StartupBehavior::Blank;
+    boot.settings.terminal.default_theme = "kanagawa".into();
+    // Downloads of a script run stay inside its throw-away profile.
+    boot.settings.general.default_download_dir = Some(profile.path().join("downloads"));
+    let _ = std::fs::create_dir_all(profile.path().join("downloads"));
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("NexTerm — ui script")
+            .with_inner_size([1280.0, 768.0])
+            .with_decorations(false),
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "nexterm-ui-script",
+        options,
+        Box::new(move |cc| {
+            let mut app = NexTermApp::new(cc, boot);
+            let mut s = SessionConfig::new("Dev server", Protocol::Ssh);
+            s.host = "127.0.0.1".into();
+            s.port = port;
+            s.username = "tester".into();
+            s.auth = AuthMethod::Password;
+            let session = app.sessions.add(s);
+            // Keep the profile alive for the whole run.
+            std::mem::forget(profile);
+            Ok(Box::new(Driver {
+                app,
+                out,
+                session,
+                script,
+                wait: 0,
+                waiting_connect: false,
+                shot_pending: false,
+                shot_done: Arc::new(AtomicBool::new(false)),
+                inject: Vec::new(),
+                hover: Vec::new(),
+                drop: Vec::new(),
+                pointer: egui::Pos2::ZERO,
+            }))
+        }),
+    )
+}

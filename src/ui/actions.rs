@@ -131,6 +131,9 @@ pub enum Action {
     // themes & appearance
     SetGlobalTheme(String),
     SetTabTheme(u64, Option<String>),
+    /// Stores the tab's current theme in its session (`None` clears it), so
+    /// the theme comes back on every connection of that session.
+    SaveTabThemeToSession(u64),
     SaveCustomTheme(Box<TerminalTheme>),
     DeleteCustomTheme(String),
     ImportThemeFile,

@@ -56,6 +56,10 @@ pub enum Icon {
     Power,
     Maximize,
     Restore,
+    /// Window button: maximise (a square).
+    WindowMaximize,
+    /// Window button: restore (two overlapping squares).
+    WindowRestore,
     More,
     Palette,
     Copy,
@@ -351,6 +355,17 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.poly(&[(20.0, 10.0), (14.0, 10.0), (14.0, 4.0)]);
             pen.line((14.0, 10.0), (21.0, 3.0));
             pen.line((3.0, 21.0), (10.0, 14.0));
+        }
+        WindowMaximize => pen.rect(5.0, 5.0, 14.0, 14.0, 1.0),
+        WindowRestore => {
+            pen.rect(4.0, 8.0, 12.0, 12.0, 1.0);
+            pen.poly(&[
+                (8.0, 8.0),
+                (8.0, 4.0),
+                (20.0, 4.0),
+                (20.0, 16.0),
+                (16.0, 16.0),
+            ]);
         }
         More => {
             for x in [5.0, 12.0, 19.0] {
@@ -711,5 +726,7 @@ mod tests {
         Icon::Power,
         Icon::Folder,
         Icon::Terminal,
+        Icon::WindowMaximize,
+        Icon::WindowRestore,
     ];
 }

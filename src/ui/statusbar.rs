@@ -103,7 +103,20 @@ pub fn show(ui: &mut egui::Ui, app: &mut NexTermApp, modal: bool) {
                             app.actions.push(Action::ToggleDiagnostics);
                         }
                     }
-                    ui.label(small(super::file_manager::transfer_summary(&app.transfers)));
+                    let summary = super::transfers_view::summary(&app.transfers);
+                    let failed = summary.contains("failed");
+                    let text = if failed {
+                        small(summary).color(app.chrome.err)
+                    } else {
+                        small(summary)
+                    };
+                    if ui
+                        .add(egui::Label::new(text).sense(egui::Sense::click()))
+                        .on_hover_text("Show transfers")
+                        .clicked()
+                    {
+                        app.view.show_transfers = !app.view.show_transfers;
+                    }
                     ui.label(small(app.settings.terminal.encoding.clone()));
                     let open = app.open_connection_count();
                     if open > 0 {

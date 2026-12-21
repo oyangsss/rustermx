@@ -1,103 +1,202 @@
-//! Transient notifications in the bottom-right corner.
+//! Transient notifications in the bottom-right corner, above the status bar.
+//!
+//! Every notification of the application goes through here, so they look and
+//! behave the same: information, success and warnings disappear after five
+//! seconds (not while the pointer is on them); errors stay until closed. A
+//! toast may carry actions, such as "Show in folder" after a download.
 
-use super::icons::Icon;
+use super::icons::{self, Icon};
 use super::tokens::Tokens;
 use crate::core::event::Level;
-use eframe::egui::{self, Align2, CornerRadius, Id, Order, Stroke};
+use eframe::egui::{self, Align2, CornerRadius, Id, Order, RichText, Stroke};
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const MAX_TOASTS: usize = 5;
 const LIFETIME: Duration = Duration::from_secs(5);
 
-/// Errors stay twice as long as other notifications.
-fn lifetime(level: Level) -> Duration {
-    if level == Level::Error {
-        LIFETIME * 2
-    } else {
-        LIFETIME
+/// A button on a toast.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToastAction {
+    ShowInFolder(PathBuf),
+    Open(PathBuf),
+}
+
+impl ToastAction {
+    fn label(&self) -> &'static str {
+        match self {
+            ToastAction::ShowInFolder(_) => "Show in folder",
+            ToastAction::Open(_) => "Open",
+        }
+    }
+
+    /// Runs the action; an error message when it could not be done.
+    pub fn run(&self) -> Result<(), String> {
+        let r = match self {
+            ToastAction::ShowInFolder(p) => crate::utils::reveal::show_in_folder(p),
+            ToastAction::Open(p) => crate::utils::reveal::open(p),
+        };
+        r.map_err(|e| format!("Could not open the file manager: {e}"))
     }
 }
 
 struct Toast {
+    id: u64,
     level: Level,
     text: String,
-    created: Instant,
+    /// Shown below the text in the monospace font (a path), middle-truncated.
+    detail: Option<String>,
+    actions: Vec<ToastAction>,
+    shown: Instant,
+}
+
+impl Toast {
+    fn expired(&self) -> bool {
+        self.level != Level::Error && self.shown.elapsed() >= LIFETIME
+    }
 }
 
 #[derive(Default)]
 pub struct Toasts {
     items: VecDeque<Toast>,
+    next_id: u64,
 }
 
 impl Toasts {
     pub fn push(&mut self, level: Level, text: impl Into<String>) {
+        self.push_with(level, text, None, Vec::new());
+    }
+
+    /// A toast with a detail line (shown monospace, e.g. a path) and buttons.
+    pub fn push_with(
+        &mut self,
+        level: Level,
+        text: impl Into<String>,
+        detail: Option<String>,
+        actions: Vec<ToastAction>,
+    ) {
         let text = text.into();
         match level {
             Level::Error => tracing::error!("{text}"),
             Level::Warning => tracing::warn!("{text}"),
             _ => tracing::info!("{text}"),
         }
+        self.next_id += 1;
         self.items.push_back(Toast {
+            id: self.next_id,
             level,
             text,
-            created: Instant::now(),
+            detail,
+            actions,
+            shown: Instant::now(),
         });
         while self.items.len() > MAX_TOASTS {
-            self.items.pop_front();
+            // Drop the oldest, errors last.
+            let i = self
+                .items
+                .iter()
+                .position(|t| t.level != Level::Error)
+                .unwrap_or(0);
+            self.items.remove(i);
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, chrome: &Tokens) {
-        self.items
-            .retain(|t| t.created.elapsed() < lifetime(t.level));
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Draws the toasts; returns the actions clicked this frame.
+    pub fn show(&mut self, ctx: &egui::Context, chrome: &Tokens) -> Vec<ToastAction> {
+        self.items.retain(|t| !t.expired());
+        let mut clicked = Vec::new();
         if self.items.is_empty() {
-            return;
+            return clicked;
         }
         let mut dismiss = None;
+        let mut hovered = None;
         egui::Area::new(Id::unique("nexterm_toasts"))
             .anchor(Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -36.0))
             .order(Order::Foreground)
             .show(ctx, |ui| {
-                ui.set_max_width(380.0);
-                for (i, t) in self.items.iter().enumerate() {
+                ui.set_width(360.0);
+                for t in &self.items {
                     let (color, icon) = match t.level {
                         Level::Info => (chrome.text_secondary, Icon::Info),
                         Level::Success => (chrome.ok, Icon::Check),
                         Level::Warning => (chrome.warn, Icon::Alert),
                         Level::Error => (chrome.err, Icon::Alert),
                     };
-                    let resp = egui::Frame::NONE
+                    let frame = egui::Frame::NONE
                         .fill(chrome.bg_elevated)
                         .stroke(Stroke::new(1.0, chrome.border_subtle))
                         .corner_radius(CornerRadius::same(super::tokens::radius::MENU))
                         .shadow(ui.visuals().popup_shadow)
                         .inner_margin(egui::Margin::symmetric(12, 8))
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                super::icons::show(ui, icon, color);
-                                ui.add(egui::Label::new(&t.text).wrap());
+                            ui.set_width(336.0);
+                            ui.horizontal_top(|ui| {
+                                icons::show(ui, icon, color);
+                                ui.vertical(|ui| {
+                                    ui.set_width(286.0);
+                                    ui.add(egui::Label::new(&t.text).wrap());
+                                    if let Some(d) = &t.detail {
+                                        let font = super::style::font_data(ui);
+                                        let shown =
+                                            super::widgets::middle_truncate(ui, d, &font, 286.0);
+                                        ui.add(egui::Label::new(
+                                            RichText::new(shown)
+                                                .font(font)
+                                                .color(chrome.text_muted),
+                                        ))
+                                        .on_hover_text(d);
+                                    }
+                                    if !t.actions.is_empty() {
+                                        ui.add_space(2.0);
+                                        ui.horizontal(|ui| {
+                                            for a in &t.actions {
+                                                if ui.small_button(a.label()).clicked() {
+                                                    clicked.push(a.clone());
+                                                }
+                                            }
+                                        });
+                                    }
+                                });
+                                if icons::icon_button(ui, chrome, Icon::Close, "Dismiss").clicked()
+                                {
+                                    dismiss = Some(t.id);
+                                }
                             });
-                        })
-                        .response
-                        .interact(egui::Sense::click());
-                    if resp.clicked() {
-                        dismiss = Some(i);
+                        });
+                    if frame.response.contains_pointer() {
+                        hovered = Some(t.id);
                     }
                     ui.add_space(6.0);
                 }
             });
-        if let Some(i) = dismiss {
-            self.items.remove(i);
+        // Reading a toast keeps it: the timer restarts when the pointer leaves.
+        if let Some(id) = hovered {
+            if let Some(t) = self.items.iter_mut().find(|t| t.id == id) {
+                t.shown = Instant::now();
+            }
+        }
+        if let Some(id) = dismiss {
+            self.items.retain(|t| t.id != id);
         }
         // Wake up again when the next toast expires (no busy repainting).
         if let Some(left) = self
             .items
             .iter()
-            .map(|t| lifetime(t.level).saturating_sub(t.created.elapsed()))
+            .filter(|t| t.level != Level::Error)
+            .map(|t| LIFETIME.saturating_sub(t.shown.elapsed()))
             .min()
         {
             ctx.request_repaint_after(left + Duration::from_millis(20));
         }
+        clicked
     }
 }

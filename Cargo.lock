@@ -2625,6 +2625,7 @@ dependencies = [
  "uuid",
  "windows-native-keyring-store",
  "windows-sys 0.59.0",
+ "winit",
  "winresource",
  "zbus-secret-service-keyring-store",
  "zeroize",

@@ -94,6 +94,7 @@ pub fn section_header(
     count: Option<usize>,
     open: Option<bool>,
 ) -> Response {
+    let mut truncated = false;
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
     if ui.is_rect_visible(rect) {
@@ -112,12 +113,23 @@ pub fn section_header(
             icons::paint(p, r, icon, t.text_muted);
             x += 16.0;
         }
-        let galley = egui::WidgetText::from(header_text(text, t)).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            rect.width() - (x - rect.left()) - 30.0,
-            egui::TextStyle::Small,
-        );
+        // Long names (nested groups) lose their middle, not their end, and
+        // show in full on hover.
+        let layout = |s: &str| {
+            egui::WidgetText::from(header_text(s, t)).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Small,
+            )
+        };
+        let avail = rect.width() - (x - rect.left()) - 30.0;
+        let mut galley = layout(text);
+        if galley.size().x > avail {
+            let shown = middle_truncate_by(text, avail, |s| layout(s).size().x);
+            galley = layout(&shown);
+            truncated = true;
+        }
         p.galley(
             egui::pos2(x, rect.center().y - galley.size().y / 2.0),
             galley,
@@ -133,7 +145,11 @@ pub fn section_header(
             );
         }
     }
-    resp
+    if truncated {
+        resp.on_hover_text(text)
+    } else {
+        resp
+    }
 }
 
 /// A small status dot; nothing for idle connections.
@@ -233,7 +249,14 @@ pub fn menu_item(ui: &mut Ui, icon: Icon, text: &str) -> Response {
 pub fn theme_swatch(ui: &mut Ui, theme: &TerminalTheme, size: egui::Vec2) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     if ui.is_rect_visible(rect) {
-        let p = ui.painter();
+        paint_theme_swatch(ui.painter(), rect, theme);
+    }
+    resp
+}
+
+/// Paints a small preview of `theme` into `rect`.
+pub fn paint_theme_swatch(p: &egui::Painter, rect: egui::Rect, theme: &TerminalTheme) {
+    {
         p.rect_filled(rect, CornerRadius::same(2), theme.background.to_color32());
         let n = 4.0;
         let w = (rect.width() - 6.0) / n;
@@ -256,11 +279,10 @@ pub fn theme_swatch(ui: &mut Ui, theme: &TerminalTheme, size: egui::Vec2) -> Res
         p.rect_stroke(
             rect,
             CornerRadius::same(2),
-            ui.visuals().widgets.noninteractive.bg_stroke,
+            egui::Stroke::new(1.0, theme.foreground.to_color32().gamma_multiply(0.25)),
             StrokeKind::Inside,
         );
     }
-    resp
 }
 
 /// Two-column key/value row inside a `Grid`.
@@ -273,4 +295,48 @@ pub fn kv(ui: &mut Ui, t: &Tokens, key: &str, value: impl Into<String>) {
         ui.add(egui::Label::new(v).truncate());
     }
     ui.end_row();
+}
+
+/// `text` shortened in the middle ("/home/user/…/file.txt") to fit `width`
+/// in `font`; unchanged when it fits.
+pub fn middle_truncate(ui: &Ui, text: &str, font: &egui::FontId, width: f32) -> String {
+    middle_truncate_by(text, width, |s| {
+        ui.fonts_mut(|f| {
+            f.layout_no_wrap(s.to_string(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+        })
+    })
+}
+
+/// [`middle_truncate`] with any way of measuring text.
+pub fn middle_truncate_by(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> String {
+    if measure(text) <= width {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    // Keep a little more of the end (the file name) than of the start.
+    let (mut lo, mut hi) = (0usize, chars.len());
+    let fits = |keep: usize| {
+        let tail = (keep * 3).div_ceil(5);
+        let head = keep - tail;
+        let s: String = chars[..head]
+            .iter()
+            .chain(['…'].iter())
+            .chain(chars[chars.len() - tail..].iter())
+            .collect();
+        (measure(&s) <= width, s)
+    };
+    let mut best = "…".to_string();
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let (ok, s) = fits(mid);
+        if ok {
+            best = s;
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    best
 }

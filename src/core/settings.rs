@@ -5,7 +5,7 @@
 //! clamps values that would make the UI unusable.
 
 use crate::core::session::AuthMethod;
-use crate::themes::manager::DEFAULT_THEME_ID;
+use crate::themes::manager::{DEFAULT_LIGHT_THEME_ID, DEFAULT_THEME_ID};
 use crate::themes::palette::Rgb;
 use crate::utils::fs::{quarantine, read_optional, write_atomic};
 use anyhow::Result;
@@ -104,9 +104,18 @@ pub struct AppSettings {
 pub struct GeneralSettings {
     pub startup: StartupBehavior,
     pub language: String,
+    /// Where downloads go (`None`: the system Downloads folder).
     pub default_download_dir: Option<PathBuf>,
+    /// Ask for a folder on every download instead.
+    pub ask_download_location: bool,
     pub confirm_close_with_connections: bool,
     pub new_tab: NewTabBehavior,
+    /// Draw the operating system's title bar instead of NexTerm's own.
+    pub native_decorations: bool,
+    /// Linux: run through XWayland on a Wayland desktop. Dropping files
+    /// from the file manager only works there (the windowing library has no
+    /// Wayland drag-and-drop yet). Applies on the next start.
+    pub linux_x11: bool,
 }
 
 impl Default for GeneralSettings {
@@ -115,8 +124,11 @@ impl Default for GeneralSettings {
             startup: StartupBehavior::Welcome,
             language: "en".into(),
             default_download_dir: None,
+            ask_download_location: false,
             confirm_close_with_connections: true,
             new_tab: NewTabBehavior::Landing,
+            native_decorations: false,
+            linux_x11: true,
         }
     }
 }
@@ -135,7 +147,10 @@ pub struct TerminalSettings {
     pub paste_on_right_click: bool,
     /// Ctrl+C copies when text is selected, otherwise it is sent as SIGINT.
     pub smart_ctrl_c: bool,
+    /// Theme of tabs that inherit, in a dark interface (and "Match terminal").
     pub default_theme: String,
+    /// Theme of tabs that inherit, in a light interface.
+    pub default_light_theme: String,
     pub background_opacity: f32,
     pub encoding: String,
     pub zoom: ZoomSettings,
@@ -152,6 +167,25 @@ pub const DEFAULT_UI_FONT_SIZE: f32 = 12.5;
 /// Custom accent when it is not taken from the terminal theme.
 pub const DEFAULT_ACCENT: Rgb = Rgb::from_hex(0xc8a96a);
 
+impl TerminalSettings {
+    /// The theme a tab without its own (or its session's) theme uses: the
+    /// light default in a light interface, the dark default otherwise.
+    pub fn global_theme(&self, mode: UiMode) -> &str {
+        match mode {
+            UiMode::Light => &self.default_light_theme,
+            _ => &self.default_theme,
+        }
+    }
+
+    /// The setting [`Self::global_theme`] reads in `mode`.
+    pub fn global_theme_mut(&mut self, mode: UiMode) -> &mut String {
+        match mode {
+            UiMode::Light => &mut self.default_light_theme,
+            _ => &mut self.default_theme,
+        }
+    }
+}
+
 impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
@@ -166,6 +200,7 @@ impl Default for TerminalSettings {
             paste_on_right_click: true,
             smart_ctrl_c: true,
             default_theme: DEFAULT_THEME_ID.into(),
+            default_light_theme: DEFAULT_LIGHT_THEME_ID.into(),
             background_opacity: 1.0,
             encoding: "UTF-8".into(),
             zoom: ZoomSettings::default(),
@@ -324,6 +359,9 @@ pub struct AppearanceSettings {
     pub sidebar_width: f32,
     /// Local and remote side by side instead of a Local | Remote switcher.
     pub file_panel_dual_pane: bool,
+    /// Share of the tab taken by the file panel beside or below the terminal
+    /// (drag the divider).
+    pub file_panel_ratio: f32,
     /// Turn hover fades off.
     pub reduce_motion: bool,
     pub show_sidebar: bool,
@@ -351,6 +389,7 @@ impl Default for AppearanceSettings {
             sidebar_show_host: false,
             sidebar_width: 240.0,
             file_panel_dual_pane: false,
+            file_panel_ratio: 0.45,
             reduce_motion: false,
             show_sidebar: true,
             show_toolbar: true,
@@ -477,6 +516,10 @@ impl AppSettings {
 
     /// Clamps numeric values into supported ranges.
     pub fn sanitize(&mut self) {
+        if !self.appearance.file_panel_ratio.is_finite() {
+            self.appearance.file_panel_ratio = 0.45;
+        }
+        self.appearance.file_panel_ratio = self.appearance.file_panel_ratio.clamp(0.15, 0.85);
         if self.version < 2 {
             // Version 2 brought the neutral design: bundled fonts and the
             // smaller UI text. Values the user never changed move along.
@@ -511,6 +554,9 @@ impl AppSettings {
         }
         if t.default_theme.trim().is_empty() {
             t.default_theme = DEFAULT_THEME_ID.into();
+        }
+        if t.default_light_theme.trim().is_empty() {
+            t.default_light_theme = DEFAULT_LIGHT_THEME_ID.into();
         }
         let s = &mut self.ssh;
         s.connect_timeout_secs = s.connect_timeout_secs.clamp(1, 300);

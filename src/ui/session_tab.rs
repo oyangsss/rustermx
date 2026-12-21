@@ -6,7 +6,7 @@ use super::file_manager::FmCtx;
 use super::icons::{self, Icon};
 use super::style;
 use super::terminal_preview::{self, PreviewOptions};
-use super::tokens::{size, Tokens};
+use super::tokens::{radius, size, Tokens};
 use super::widgets::{self, card, kv, protocol_badge};
 use crate::app::NexTermApp;
 use crate::connections::can_connect;
@@ -146,7 +146,7 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                         widgets::section_label(ui, "Terminal appearance", &chrome);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.menu_button("Theme for this tab", |ui| {
-                                tab_theme_menu(ui, app, tab.id, tab.theme_override.clone(), s.theme.clone());
+                                tab_theme_menu(ui, app, tab.id, tab.theme_override.clone(), s.theme.clone(), true);
                             });
                         });
                     });
@@ -257,31 +257,34 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
     let pane = ui.max_rect();
     // In a narrow pane (split view) the header keeps only the essentials.
     let compact = pane.width() < 700.0;
+    // The header belongs to this tab's terminal (in a split, not always the
+    // active one): its colours come from this tab's theme.
+    let ed = Tokens::build(&app.settings.appearance, &theme).on_editor();
     egui::Frame::NONE
-        .fill(chrome.bg_editor)
+        .fill(ed.bg_editor)
         .inner_margin(egui::Margin::symmetric(10, 0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_height(size::ROW + 2.0);
+            super::style::on_surface(ui, &ed);
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                breadcrumb(ui, &chrome, session.as_ref(), title.as_deref(), compact);
+                breadcrumb(ui, &ed, session.as_ref(), title.as_deref(), compact);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if state.is_open() {
                         if icons::icon_button_tinted(
                             ui,
-                            &chrome,
+                            &ed,
                             Icon::Power,
                             "Disconnect",
-                            Some(chrome.err),
+                            Some(ed.err),
                             false,
                         )
                         .clicked()
                         {
                             app.actions.push(Action::Disconnect(tab.id));
                         }
-                    } else if icons::icon_button(ui, &chrome, Icon::Refresh, "Reconnect").clicked()
-                    {
+                    } else if icons::icon_button(ui, &ed, Icon::Refresh, "Reconnect").clicked() {
                         app.actions.push(Action::Connect(tab.id));
                     }
                     terminal_menu(
@@ -300,7 +303,7 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                         let shown = app.sftp_visible(tab.id);
                         if icons::toggle_button(
                             ui,
-                            &chrome,
+                            &ed,
                             Icon::Folder,
                             "File panel (Ctrl+Shift+E)",
                             shown,
@@ -312,18 +315,18 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                     }
                     if files_only {
                         if let Some(s) = session.as_ref().filter(|s| s.protocol.is_ftp_based()) {
-                            security_badge(ui, &chrome, s);
+                            security_badge(ui, &ed, s);
                         }
                     } else {
                         if zoom_controls {
                             zoom_controls_ui(ui, app, tab.id, font_px);
                         }
                         if logging {
-                            ui.label(RichText::new("REC").small().color(chrome.err))
+                            ui.label(RichText::new("REC").small().color(ed.err))
                                 .on_hover_text(
                                     "This session's output is being written to a log file",
                                 );
-                            icons::show(ui, Icon::Record, chrome.err);
+                            icons::show(ui, Icon::Record, ed.err);
                         }
                         if !compact {
                             ui.add_space(8.0);
@@ -331,7 +334,7 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                                 RichText::new(format!("{}×{}", size.cols, size.rows))
                                     .small()
                                     .family(egui::FontFamily::Monospace)
-                                    .color(chrome.text_muted),
+                                    .color(ed.text_muted),
                             )
                             .on_hover_text("Columns × rows");
                         }
@@ -339,8 +342,8 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                     // Only states worth reading: connecting, ended, failed.
                     if !matches!(state, ConnState::Connected) && !compact {
                         let color = match state {
-                            ConnState::Closed { error: Some(_) } => chrome.err,
-                            _ => chrome.text_muted,
+                            ConnState::Closed { error: Some(_) } => ed.err,
+                            _ => ed.text_muted,
                         };
                         ui.add_space(8.0);
                         ui.add(
@@ -435,11 +438,7 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
     } else if files_only {
         (None, Some(area))
     } else {
-        let ratio = app
-            .file_managers
-            .get(&tab.id)
-            .map_or(0.45, |f| f.ratio)
-            .clamp(0.15, 0.85);
+        let ratio = app.settings.appearance.file_panel_ratio.clamp(0.15, 0.85);
         let below = app.settings.sftp.panel_position == PanelPosition::Bottom;
         const GAP: f32 = 5.0;
         let (t, f, splitter) = if below {
@@ -492,9 +491,10 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
             } else {
                 (area.right() - p.x) / area.width()
             };
-            if let Some(fm) = app.file_managers.get_mut(&tab.id) {
-                fm.ratio = r.clamp(0.15, 0.85);
-            }
+            app.settings.appearance.file_panel_ratio = r.clamp(0.15, 0.85);
+        }
+        if resp.drag_stopped() {
+            app.mark_settings_dirty();
         }
         (Some(t), Some(f))
     };
@@ -531,6 +531,15 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
 
 /// The file manager of a tab, wired to its connection and the queue.
 fn show_file_manager(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64) {
+    // SSH tabs have a terminal beside the panel; SFTP and FTP tabs do not.
+    let has_terminal = app
+        .workspace
+        .get(tab_id)
+        .and_then(|t| match t.kind {
+            TabKind::Session(id) => app.sessions.get(id),
+            _ => None,
+        })
+        .is_some_and(|s| s.protocol == Protocol::Ssh);
     let (sftp, status) = match app.terminals.get(&tab_id) {
         Some(t) => {
             let status = if t.sftp.is_some() {
@@ -566,8 +575,26 @@ fn show_file_manager(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64) {
         chrome: app.chrome,
         show_queue: app.settings.appearance.show_transfer_queue,
         dual_pane: app.settings.appearance.file_panel_dual_pane,
+        download_dir: app
+            .settings
+            .general
+            .default_download_dir
+            .clone()
+            .unwrap_or_else(crate::utils::reveal::system_downloads),
+        ask_download_location: app.settings.general.ask_download_location,
+        has_terminal,
     };
     let out = fm.show(ui, &mut fc);
+    if let Some(path) = out.cd_in_terminal {
+        if let Some(t) = app.terminals.get_mut(&tab_id) {
+            if t.state == ConnState::Connected {
+                // Single quotes keep the path literal in POSIX shells.
+                let quoted = format!("'{}'", path.replace('\'', "'\\''"));
+                t.write(format!("cd {quoted}\r").into_bytes());
+                t.focus_requested = true;
+            }
+        }
+    }
     if out.request_sftp {
         if let Some(t) = app.terminals.get_mut(&tab_id) {
             if t.state.is_open() {
@@ -737,7 +764,7 @@ fn breadcrumb(
 
 /// `− 14 +` zoom controls (drawn right to left); click the size to reset.
 fn zoom_controls_ui(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64, px: f32) {
-    let t = app.chrome;
+    let t = app.chrome.on_editor();
     if icons::icon_button(ui, &t, Icon::Plus, "Zoom in (Ctrl+= or Ctrl+wheel up)").clicked() {
         app.actions.push(Action::Zoom {
             tab: Some(tab_id),
@@ -825,6 +852,7 @@ fn terminal_menu(
                     tab_id,
                     tab.theme_override.clone(),
                     session.and_then(|s| s.theme.clone()),
+                    session.is_some(),
                 );
             });
             ui.separator();
@@ -884,45 +912,108 @@ fn terminal_menu(
     });
 }
 
-/// Body of the per-tab theme submenu. Hovering an entry previews it.
+/// Body of the per-tab theme submenu: Inherit, then the dark and the light
+/// themes, the active one checked. Hovering an entry previews it on the whole
+/// tab (terminal and header); a click applies it to this tab, and "Save for
+/// this session" keeps it for every later connection.
 fn tab_theme_menu(
     ui: &mut Ui,
     app: &mut NexTermApp,
     tab_id: u64,
     current: Option<String>,
     session_theme: Option<String>,
+    is_session: bool,
 ) {
-    let inherited_id = session_theme.unwrap_or_else(|| app.settings.terminal.default_theme.clone());
+    let chrome = app.chrome;
+    let inherited_id = session_theme.clone().unwrap_or_else(|| {
+        app.settings
+            .terminal
+            .global_theme(app.settings.appearance.mode)
+            .to_string()
+    });
     let inherited = app.themes.get_or_default(&inherited_id).name.clone();
-    if ui
-        .selectable_label(current.is_none(), format!("Inherit ({inherited})"))
-        .clicked()
-    {
+    let label = if session_theme.is_some() {
+        format!("Session default ({inherited})")
+    } else {
+        format!("Inherit ({inherited})")
+    };
+    if theme_row(ui, &chrome, None, &label, current.is_none()).clicked() {
         app.actions.push(Action::SetTabTheme(tab_id, None));
         ui.close();
     }
+    if is_session && current.is_some() {
+        let r = ui
+            .add(egui::Button::new((
+                icons::atom(Icon::Check),
+                "Save for this session",
+            )))
+            .on_hover_text("Use this theme every time this session connects");
+        if r.clicked() {
+            app.actions.push(Action::SaveTabThemeToSession(tab_id));
+            ui.close();
+        }
+    }
     ui.separator();
+    let themes: Vec<_> = app.themes.all().cloned().collect();
     egui::ScrollArea::vertical()
         .max_height(380.0)
         .show(ui, |ui| {
-            for th in app.themes.all() {
-                let r = ui
-                    .horizontal(|ui| {
-                        widgets::theme_swatch(ui, th, egui::vec2(22.0, 13.0));
-                        ui.selectable_label(
-                            current.as_deref() == Some(th.id.as_str()),
-                            th.name.as_str(),
-                        )
-                    })
-                    .inner;
-                if r.hovered() {
-                    app.view.hover_theme = Some(th.id.clone());
-                }
-                if r.clicked() {
-                    app.actions
-                        .push(Action::SetTabTheme(tab_id, Some(th.id.clone())));
-                    ui.close();
+            for (title, dark) in [("Dark", true), ("Light", false)] {
+                widgets::section_label(ui, title, &chrome);
+                for th in themes.iter().filter(|t| t.is_dark() == dark) {
+                    let on = current.as_deref() == Some(th.id.as_str());
+                    let r = theme_row(ui, &chrome, Some(th), &th.name, on);
+                    if r.hovered() {
+                        app.view.hover_theme_next = Some(th.id.clone());
+                    }
+                    if r.clicked() {
+                        app.actions
+                            .push(Action::SetTabTheme(tab_id, Some(th.id.clone())));
+                        ui.close();
+                    }
                 }
             }
         });
+}
+
+/// One full-width row of a theme menu: swatch, name, and a check when chosen.
+fn theme_row(
+    ui: &mut Ui,
+    t: &Tokens,
+    theme: Option<&crate::themes::palette::TerminalTheme>,
+    name: &str,
+    checked: bool,
+) -> egui::Response {
+    let w = 220.0;
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(w, size::ROW), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        if r.hovered() {
+            p.rect_filled(rect, radius::CONTROL, t.bg_hover);
+        }
+        let mut x = rect.left() + 6.0;
+        if let Some(th) = theme {
+            let sw = egui::Rect::from_min_size(
+                egui::pos2(x, rect.center().y - 6.5),
+                egui::vec2(22.0, 13.0),
+            );
+            widgets::paint_theme_swatch(p, sw, th);
+        }
+        x += 30.0;
+        p.text(
+            egui::pos2(x, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            name,
+            egui::TextStyle::Body.resolve(ui.style()),
+            t.text_primary,
+        );
+        if checked {
+            let c = egui::Rect::from_center_size(
+                egui::pos2(rect.right() - 12.0, rect.center().y),
+                egui::vec2(14.0, 14.0),
+            );
+            icons::paint(p, c, Icon::Check, t.accent);
+        }
+    }
+    r
 }

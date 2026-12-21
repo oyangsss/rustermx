@@ -24,9 +24,11 @@ pub mod term_glyphs;
 pub mod terminal_preview;
 pub mod terminal_view;
 pub mod theme_view;
+pub mod titlebar;
 pub mod toasts;
 pub mod tokens;
 pub mod toolbar;
+pub mod transfers_view;
 pub mod widgets;
 pub mod windterm_import;
 
@@ -43,6 +45,14 @@ pub struct ViewState {
     pub show_diagnostics: bool,
     /// Theme hovered in the toolbar picker: previewed live, not applied.
     pub hover_theme: Option<String>,
+    /// Set by a theme picker while the pointer is on one of its themes;
+    /// becomes `hover_theme` at the start of the next frame, so the chrome
+    /// and the terminal both draw the preview.
+    pub hover_theme_next: Option<String>,
+    /// The Transfers window (status bar › Transfers).
+    pub show_transfers: bool,
+    /// The window-decoration setting last sent to the window.
+    pub decorations_applied: Option<bool>,
     pub gallery_selected: Option<String>,
     /// Working copy of the custom theme being edited in the gallery.
     pub theme_draft: Option<TerminalTheme>,

@@ -6,6 +6,75 @@ All notable changes to NexTerm are listed here. The format follows
 
 ## [Unreleased]
 
+### Phase 8 (continued): Bugfix & Polish
+
+Fixes for file transfers, terminal themes, the terminal scrollbar and the
+window frame. Screenshots are in `docs/screenshots/bugfix/`.
+
+#### Fixed
+- **SFTP upload by drag and drop did nothing.** On Wayland the windowing
+  library (winit 0.30) has no file drag-and-drop, so drops never reached
+  NexTerm. On Windows and X11 a drop was ignored unless the (now hidden by
+  default) file panel was open and the last known pointer position was
+  inside it; the OS sends no pointer moves during a drag, so that position
+  was stale. Files dropped anywhere on the window of an SSH, SFTP or FTP tab
+  now upload to the remote folder shown, opening the file panel (and SFTP)
+  when needed. On Wayland desktops NexTerm runs through XWayland by default
+  so drops work (Settings › General; off for native Wayland, without drops).
+- **Unclear download location.** Downloads went to the hidden local pane's
+  folder. They now go to Settings › General › Default download folder (the
+  system Downloads folder unless set), or to a folder asked for each time
+  ("Always ask where to save"); with both panes shown, to the local folder
+  shown. Every transfer row shows its full destination, and a finished
+  download shows a toast with *Show in folder* and *Open*.
+- **Clipped transfer list.** Rows were three lines in 40 px. Rows are now
+  44 px with two painted lines (name and destination; a 3 px bar with
+  size · speed · time left, or the error), the list scrolls, and its height
+  can be dragged.
+- **Terminal theme changes had no visible effect in some cases.** Hovering a
+  theme previewed the header only (the preview was set after the terminal had
+  been drawn and cleared before the next frame); "Inherit" ignored a light
+  interface; header text kept the interface colours, unreadable on a light
+  terminal in a dark interface. The preview now reaches the terminal, Inherit
+  follows the interface (new *Default theme (light interface)* setting), and
+  the header, the active tab and the pane bar take their colours from the
+  terminal theme.
+- **Terminal scrollbar could not be clicked or dragged, and lagged.** It was
+  only painted, and its position formula never reached the bottom of the
+  track. The thumb can now be dragged, a click on the track pages up or down,
+  and the position is exact while output streams.
+
+#### Added
+- Upload files… / Upload folder… (toolbar and context menu of the remote
+  pane, "Upload files here…" on folders), Download and *Download to…*; rows
+  dragged between panes can be dropped on a folder row.
+- Name conflicts ask *Overwrite / Rename / Skip* with *Apply to all*;
+  Rename keeps both ("report (1).pdf").
+- *Open in terminal* (cd to a remote folder) and *Show in folder* in the file
+  panel; the panel's width or height is remembered.
+- A Transfers window, opened by clicking "Transfers" in the status bar, which
+  now shows the active count, overall progress and failures.
+- NexTerm's own title bar: logo, menus, drag area and minimise / maximise /
+  close (46 × 36, close turns red). Double-click the title bar or the empty
+  tab bar to maximise or restore; edges resize the window. *Use native window
+  decorations* (Settings › General) brings back the system's.
+- "Save for this session" in the tab theme menu: the theme is stored in the
+  session and used on every connection.
+
+#### Changed
+- The tab theme menu groups themes into Dark and Light and checks the one in
+  use.
+- The sidebar highlights the session of the focused tab; long group names
+  are shortened in the middle, with the full name on hover.
+- One toast component everywhere: bottom right above the status bar, closes
+  after 5 s (not while hovered), errors stay until closed, optional buttons.
+
+#### Not in this round
+- Following the terminal's directory in the file panel (OSC 7).
+- Renaming a tab by double-clicking it.
+- Pointer-accurate OS drops onto a folder row: the windowing library reports
+  no pointer position during an OS drag, so OS drops go to the folder shown.
+
 ### Phase 8 (continued): Visual refinement and design system
 
 A calmer, denser interface. No connection, transfer or credential code

@@ -113,7 +113,7 @@ impl NexTermApp {
         let paths_known_hosts = paths.known_hosts_file();
         let credentials = crate::security::Credentials::new(paths.vault_file());
         let theme = themes
-            .get_or_default(&settings.terminal.default_theme)
+            .get_or_default(settings.terminal.global_theme(settings.appearance.mode))
             .clone();
         let chrome = Tokens::build(&settings.appearance, &theme);
         let font_error =
@@ -173,8 +173,13 @@ impl NexTermApp {
             _ => None,
         });
         let tab_override = tab.and_then(|t| t.theme_override.as_deref());
-        self.themes
-            .resolve(&self.settings.terminal.default_theme, session, tab_override)
+        self.themes.resolve(
+            self.settings
+                .terminal
+                .global_theme(self.settings.appearance.mode),
+            session,
+            tab_override,
+        )
     }
 
     pub fn mark_settings_dirty(&mut self) {
@@ -601,13 +606,31 @@ impl NexTermApp {
             | Action::ResetZoom(_)) => self.apply_workspace(a),
             Action::SetGlobalTheme(id) => {
                 if self.themes.get(&id).is_some() {
-                    self.settings.terminal.default_theme = id;
+                    let mode = self.settings.appearance.mode;
+                    *self.settings.terminal.global_theme_mut(mode) = id;
                     self.mark_settings_dirty();
                 }
             }
             Action::SetTabTheme(tab_id, theme) => {
                 if let Some(t) = self.workspace.tab_mut_by_id(tab_id) {
                     t.theme_override = theme;
+                }
+            }
+            Action::SaveTabThemeToSession(tab_id) => {
+                let Some(tab) = self.workspace.get(tab_id).cloned() else {
+                    return;
+                };
+                let TabKind::Session(sid) = tab.kind else {
+                    return;
+                };
+                if let Some(mut cfg) = self.sessions.get(sid).cloned() {
+                    cfg.theme = tab.theme_override.clone();
+                    let name = cfg.name.clone();
+                    self.sessions.update(cfg);
+                    if let Some(t) = self.workspace.tab_mut_by_id(tab_id) {
+                        t.theme_override = None;
+                    }
+                    self.notify(Level::Success, format!("Theme saved for “{name}”"));
                 }
             }
             Action::SaveCustomTheme(theme) => match self.themes.save_custom(*theme) {
@@ -627,6 +650,11 @@ impl NexTermApp {
                 Ok(()) => {
                     if self.settings.terminal.default_theme == id {
                         self.settings.terminal.default_theme = DEFAULT_THEME_ID.into();
+                        self.mark_settings_dirty();
+                    }
+                    if self.settings.terminal.default_light_theme == id {
+                        self.settings.terminal.default_light_theme =
+                            crate::themes::manager::DEFAULT_LIGHT_THEME_ID.into();
                         self.mark_settings_dirty();
                     }
                     self.view.gallery_selected = None;
@@ -903,6 +931,11 @@ impl NexTermApp {
         self.poll_terminals();
         self.poll_transfers();
         self.check_idle_lock(&ctx);
+        let native = self.settings.general.native_decorations;
+        crate::ui::titlebar::sync_decorations(&ctx, native, &mut self.view.decorations_applied);
+        if !native {
+            crate::ui::titlebar::resize_edges(&ctx);
+        }
         let locked = self.view.lock.locked;
         if locked {
             // Nothing of the workspace is drawn (no terminal can take the
@@ -912,9 +945,14 @@ impl NexTermApp {
             self.handle_shortcuts(&ctx);
             // Re-established by the focused terminal widget during this frame.
             self.view.terminal_focused = false;
+            // The hover preview is re-established each frame by the picker; the
+            // theme hovered last frame is drawn this frame, by everything.
+            let preview = self.view.hover_theme_next.take();
+            if preview != self.view.hover_theme {
+                ctx.request_repaint();
+            }
+            self.view.hover_theme = preview;
             self.update_style(&ctx);
-            // The hover preview is re-established each frame by the picker.
-            self.view.hover_theme = None;
 
             let modal = self.view.dialog.is_some()
                 || self.view.vault_dialog.is_some()
@@ -940,8 +978,15 @@ impl NexTermApp {
                 conn_prompt::show(&ctx, self);
             }
             diagnostics::show(&ctx, self);
+            crate::ui::transfers_view::window(&ctx, self);
+            self.route_dropped_files(&ctx);
+            self.file_drop_hint(&ctx);
             let chrome = self.chrome;
-            self.toasts.show(&ctx, &chrome);
+            for a in self.toasts.show(&ctx, &chrome) {
+                if let Err(e) = a.run() {
+                    self.toasts.push(Level::Error, e);
+                }
+            }
         }
 
         self.process_actions();
