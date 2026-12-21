@@ -62,6 +62,31 @@ pub struct LockState {
     pub input: Secret,
     pub error: Option<String>,
     pub last_activity: Option<Instant>,
+    /// Unix time the window was locked (shown as "Locked at HH:MM").
+    pub locked_at: Option<i64>,
+    /// Wrong passwords in a row.
+    pub failures: u32,
+    /// No attempt is taken before this (after [`FREE_ATTEMPTS`] failures).
+    pub retry_at: Option<Instant>,
+    /// Whether the vault was open when the window was locked: it is opened
+    /// again on unlock, otherwise the password is only checked.
+    pub reopen_vault: bool,
+    /// The title last sent to the window (locked or not).
+    pub title_locked: Option<bool>,
+}
+
+/// Wrong passwords allowed before attempts are spaced out.
+pub const FREE_ATTEMPTS: u32 = 5;
+
+/// Wait before the next attempt after `failures` wrong passwords in a row:
+/// none for the first [`FREE_ATTEMPTS`], then 5 s, 15 s and 30 s.
+pub fn retry_delay(failures: u32) -> Option<Duration> {
+    let extra = failures.checked_sub(FREE_ATTEMPTS)?;
+    Some(Duration::from_secs(match extra {
+        0 => 5,
+        1 => 15,
+        _ => 30,
+    }))
 }
 
 fn password_field(ui: &mut Ui, label: &str, value: &mut Secret, focus: bool) -> bool {
@@ -290,56 +315,93 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
     }
 }
 
-/// Full-window lock screen shown after the idle timeout. Connections keep
-/// running underneath; only the window content is hidden.
+/// Full-window lock screen. Nothing of the workspace is drawn while it is up
+/// (no terminal text, tab titles, session names or files exist in the frame),
+/// and no input reaches a terminal. Connections and transfers keep running
+/// underneath; their output is kept in the terminal buffers.
 pub fn lock_screen(ctx: &egui::Context, app: &mut NexTermApp) {
     let chrome = app.chrome;
+    // OS drops are refused while locked.
+    ctx.input_mut(|i| {
+        i.raw.dropped_files.clear();
+        i.raw.hovered_files.clear();
+    });
+    let now = Instant::now();
+    let waiting = app.view.lock.retry_at.filter(|t| *t > now);
+    if let Some(t) = waiting {
+        ctx.request_repaint_after((t - now).min(Duration::from_millis(250)));
+    }
     egui::Area::new(Id::unique("lock_screen"))
         .order(egui::Order::Foreground)
         .fixed_pos(egui::Pos2::ZERO)
         .show(ctx, |ui| {
             let rect = ctx.content_rect();
             ui.painter().rect_filled(rect, 0.0, chrome.bg_app);
-            ui.allocate_rect(rect, egui::Sense::click_and_drag());
-            let width = 340.0;
-            let area = egui::Rect::from_center_size(rect.center(), egui::vec2(width, 230.0));
+            // The window can still be moved by its empty top strip.
+            if !app.settings.general.native_decorations {
+                let strip = egui::Rect::from_min_max(
+                    rect.min,
+                    egui::pos2(rect.right(), rect.top() + super::tokens::size::TITLEBAR),
+                );
+                super::titlebar::drag_region(ui, strip, Id::unique("lock_drag"));
+                let mut buttons = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(strip)
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                );
+                super::titlebar::window_buttons(&mut buttons, &chrome);
+            }
+            let width = 320.0;
+            let area = egui::Rect::from_center_size(rect.center(), egui::vec2(width, 260.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
                 ui.vertical_centered(|ui| {
-                    widgets::logo(ui, 44.0, &chrome);
-                    ui.add_space(8.0);
+                    widgets::logo(ui, 36.0, &chrome);
+                    ui.add_space(10.0);
                     ui.label(RichText::new("NexTerm is locked").heading().strong());
+                    let lock = &mut app.view.lock;
+                    let when = lock
+                        .locked_at
+                        .map(|t| {
+                            let clock = crate::utils::time::format_clock(t);
+                            format!("Locked at {}", &clock[..clock.len().min(5)])
+                        })
+                        .unwrap_or_default();
+                    ui.label(RichText::new(when).color(chrome.text_muted));
                     ui.label(
-                        RichText::new("Your sessions are still connected.")
+                        RichText::new("Your sessions and transfers are still running.")
                             .color(chrome.text_secondary),
                     );
-                    ui.add_space(10.0);
-                    let lock = &mut app.view.lock;
-                    let r = ui.add(
+                    ui.add_space(12.0);
+                    let r = ui.add_enabled(
+                        waiting.is_none(),
                         egui::TextEdit::singleline(&mut *lock.input)
                             .password(true)
                             .hint_text("Master password")
                             .desired_width(width),
                     );
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if !enter {
+                    if !enter && waiting.is_none() {
                         r.request_focus();
                     }
-                    if let Some(e) = &lock.error {
+                    let message = match waiting {
+                        Some(t) => Some(format!(
+                            "Too many wrong passwords. Try again in {} s.",
+                            (t - now).as_secs() + 1
+                        )),
+                        None => lock.error.clone(),
+                    };
+                    if let Some(e) = message {
+                        ui.add_space(4.0);
                         ui.label(RichText::new(e).color(chrome.err));
                     }
-                    ui.add_space(6.0);
-                    let clicked = widgets::primary_button(ui, &chrome, "Unlock").clicked();
-                    if enter || clicked {
-                        let typed = std::mem::take(&mut lock.input);
-                        match app.credentials.vault.unlock(&typed) {
-                            Ok(()) => {
-                                let lock = &mut app.view.lock;
-                                lock.locked = false;
-                                lock.error = None;
-                                lock.last_activity = Some(Instant::now());
-                            }
-                            Err(e) => app.view.lock.error = Some(vault_error(e)),
-                        }
+                    ui.add_space(8.0);
+                    let clicked = ui
+                        .add_enabled_ui(waiting.is_none(), |ui| {
+                            widgets::primary_button(ui, &chrome, "Unlock").clicked()
+                        })
+                        .inner;
+                    if (enter || clicked) && waiting.is_none() && !lock.input.is_empty() {
+                        app.try_unlock();
                     }
                 });
             });
@@ -532,39 +594,139 @@ impl NexTermApp {
         }
     }
 
-    /// Records user activity and locks after the idle timeout.
+    /// Records user activity and locks after the idle timeout, when the
+    /// window is minimised, or when the OS session locks or sleeps (each if
+    /// turned on in Settings › Security).
     pub fn check_idle_lock(&mut self, ctx: &egui::Context) {
-        let sec = &self.settings.security;
+        let sec = self.settings.security.clone();
+        crate::utils::os_lock::sync(&mut self.os_lock, ctx, sec.lock_on_os_lock);
         let lock = &mut self.view.lock;
         let active = ctx.input(|i| !i.events.is_empty() || i.pointer.is_moving());
         let now = Instant::now();
         if active || lock.last_activity.is_none() {
             lock.last_activity = Some(now);
         }
-        if lock.locked || !sec.lock_on_idle || !self.credentials.vault.exists() {
+        let os_locked = self.os_lock.as_ref().is_some_and(|w| w.take_trigger());
+        if lock.locked || !self.credentials.vault.exists() {
+            return;
+        }
+        if os_locked {
+            self.lock_window();
+            return;
+        }
+        if sec.lock_on_minimize && ctx.input(|i| i.viewport().minimized == Some(true)) {
+            self.lock_window();
+            return;
+        }
+        if !sec.lock_on_idle {
             return;
         }
         let timeout = Duration::from_secs(u64::from(sec.lock_timeout_minutes) * 60);
         let idle = now.duration_since(lock.last_activity.unwrap_or(now));
         if idle >= timeout {
-            self.lock_now();
+            self.lock_window();
         } else {
             // Wake up once when the timeout is reached, not every frame.
             ctx.request_repaint_after(timeout - idle);
         }
     }
 
-    /// Locks the window and the vault.
+    /// The Lock command: locks at once, or, without a master password,
+    /// offers to set one (the lock screen needs it).
     pub fn lock_now(&mut self) {
-        if !self.credentials.vault.exists() {
+        if self.credentials.vault.exists() {
+            self.lock_window();
+        } else {
+            self.notify(
+                Level::Info,
+                "Set a master password to lock NexTerm. Locking hides the window \
+                 content until the password is entered again.",
+            );
+            self.view.vault_dialog = Some(VaultDialog::Create {
+                new: Default::default(),
+                confirm: Default::default(),
+                error: None,
+            });
+        }
+    }
+
+    /// Locks the window: wipes the decrypted vault and the passwords typed
+    /// during connections from memory. Connections stay up.
+    pub fn lock_window(&mut self) {
+        if self.view.lock.locked || !self.credentials.vault.exists() {
             return;
         }
+        let reopen = self.credentials.vault.is_unlocked();
         self.credentials.vault.lock();
+        for t in self.terminals.values() {
+            if let Ok(mut c) = t.secrets.lock() {
+                c.clear();
+            }
+        }
         self.view.prompt_inputs.clear();
         self.view.vault_dialog = None;
+        self.view.hover_theme = None;
+        self.view.hover_theme_next = None;
+        self.view.hover_font = None;
+        self.view.hover_font_next = None;
         let lock = &mut self.view.lock;
         lock.locked = true;
+        lock.reopen_vault = reopen;
+        lock.locked_at = Some(crate::utils::time::unix_now());
         lock.input = Secret::default();
         lock.error = None;
+        self.egui_ctx.request_repaint();
+        tracing::info!("window locked");
+    }
+
+    /// Checks the password typed on the lock screen (it is wiped right after)
+    /// and unlocks, or counts a failure and spaces out further attempts.
+    pub fn try_unlock(&mut self) {
+        let typed = std::mem::take(&mut self.view.lock.input);
+        let result = if self.view.lock.reopen_vault {
+            self.credentials.vault.unlock(&typed)
+        } else {
+            self.credentials.vault.verify(&typed)
+        };
+        drop(typed);
+        let lock = &mut self.view.lock;
+        match result {
+            Ok(()) => {
+                lock.locked = false;
+                lock.error = None;
+                lock.failures = 0;
+                lock.retry_at = None;
+                lock.locked_at = None;
+                lock.last_activity = Some(Instant::now());
+                tracing::info!("window unlocked");
+            }
+            Err(VaultError::WrongPassword) => {
+                lock.failures += 1;
+                lock.retry_at = retry_delay(lock.failures).map(|d| Instant::now() + d);
+                lock.error = Some(if lock.failures >= FREE_ATTEMPTS {
+                    format!("Wrong master password ({} attempts).", lock.failures)
+                } else {
+                    "Wrong master password.".into()
+                });
+            }
+            Err(e) => lock.error = Some(vault_error(e)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrong_passwords_are_spaced_out_after_five() {
+        for n in 0..FREE_ATTEMPTS {
+            assert_eq!(retry_delay(n), None);
+        }
+        let secs = |n| retry_delay(n).map(|d| d.as_secs());
+        assert_eq!(secs(5), Some(5));
+        assert_eq!(secs(6), Some(15));
+        assert_eq!(secs(7), Some(30));
+        assert_eq!(secs(40), Some(30));
     }
 }

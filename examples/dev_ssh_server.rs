@@ -72,6 +72,7 @@ Commands:\r
   colors    16 / 256 / truecolor palettes and text styles\r
   unicode   wide characters, emoji, combining marks, box drawing\r
   seq N     print N numbered lines (scrollback test)\r
+  tick N    print a line every second, N times (output while away)\r
   size      show the terminal size\r
   top       full-screen demo (alternate screen, resize, mouse); q to quit\r
   exit      end the session (Ctrl+D works too)\r
@@ -164,6 +165,29 @@ impl DevServer {
                 (1..=n.min(100_000))
                     .map(|i| format!("line {i}\r\n"))
                     .collect()
+            }
+            Some("tick") => {
+                let n: u32 = parts
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(10)
+                    .min(3600);
+                let handle = session.handle();
+                tokio::spawn(async move {
+                    for i in 1..=n {
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        let line = format!("tick {i}/{n}\r\n").into_bytes();
+                        if handle.data(channel, line).await.is_err() {
+                            return;
+                        }
+                    }
+                    let _ = handle.data(channel, PROMPT.as_bytes().to_vec()).await;
+                });
+                session.data(
+                    channel,
+                    format!("printing {n} lines, one a second\r\n").into_bytes(),
+                )?;
+                return Ok(());
             }
             Some("top") => {
                 sh.fullscreen = true;

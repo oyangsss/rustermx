@@ -172,9 +172,14 @@ impl NexTermApp {
     /// Terminal font size of a tab (its zoom, else the default size).
     pub fn font_size_for(&self, tab: &Tab) -> f32 {
         let t = &self.settings.terminal;
+        // This tab's zoom, else its session's size, else the default.
+        let base = self
+            .session_of(tab)
+            .and_then(|s| s.font_size)
+            .unwrap_or(t.font_size);
         let size = match t.zoom.scope {
-            ZoomScope::PerTab => tab.font_size.unwrap_or(t.font_size),
-            ZoomScope::Global => t.font_size,
+            ZoomScope::PerTab => tab.font_size.unwrap_or(base),
+            ZoomScope::Global => base,
         };
         t.zoom.clamp(size)
     }
@@ -492,6 +497,27 @@ pub fn parse_target(input: &str) -> Option<(Option<String>, String, Option<u16>)
             .as_deref()
             .is_none_or(|u| !u.contains(char::is_whitespace));
     valid.then_some((user, host, port))
+}
+
+impl NexTermApp {
+    /// The saved session a tab shows, if any.
+    pub fn session_of(&self, tab: &Tab) -> Option<&crate::core::session::SessionConfig> {
+        match tab.kind {
+            TabKind::Session(id) => self.sessions.get(id),
+            _ => None,
+        }
+    }
+
+    /// Terminal font of a tab: the font hovered in a font picker (preview),
+    /// else its session's font, else the default.
+    pub fn font_family_for(&self, tab: &Tab) -> String {
+        if let Some(f) = &self.view.hover_font {
+            return f.clone();
+        }
+        self.session_of(tab)
+            .and_then(|s| s.font_family.clone())
+            .unwrap_or_else(|| self.settings.terminal.font_family.clone())
+    }
 }
 
 #[cfg(test)]

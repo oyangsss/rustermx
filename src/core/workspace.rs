@@ -699,7 +699,8 @@ impl Workspace {
                     pinned: t.pinned,
                     hidden_since: t.hidden_at.map(unix_secs),
                     font_size: t.font_size,
-                    theme: t.theme_override.clone(),
+                    // A tab's own theme lasts until it closes.
+                    theme: None,
                 })
                 .collect(),
             active: self.active,
@@ -731,7 +732,6 @@ impl Workspace {
             tab.pinned = saved.pinned && w.tabs.iter().all(|t| t.pinned);
             tab.hidden_at = saved.hidden_since.map(from_unix_secs);
             tab.font_size = saved.font_size.filter(|f| f.is_finite());
-            tab.theme_override = saved.theme.clone();
             ids[i] = Some(tab.id);
             w.tabs.push(tab);
         }

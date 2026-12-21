@@ -104,3 +104,43 @@ fn zoom_range_is_repaired() {
     assert!(z.min <= z.max && z.step > 0.0);
     assert!(z.min <= s.terminal.font_size && s.terminal.font_size <= z.max);
 }
+
+#[test]
+fn default_theme_survives_a_restart_in_each_interface_mode() {
+    use nexterm::core::settings::FOLLOW_INTERFACE_THEME;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    let mut s = AppSettings::defaults();
+    *s.terminal.global_theme_mut(UiMode::Dark) = "dracula".into();
+    *s.terminal.global_theme_mut(UiMode::Light) = FOLLOW_INTERFACE_THEME.into();
+    s.save(&path).unwrap();
+    let (loaded, _) = AppSettings::load(&path);
+    assert_eq!(loaded.terminal.global_theme(UiMode::Dark), "dracula");
+    assert_eq!(
+        loaded.terminal.global_theme(UiMode::MatchTerminal),
+        "dracula"
+    );
+    // "Follow interface" is stored as such and shown as NexTerm's own theme.
+    assert_eq!(
+        loaded.terminal.global_theme_setting(UiMode::Light),
+        FOLLOW_INTERFACE_THEME
+    );
+    assert_eq!(loaded.terminal.global_theme(UiMode::Light), "nexterm-light");
+}
+
+#[test]
+fn config_from_before_the_appearance_settings_opens_with_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    // Only fields of the first public preview.
+    std::fs::write(
+        &path,
+        "version = 1\n[terminal]\nfont_family = \"Built-in monospace\"\nfont_size = 14.0\ndefault_theme = \"nord\"\n[appearance]\nmode = \"light\"\n",
+    )
+    .unwrap();
+    let (s, warning) = AppSettings::load(&path);
+    assert!(warning.is_none(), "{warning:?}");
+    assert_eq!(s.terminal.default_theme, "nord");
+    assert_eq!(s.terminal.global_theme(UiMode::Light), "nexterm-light");
+    assert_eq!(s.terminal.font_family, "JetBrains Mono");
+}

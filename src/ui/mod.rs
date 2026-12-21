@@ -7,6 +7,7 @@ pub mod conn_prompt;
 pub mod diagnostics;
 pub mod dialogs;
 pub mod file_manager;
+pub mod font_picker;
 pub mod fonts;
 pub mod icon;
 pub mod icons;
@@ -49,6 +50,12 @@ pub struct ViewState {
     /// becomes `hover_theme` at the start of the next frame, so the chrome
     /// and the terminal both draw the preview.
     pub hover_theme_next: Option<String>,
+    /// Terminal font previewed while a font picker entry is hovered (set by
+    /// the picker each frame, like the theme preview).
+    pub hover_font: Option<String>,
+    pub hover_font_next: Option<String>,
+    /// Screen-capture protection last applied to the window.
+    pub capture_applied: Option<bool>,
     /// The Transfers window (status bar › Transfers).
     pub show_transfers: bool,
     /// The window-decoration setting last sent to the window.

@@ -6,6 +6,7 @@ use super::widgets;
 use crate::core::session::{
     AuthMethod, CredentialState, Protocol, ProxyKind, SecretKind, SessionConfig,
 };
+use crate::core::settings::{MAX_FONT_SIZE, MIN_FONT_SIZE};
 use eframe::egui::{self, Id, RichText, Ui};
 use std::path::PathBuf;
 
@@ -470,6 +471,9 @@ fn connection(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
 }
 
 fn terminal(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
+    let chrome = dc.chrome;
+    let global_font = dc.settings.terminal.font_family.clone();
+    let global_size = dc.settings.terminal.font_size;
     let themes: Vec<(String, String)> = dc
         .themes
         .all()
@@ -547,6 +551,50 @@ fn terminal(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
                     ui.selectable_value(&mut d.theme, Some(id.clone()), name.as_str());
                 }
             });
+        ui.end_row();
+        ui.label("Terminal font");
+        let font_default = format!("Use default ({})", super::fonts::font_label(&global_font));
+        let font_text = d
+            .font_family
+            .as_deref()
+            .map(super::fonts::font_label)
+            .unwrap_or_else(|| font_default.clone());
+        egui::ComboBox::from_id_salt("ed_font")
+            .selected_text(font_text)
+            .width(240.0)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(d.font_family.is_none(), &font_default)
+                    .clicked()
+                {
+                    d.font_family = None;
+                }
+                let current = d.font_family.clone().unwrap_or_default();
+                let mut hover = None;
+                if let Some(f) = super::font_picker::font_list(ui, &chrome, &current, &mut hover) {
+                    d.font_family = Some(f);
+                }
+            });
+        ui.end_row();
+        ui.label("Font size");
+        ui.horizontal(|ui| {
+            let mut own = d.font_size.is_some();
+            if ui.checkbox(&mut own, "Own size").changed() {
+                d.font_size = own.then_some(global_size);
+            }
+            if let Some(s) = d.font_size.as_mut() {
+                ui.add(
+                    egui::DragValue::new(s)
+                        .range(MIN_FONT_SIZE..=MAX_FONT_SIZE)
+                        .speed(0.25)
+                        .suffix(" pt"),
+                );
+            } else {
+                ui.label(
+                    RichText::new(format!("Default ({global_size:.1})")).color(chrome.text_muted),
+                );
+            }
+        });
         ui.end_row();
     });
 }

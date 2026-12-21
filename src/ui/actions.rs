@@ -131,6 +131,16 @@ pub enum Action {
     // themes & appearance
     SetGlobalTheme(String),
     SetTabTheme(u64, Option<String>),
+    /// A session's own theme (`None`: the default).
+    SetSessionTheme(uuid::Uuid, Option<String>),
+    /// The default terminal font (settings value of a font).
+    SetGlobalFont(String),
+    /// The default terminal font size (clears per-tab zoom).
+    SetGlobalFontSize(f32),
+    /// A session's own font (`None`: the default).
+    SetSessionFont(uuid::Uuid, Option<String>),
+    /// A session's own font size (`None`: the default).
+    SetSessionFontSize(uuid::Uuid, Option<f32>),
     /// Stores the tab's current theme in its session (`None` clears it), so
     /// the theme comes back on every connection of that session.
     SaveTabThemeToSession(u64),

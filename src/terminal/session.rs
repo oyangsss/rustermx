@@ -157,6 +157,10 @@ impl SecretCache {
     pub fn forget(&mut self, key: &str) {
         self.map.remove(key);
     }
+    /// Wipes every secret typed during this connection (the lock screen).
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
 }
 
 pub type Secrets = Arc<Mutex<SecretCache>>;

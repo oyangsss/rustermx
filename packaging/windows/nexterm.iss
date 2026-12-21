@@ -68,6 +68,7 @@ Source: "{#SourceDir}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\Inter-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\JetBrainsMono-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\font-licenses\*"; DestDir: "{app}\font-licenses"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\NexTerm"; Filename: "{app}\nexterm.exe"; Comment: "SSH, SFTP and FTP client"

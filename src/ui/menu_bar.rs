@@ -5,6 +5,7 @@
 //! checkboxes reflect the persisted settings.
 
 use super::actions::{Action, Panel};
+use super::icons::Icon;
 use super::tokens::size;
 use crate::app::NexTermApp;
 use crate::core::session::Protocol;
@@ -47,18 +48,32 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
                     menus_right = help_menu(ui, app);
                 });
             });
-            if custom {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if custom {
                     super::titlebar::window_buttons(ui, &chrome);
+                    ui.add_space(4.0);
+                } else {
+                    ui.add_space(2.0);
+                }
+                if ui
+                    .add_enabled_ui(!modal, |ui| {
+                        super::icons::icon_button(ui, &chrome, Icon::Lock, "Lock (Ctrl+Shift+L)")
+                    })
+                    .inner
+                    .clicked()
+                {
+                    app.actions.push(Action::LockNow);
+                }
+                if custom {
                     let free = ui.available_rect_before_wrap();
                     let drag = egui::Rect::from_min_max(
                         egui::pos2(menus_right + 8.0, bar.top()),
                         egui::pos2(free.right(), bar.bottom()),
                     );
                     super::titlebar::drag_region(ui, drag, egui::Id::unique("titlebar_drag"));
-                });
-            }
+                }
+            });
         });
     });
 }
@@ -138,6 +153,8 @@ fn file_menu(ui: &mut Ui, app: &mut NexTermApp) {
         ui.separator();
         item(ui, a, "Import…", "", Action::ImportBackup);
         item(ui, a, "Settings", "Ctrl+,", Action::OpenSettings);
+        ui.separator();
+        item(ui, a, "Lock", "Ctrl+Shift+L", Action::LockNow);
         ui.separator();
         if ui.button("Quit").clicked() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);

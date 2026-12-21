@@ -38,6 +38,11 @@ pub fn format_clock(secs: i64) -> String {
         .unwrap_or_default()
 }
 
+/// The current Unix time in seconds.
+pub fn unix_now() -> i64 {
+    Timestamp::now().as_second()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

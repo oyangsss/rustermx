@@ -260,6 +260,12 @@ pub struct SessionConfig {
     pub group: String,
     /// Per-session terminal theme override (theme id).
     pub theme: Option<String>,
+    /// Per-session terminal font (`None`: the default font).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    /// Per-session terminal font size (`None`: the default size).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f32>,
     /// OS mark shown in the session list; `Auto` guesses from the name.
     #[serde(rename = "os")]
     pub os_kind: OsKind,
@@ -297,6 +303,8 @@ impl Default for SessionConfig {
             favorite: false,
             group: String::new(),
             theme: None,
+            font_family: None,
+            font_size: None,
             os_kind: OsKind::Auto,
             ftp: FtpOptions::default(),
             created_at: now_unix(),

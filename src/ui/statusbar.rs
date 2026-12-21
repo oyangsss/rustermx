@@ -86,6 +86,20 @@ pub fn show(ui: &mut egui::Ui, app: &mut NexTermApp, modal: bool) {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(small(format!("NexTerm {}", crate::APP_VERSION)));
+                    if app.credentials.vault.exists() {
+                        let sec = &app.settings.security;
+                        let auto = if sec.lock_on_idle {
+                            format!("Locks after {} min idle", sec.lock_timeout_minutes)
+                        } else {
+                            "No automatic lock".to_string()
+                        };
+                        let r = ui
+                            .add(egui::Label::new(small("Lock".into())).sense(egui::Sense::click()))
+                            .on_hover_text(format!("Lock now (Ctrl+Shift+L) · {auto}"));
+                        if r.clicked() {
+                            app.actions.push(Action::LockNow);
+                        }
+                    }
                     if app.settings.appearance.show_memory_in_status {
                         let mem = app
                             .stats

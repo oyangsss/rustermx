@@ -11,7 +11,7 @@ use super::widgets::{self, card, kv, protocol_badge};
 use crate::app::NexTermApp;
 use crate::connections::can_connect;
 use crate::core::session::{CredentialState, Protocol, ProxyKind};
-use crate::core::settings::PanelPosition;
+use crate::core::settings::{PanelPosition, FOLLOW_INTERFACE_THEME};
 use crate::core::workspace::TabKind;
 use crate::terminal::session::ConnState;
 use eframe::egui::{self, Align, Layout, RichText, Ui};
@@ -145,8 +145,10 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                     ui.horizontal(|ui| {
                         widgets::section_label(ui, "Terminal appearance", &chrome);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.menu_button("Theme for this tab", |ui| {
-                                tab_theme_menu(ui, app, tab.id, tab.theme_override.clone(), s.theme.clone(), true);
+                            egui::containers::menu::MenuButton::new("Terminal theme")
+                                .config(keep_open_menu())
+                                .ui(ui, |ui| {
+                                tab_theme_menu(ui, app, tab.id, tab.theme_override.clone(), Some((s.id, s.theme.clone())));
                             });
                         });
                     });
@@ -219,6 +221,7 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
     let mut term_settings = app.settings.terminal.clone();
     // Per-tab zoom (or the default size).
     term_settings.font_size = app.font_size_for(&tab);
+    term_settings.font_family = app.font_family_for(&tab);
     let font_px = term_settings.font_size;
     let zoom_controls = term_settings.zoom.show_controls;
     let Some(term) = app.terminals.get(&tab.id) else {
@@ -845,16 +848,23 @@ fn terminal_menu(
                 app.actions.push(Action::Find(tab_id));
                 ui.close();
             }
-            ui.menu_button("Terminal theme", |ui| {
-                tab_theme_menu(
-                    ui,
-                    app,
-                    tab_id,
-                    tab.theme_override.clone(),
-                    session.and_then(|s| s.theme.clone()),
-                    session.is_some(),
-                );
-            });
+            // Clicks inside (scope, size) keep these open; a pick closes them.
+            egui::containers::menu::SubMenuButton::new("Terminal theme")
+                .config(keep_open_menu())
+                .ui(ui, |ui| {
+                    tab_theme_menu(
+                        ui,
+                        app,
+                        tab_id,
+                        tab.theme_override.clone(),
+                        session.map(|s| (s.id, s.theme.clone())),
+                    );
+                });
+            egui::containers::menu::SubMenuButton::new("Font")
+                .config(keep_open_menu())
+                .ui(ui, |ui| {
+                    tab_font_menu(ui, app, tab, session.map(|s| s.id));
+                });
             ui.separator();
             if ui
                 .button("Clear terminal")
@@ -912,48 +922,143 @@ fn terminal_menu(
     });
 }
 
-/// Body of the per-tab theme submenu: Inherit, then the dark and the light
-/// themes, the active one checked. Hovering an entry previews it on the whole
-/// tab (terminal and header); a click applies it to this tab, and "Save for
-/// this session" keeps it for every later connection.
+/// Where a pick in the tab theme menu is stored.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemeScope {
+    /// The default of every tab without a theme of its own (saved).
+    #[default]
+    Default,
+    /// The session's own theme (saved with the session).
+    Session,
+    /// This tab only, until it closes (not saved).
+    Tab,
+}
+
+/// Body of the tab theme submenu. A pick changes the default theme of every
+/// tab (the expected result, saved in the settings) unless "This session"
+/// (saved with the session) or "This tab" (until the tab closes) is chosen
+/// above the list. Hovering an entry previews it on the whole tab.
 fn tab_theme_menu(
     ui: &mut Ui,
     app: &mut NexTermApp,
     tab_id: u64,
-    current: Option<String>,
-    session_theme: Option<String>,
-    is_session: bool,
+    tab_theme: Option<String>,
+    session: Option<(uuid::Uuid, Option<String>)>,
 ) {
     let chrome = app.chrome;
-    let inherited_id = session_theme.clone().unwrap_or_else(|| {
-        app.settings
-            .terminal
-            .global_theme(app.settings.appearance.mode)
-            .to_string()
-    });
-    let inherited = app.themes.get_or_default(&inherited_id).name.clone();
-    let label = if session_theme.is_some() {
-        format!("Session default ({inherited})")
-    } else {
-        format!("Inherit ({inherited})")
-    };
-    if theme_row(ui, &chrome, None, &label, current.is_none()).clicked() {
-        app.actions.push(Action::SetTabTheme(tab_id, None));
-        ui.close();
+    let mode = app.settings.appearance.mode;
+    let name_of = |app: &NexTermApp, id: &str| app.themes.get_or_default(id).name.clone();
+    let global_setting = app.settings.terminal.global_theme_setting(mode).to_string();
+    let global_name = name_of(app, app.settings.terminal.global_theme(mode));
+    let session_theme = session.as_ref().and_then(|(_, t)| t.clone());
+
+    // Start on the scope that decides what this tab shows.
+    let scope_id = egui::Id::unique(("theme_scope", tab_id));
+    let mut scope =
+        ui.data(|d| d.get_temp::<ThemeScope>(scope_id))
+            .unwrap_or(if tab_theme.is_some() {
+                ThemeScope::Tab
+            } else if session_theme.is_some() {
+                ThemeScope::Session
+            } else {
+                ThemeScope::Default
+            });
+    if session.is_none() && scope == ThemeScope::Session {
+        scope = ThemeScope::Default;
     }
-    if is_session && current.is_some() {
-        let r = ui
-            .add(egui::Button::new((
-                icons::atom(Icon::Check),
-                "Save for this session",
-            )))
-            .on_hover_text("Use this theme every time this session connects");
-        if r.clicked() {
-            app.actions.push(Action::SaveTabThemeToSession(tab_id));
-            ui.close();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let mut pick = |ui: &mut Ui, s: ThemeScope, label: &str, tip: &str| {
+            if ui
+                .selectable_label(scope == s, label)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                scope = s;
+            }
+        };
+        pick(
+            ui,
+            ThemeScope::Default,
+            "All tabs",
+            "Change the default theme (saved)",
+        );
+        if session.is_some() {
+            pick(
+                ui,
+                ThemeScope::Session,
+                "This session",
+                "Use the theme every time this session connects (saved)",
+            );
         }
+        pick(
+            ui,
+            ThemeScope::Tab,
+            "This tab",
+            "Only this tab, until it closes (not saved)",
+        );
+    });
+    ui.data_mut(|d| d.insert_temp(scope_id, scope));
+
+    // What a tab with no choice at the chosen scope falls back to.
+    let (current, inherit_label) = match scope {
+        ThemeScope::Default => (
+            Some(global_setting.clone()).filter(|g| g != FOLLOW_INTERFACE_THEME),
+            "Follow interface".to_string(),
+        ),
+        ThemeScope::Session => (
+            session_theme.clone(),
+            format!("Use the default ({global_name})"),
+        ),
+        ThemeScope::Tab => {
+            let below = session_theme
+                .as_deref()
+                .map(|id| format!("Use the session theme ({})", name_of(app, id)))
+                .unwrap_or_else(|| format!("Use the default ({global_name})"));
+            (tab_theme.clone(), below)
+        }
+    };
+    // Say when a more specific choice hides the one being changed.
+    let shadowed = match scope {
+        ThemeScope::Default => tab_theme
+            .as_deref()
+            .map(|id| format!("This tab shows {} (this tab only).", name_of(app, id)))
+            .or_else(|| {
+                session_theme
+                    .as_deref()
+                    .map(|id| format!("This session uses {}.", name_of(app, id)))
+            }),
+        ThemeScope::Session => tab_theme
+            .as_deref()
+            .map(|id| format!("This tab shows {} (this tab only).", name_of(app, id))),
+        ThemeScope::Tab => None,
+    };
+    if let Some(note) = shadowed {
+        ui.label(RichText::new(note).small().color(chrome.text_muted));
     }
     ui.separator();
+
+    let apply = |app: &mut NexTermApp, theme: Option<String>| match scope {
+        ThemeScope::Default => {
+            app.actions.push(Action::SetGlobalTheme(
+                theme.unwrap_or_else(|| FOLLOW_INTERFACE_THEME.to_string()),
+            ));
+            // The pick should show here at once: drop this tab's own choice.
+            app.actions.push(Action::SetTabTheme(tab_id, None));
+        }
+        ThemeScope::Session => {
+            if let Some((sid, _)) = &session {
+                app.actions.push(Action::SetSessionTheme(*sid, theme));
+                app.actions.push(Action::SetTabTheme(tab_id, None));
+            }
+        }
+        ThemeScope::Tab => app.actions.push(Action::SetTabTheme(tab_id, theme)),
+    };
+
+    if theme_row(ui, &chrome, None, &inherit_label, current.is_none()).clicked() {
+        apply(app, None);
+        ui.close();
+    }
     let themes: Vec<_> = app.themes.all().cloned().collect();
     egui::ScrollArea::vertical()
         .max_height(380.0)
@@ -967,8 +1072,7 @@ fn tab_theme_menu(
                         app.view.hover_theme_next = Some(th.id.clone());
                     }
                     if r.clicked() {
-                        app.actions
-                            .push(Action::SetTabTheme(tab_id, Some(th.id.clone())));
+                        apply(app, Some(th.id.clone()));
                         ui.close();
                     }
                 }
@@ -1016,4 +1120,115 @@ fn theme_row(
         }
     }
     r
+}
+
+/// Body of the tab's Font submenu: where a pick is stored (every tab, or
+/// this session), the size, then the font list (hover previews, click
+/// applies, Esc keeps the current font).
+fn tab_font_menu(
+    ui: &mut Ui,
+    app: &mut NexTermApp,
+    tab: &crate::core::workspace::Tab,
+    session: Option<uuid::Uuid>,
+) {
+    let chrome = app.chrome;
+    let tab_id = tab.id;
+    let cfg = session.and_then(|id| app.sessions.get(id)).cloned();
+    let scope_id = egui::Id::unique(("font_scope", tab_id));
+    let own = cfg
+        .as_ref()
+        .is_some_and(|c| c.font_family.is_some() || c.font_size.is_some());
+    let mut this_session =
+        ui.data(|d| d.get_temp::<bool>(scope_id)).unwrap_or(own) && cfg.is_some();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        if ui
+            .selectable_label(!this_session, "All tabs")
+            .on_hover_text("Change the default font (saved)")
+            .clicked()
+        {
+            this_session = false;
+        }
+        if cfg.is_some()
+            && ui
+                .selectable_label(this_session, "This session")
+                .on_hover_text("Use this font every time this session connects (saved)")
+                .clicked()
+        {
+            this_session = true;
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(scope_id, this_session));
+
+    let global = app.settings.terminal.font_family.clone();
+    let (current, size) = match (&cfg, this_session) {
+        (Some(c), true) => (
+            c.font_family.clone().unwrap_or_default(),
+            c.font_size.unwrap_or(app.settings.terminal.font_size),
+        ),
+        _ => (global.clone(), app.settings.terminal.font_size),
+    };
+    // Size of the chosen scope.
+    ui.horizontal(|ui| {
+        ui.label("Size");
+        let mut set = None;
+        if icons::icon_button(ui, &chrome, Icon::Minus, "Smaller").clicked() {
+            set = Some(size - 1.0);
+        }
+        ui.label(RichText::new(format!("{size:.1}")).monospace());
+        if icons::icon_button(ui, &chrome, Icon::Plus, "Larger").clicked() {
+            set = Some(size + 1.0);
+        }
+        if let Some(s) = set {
+            match (&cfg, this_session) {
+                (Some(c), true) => app.actions.push(Action::SetSessionFontSize(c.id, Some(s))),
+                _ => app.actions.push(Action::SetGlobalFontSize(s)),
+            }
+        }
+    });
+    if tab.font_size.is_some() {
+        ui.label(
+            RichText::new("This tab is zoomed (Ctrl+0 resets it).")
+                .small()
+                .color(chrome.text_muted),
+        );
+    }
+    ui.separator();
+    if let (Some(c), true) = (&cfg, this_session) {
+        let label = format!("Use the default ({})", super::fonts::font_label(&global));
+        let on = c.font_family.is_none() && c.font_size.is_none();
+        if ui.selectable_label(on, label).clicked() {
+            app.actions.push(Action::SetSessionFont(c.id, None));
+            app.actions.push(Action::SetSessionFontSize(c.id, None));
+            ui.close();
+        }
+    }
+    let shown = if current.is_empty() {
+        global.clone()
+    } else {
+        current
+    };
+    let mut hover = None;
+    if let Some(f) = super::font_picker::font_list(ui, &chrome, &shown, &mut hover) {
+        match (&cfg, this_session) {
+            (Some(c), true) => app.actions.push(Action::SetSessionFont(c.id, Some(f))),
+            _ => app.actions.push(Action::SetGlobalFont(f)),
+        }
+        ui.close();
+    }
+    if hover.is_some() {
+        app.view.hover_font_next = hover;
+    }
+    ui.separator();
+    if widgets::menu_item(ui, Icon::Settings, "Font settings…").clicked() {
+        app.actions.push(Action::OpenSettings);
+        ui.close();
+    }
+}
+
+/// Menus whose own clicks (scope, size) must not close them; picking an
+/// entry closes them explicitly.
+fn keep_open_menu() -> egui::containers::menu::MenuConfig {
+    egui::containers::menu::MenuConfig::new()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
 }

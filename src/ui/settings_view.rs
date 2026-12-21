@@ -242,6 +242,8 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
     let scrollback_before = app.settings.terminal.scrollback_lines;
     let mut font_changed = false;
     let mut reset_tab_zoom = false;
+    let chrome = app.chrome;
+    let mut font_hover: Option<String> = None;
     let t = &mut app.settings.terminal;
     form(ui, "set_terminal", |ui| {
         ui.label("Font");
@@ -252,20 +254,10 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
                 .width(220.0)
                 .height(360.0)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut t.font_family,
-                        super::fonts::BUNDLED_MONO.to_string(),
-                        format!("{} (bundled, default)", super::fonts::BUNDLED_MONO),
-                    );
-                    ui.selectable_value(
-                        &mut t.font_family,
-                        super::fonts::BUILTIN.to_string(),
-                        super::fonts::BUILTIN,
-                    );
-                    ui.separator();
-                    for f in super::fonts::system_monospace_fonts() {
-                        ui.selectable_value(&mut t.font_family, f.name.clone(), f.name.as_str())
-                            .on_hover_text(f.path.display().to_string());
+                    if let Some(f) =
+                        super::font_picker::font_list(ui, &chrome, &t.font_family, &mut font_hover)
+                    {
+                        t.font_family = f;
                     }
                 });
             if ui
@@ -358,7 +350,30 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
         }
         ui.end_row();
         ui.label("Line height");
-        ui.add(egui::Slider::new(&mut t.line_height, 1.0..=2.0).step_by(0.05));
+        ui.add(egui::Slider::new(&mut t.line_height, 1.0..=1.6).step_by(0.05));
+        ui.end_row();
+        ui.label("Letter spacing");
+        ui.add(
+            egui::Slider::new(&mut t.letter_spacing, -1.0..=2.0)
+                .step_by(0.1)
+                .suffix(" px"),
+        );
+        ui.end_row();
+        ui.label("Font weight");
+        ui.horizontal(|ui| {
+            for w in FontWeight::ALL {
+                ui.radio_value(&mut t.font_weight, *w, w.label());
+            }
+        });
+        ui.end_row();
+        ui.label("Ligatures");
+        let has_ligatures = super::fonts::bundled(&t.font_family).is_none_or(|b| b.ligatures);
+        ui.checkbox(&mut t.ligatures, "Draw programming ligatures (=> != ->)")
+            .on_hover_text(if has_ligatures {
+                "For fonts that have them, e.g. Fira Code, Cascadia Code, Victor Mono"
+            } else {
+                "The selected font has no ligatures"
+            });
         ui.end_row();
         ui.label("Cursor style");
         ui.horizontal(|ui| {
@@ -384,16 +399,27 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
             } else {
                 &mut t.default_theme
             };
-            let current = theme_names
-                .iter()
-                .find(|(id, _)| id == value)
-                .map(|(_, n)| n.clone())
-                .unwrap_or_default();
+            const FOLLOW_LABEL: &str = "Follow interface (NexTerm Dark / Light)";
+            let current = if value == crate::core::settings::FOLLOW_INTERFACE_THEME {
+                FOLLOW_LABEL.to_string()
+            } else {
+                theme_names
+                    .iter()
+                    .find(|(id, _)| id == value)
+                    .map(|(_, n)| n.clone())
+                    .unwrap_or_default()
+            };
             egui::ComboBox::from_id_salt(salt)
                 .selected_text(current)
                 .width(260.0)
                 .height(360.0)
                 .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        value,
+                        crate::core::settings::FOLLOW_INTERFACE_THEME.to_string(),
+                        FOLLOW_LABEL,
+                    );
+                    ui.separator();
                     for (id, name) in &theme_names {
                         ui.selectable_value(value, id.clone(), name.as_str());
                     }
@@ -447,6 +473,9 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
         ui.label("UTF-8");
         ui.end_row();
     });
+    if font_hover.is_some() {
+        app.view.hover_font_next = font_hover;
+    }
     if font_changed {
         let family = app.settings.terminal.font_family.clone();
         if let Err(e) = super::fonts::set_terminal_font(ui.ctx(), &family) {
@@ -790,21 +819,58 @@ fn security(ui: &mut Ui, app: &mut NexTermApp) {
         ui.end_row();
 
         let s = &mut app.settings.security;
-        ui.label("Session lock");
-        ui.add_enabled(
-            vault_exists,
-            egui::Checkbox::new(&mut s.lock_on_idle, "Lock NexTerm when idle"),
-        )
+        ui.label("Lock when idle");
+        ui.add_enabled_ui(vault_exists, |ui| {
+            let current = if s.lock_on_idle {
+                format!("After {} min", s.lock_timeout_minutes)
+            } else {
+                "Off".to_string()
+            };
+            egui::ComboBox::from_id_salt("idle_lock")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(!s.lock_on_idle, "Off").clicked() {
+                        s.lock_on_idle = false;
+                    }
+                    for m in [5, 10, 15, 30, 60] {
+                        let on = s.lock_on_idle && s.lock_timeout_minutes == m;
+                        if ui.selectable_label(on, format!("After {m} min")).clicked() {
+                            s.lock_on_idle = true;
+                            s.lock_timeout_minutes = m;
+                        }
+                    }
+                });
+        })
+        .response
         .on_disabled_hover_text("Needs a master password.");
         ui.end_row();
-        ui.label("Lock after");
-        ui.add_enabled(
-            vault_exists && s.lock_on_idle,
-            egui::DragValue::new(&mut s.lock_timeout_minutes)
-                .range(1..=1440)
-                .suffix(" min"),
-        );
+        ui.label("Also lock");
+        ui.add_enabled_ui(vault_exists, |ui| {
+            ui.vertical(|ui| {
+                ui.checkbox(
+                    &mut s.lock_on_os_lock,
+                    "When the computer locks its screen or goes to sleep",
+                );
+                ui.checkbox(&mut s.lock_on_minimize, "When the window is minimised");
+                ui.checkbox(&mut s.lock_on_start, "Every time NexTerm starts")
+                    .on_hover_text("Ask for the master password before showing anything");
+            });
+        })
+        .response
+        .on_disabled_hover_text("Needs a master password.");
         ui.end_row();
+        if crate::utils::capture::SUPPORTED {
+            ui.label("Screen capture");
+            ui.checkbox(
+                &mut app.settings.general.hide_from_capture,
+                "Hide the window from screenshots and screen sharing",
+            )
+            .on_hover_text(
+                "Screenshots, recordings and shared screens show a black area instead of \
+                 NexTerm. Applies at once.",
+            );
+            ui.end_row();
+        }
 
         ui.label("Saved passwords");
         ui.horizontal(|ui| {

@@ -78,6 +78,8 @@ pub struct NexTermApp {
     pub file_managers: HashMap<u64, crate::ui::file_manager::FileManager>,
     /// Uploads and downloads of all tabs.
     pub transfers: crate::sftp::transfer::TransferQueue,
+    /// Watches for the OS screen lock and sleep (when that lock is turned on).
+    pub os_lock: Option<crate::utils::os_lock::Watcher>,
     pub known_hosts: KnownHosts,
     /// Saved-password storage (OS store and master-password vault).
     pub credentials: crate::security::Credentials,
@@ -134,6 +136,7 @@ impl NexTermApp {
             terminals: HashMap::new(),
             file_managers: HashMap::new(),
             transfers: crate::sftp::transfer::TransferQueue::new(Some(egui_ctx.clone())),
+            os_lock: None,
             known_hosts: KnownHosts::with_user_file(paths_known_hosts),
             credentials,
             egui_ctx: egui_ctx.clone(),
@@ -153,6 +156,11 @@ impl NexTermApp {
             );
         }
         app.restore_workspace();
+        if app.settings.security.lock_on_start && app.credentials.vault.exists() {
+            app.lock_window();
+            // Unlocking at start also opens the saved passwords.
+            app.view.lock.reopen_vault = true;
+        }
         app
     }
 
@@ -269,6 +277,9 @@ impl NexTermApp {
         }
         if fire(Modifiers::NONE, Key::F11) {
             out.push(Action::ToggleFullscreen);
+        }
+        if fire(cmd_shift, Key::L) {
+            out.push(Action::LockNow);
         }
         if !in_terminal {
             const DIGITS: [Key; 9] = [
@@ -605,7 +616,8 @@ impl NexTermApp {
             | Action::Zoom { .. }
             | Action::ResetZoom(_)) => self.apply_workspace(a),
             Action::SetGlobalTheme(id) => {
-                if self.themes.get(&id).is_some() {
+                let follow = id == crate::core::settings::FOLLOW_INTERFACE_THEME;
+                if follow || self.themes.get(&id).is_some() {
                     let mode = self.settings.appearance.mode;
                     *self.settings.terminal.global_theme_mut(mode) = id;
                     self.mark_settings_dirty();
@@ -614,6 +626,53 @@ impl NexTermApp {
             Action::SetTabTheme(tab_id, theme) => {
                 if let Some(t) = self.workspace.tab_mut_by_id(tab_id) {
                     t.theme_override = theme;
+                }
+            }
+            Action::SetGlobalFont(family) => {
+                if let Err(e) = crate::ui::fonts::set_terminal_font(&self.egui_ctx, &family) {
+                    self.notify(Level::Error, format!("Terminal font: {e}"));
+                } else {
+                    self.settings.terminal.font_family = family;
+                    self.mark_settings_dirty();
+                }
+            }
+            Action::SetGlobalFontSize(size) => {
+                let size = size.clamp(
+                    crate::core::settings::MIN_FONT_SIZE,
+                    crate::core::settings::MAX_FONT_SIZE,
+                );
+                self.set_default_font_size(size);
+            }
+            Action::SetSessionFont(sid, family) => {
+                if let Some(mut cfg) = self.sessions.get(sid).cloned() {
+                    cfg.font_family = family;
+                    self.sessions.update(cfg);
+                }
+            }
+            Action::SetSessionFontSize(sid, size) => {
+                if let Some(mut cfg) = self.sessions.get(sid).cloned() {
+                    cfg.font_size = size.map(|s| {
+                        s.clamp(
+                            crate::core::settings::MIN_FONT_SIZE,
+                            crate::core::settings::MAX_FONT_SIZE,
+                        )
+                    });
+                    self.sessions.update(cfg);
+                    // Show the new size here at once.
+                    let ids: Vec<u64> = self.workspace.tabs().iter().map(|t| t.id).collect();
+                    for id in ids {
+                        if let Some(t) = self.workspace.tab_mut_by_id(id) {
+                            if t.kind == TabKind::Session(sid) {
+                                t.font_size = None;
+                            }
+                        }
+                    }
+                }
+            }
+            Action::SetSessionTheme(sid, theme) => {
+                if let Some(mut cfg) = self.sessions.get(sid).cloned() {
+                    cfg.theme = theme;
+                    self.sessions.update(cfg);
                 }
             }
             Action::SaveTabThemeToSession(tab_id) => {
@@ -937,6 +996,15 @@ impl NexTermApp {
             crate::ui::titlebar::resize_edges(&ctx);
         }
         let locked = self.view.lock.locked;
+        if self.view.lock.title_locked != Some(locked) {
+            self.view.lock.title_locked = Some(locked);
+            let title = if locked {
+                format!("{} — Locked", crate::APP_NAME)
+            } else {
+                crate::APP_NAME.to_string()
+            };
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
         if locked {
             // Nothing of the workspace is drawn (no terminal can take the
             // keyboard); connections keep running.
@@ -952,6 +1020,11 @@ impl NexTermApp {
                 ctx.request_repaint();
             }
             self.view.hover_theme = preview;
+            let font_preview = self.view.hover_font_next.take();
+            if font_preview != self.view.hover_font {
+                ctx.request_repaint();
+            }
+            self.view.hover_font = font_preview;
             self.update_style(&ctx);
 
             let modal = self.view.dialog.is_some()
@@ -1015,6 +1088,16 @@ impl NexTermApp {
 impl eframe::App for NexTermApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.view.frame_cpu_ms = frame.info().cpu_usage.map(|s| s * 1000.0);
+        let hide = self.settings.general.hide_from_capture;
+        if crate::utils::capture::SUPPORTED && self.view.capture_applied != Some(hide) {
+            if !crate::utils::capture::set(frame, hide) && hide {
+                self.notify(
+                    Level::Warning,
+                    "This version of Windows cannot hide the window from screen captures.",
+                );
+            }
+            self.view.capture_applied = Some(hide);
+        }
         self.run_frame(ui);
     }
 

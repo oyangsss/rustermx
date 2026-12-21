@@ -107,7 +107,16 @@ key and reconnect** in the tab.
 * Find in the output: **Ctrl+Shift+F**.
 * The **…** menu in the tab header can clear the screen, save the output to
   a text file or record a session log.
-* Font, size, cursor and the default colour theme are in Settings › Terminal.
+* **Theme:** **…** › *Terminal theme* changes the theme of every tab (saved).
+  Choose *This session* at the top of the menu to keep a theme for one
+  session, or *This tab* for this tab only until it closes. *Follow
+  interface* uses NexTerm Dark or Light to match the interface.
+* **Font:** **…** › *Font* (or Settings › Terminal) lists the bundled fonts in
+  their own face, then the monospace fonts installed on the computer. Hover
+  to preview, click to apply, Esc to keep the current one. Size, line height,
+  letter spacing, weight and ligatures are in Settings › Terminal; a session
+  can have its own font and size (*This session*, or the session editor).
+  Changes apply to open terminals at once, without reconnecting.
 * **Zoom:** hold **Ctrl** and turn the mouse wheel over a terminal, or press
   **Ctrl+=** / **Ctrl+-** (**Ctrl+0** resets); the **− 14 px + ⟲** buttons in
   the tab header do the same. Zoom changes only that tab unless Settings ›
@@ -201,6 +210,18 @@ When NexTerm asks for a password, passphrase or proxy password, tick
 To forget a session's passwords: open the session editor → **Forget saved
 passwords**. Settings › Security › **Forget all** clears every one (needed
 before switching to another store).
+
+### Locking NexTerm
+
+Click the lock in the title bar, press **Ctrl+Shift+L**, or use File › Lock.
+The window then shows only the lock screen until the master password is
+entered (without a master password, Lock offers to set one). Connections
+and transfers keep running and their output is kept; nothing typed reaches
+a terminal. After five wrong passwords NexTerm waits 5, 15, then 30 seconds
+between attempts. Settings › Security can lock automatically after idle
+minutes, when the computer locks or sleeps, when the window is minimised, or
+every time NexTerm starts, and (on Windows) hide the window from screenshots
+and screen sharing.
 
 ## 8. Settings worth knowing
 

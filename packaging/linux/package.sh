@@ -61,6 +61,8 @@ if [[ " $formats " == *" tar "* ]]; then
     cp -r "$work/tar-prefix/share" "$t/"
     cp packaging/linux/install.sh README.md CHANGELOG.md docs/USER_GUIDE.md LICENSE-MIT LICENSE-APACHE \
         assets/fonts/Inter-OFL.txt assets/fonts/JetBrainsMono-OFL.txt "$t/"
+    mkdir -p "$t/font-licenses"
+    cp assets/fonts/terminal/*.txt assets/fonts/terminal/*.md "$t/font-licenses/"
     tar -C "$work" --owner=0 --group=0 -czf "$dist/$name.tar.gz" "$name"
     artifacts+=("$dist/$name.tar.gz")
     echo "tarball: $dist/$name.tar.gz"
@@ -75,6 +77,8 @@ if [[ " $formats " == *" deb "* ]]; then
     install -Dm644 docs/USER_GUIDE.md "$doc/USER_GUIDE.md"
     install -Dm644 assets/fonts/Inter-OFL.txt "$doc/Inter-OFL.txt"
     install -Dm644 assets/fonts/JetBrainsMono-OFL.txt "$doc/JetBrainsMono-OFL.txt"
+    install -d "$doc/font-licenses"
+    install -m644 assets/fonts/terminal/*.txt assets/fonts/terminal/*.md "$doc/font-licenses/"
     gzip -9n -c CHANGELOG.md > "$doc/changelog.gz"
     chmod 644 "$doc/changelog.gz"
     {
@@ -95,6 +99,15 @@ if [[ " $formats " == *" deb "* ]]; then
         echo " Inter and JetBrains Mono NL are embedded in the nexterm binary. The full"
         echo " licence texts are in /usr/share/doc/nexterm/Inter-OFL.txt and"
         echo " /usr/share/doc/nexterm/JetBrainsMono-OFL.txt."
+        echo
+        echo "Files: assets/fonts/terminal/*"
+        echo "Copyright: The authors of each font (see the licence files)"
+        echo "License: OFL-1.1 and Ubuntu-Font-Licence-1.0 and MIT and Bitstream-Vera"
+        echo " Terminal fonts embedded in the nexterm binary: Fira Code, Cascadia Code,"
+        echo " Cascadia Mono, Source Code Pro, IBM Plex Mono, Roboto Mono, Inconsolata,"
+        echo " Victor Mono, Geist Mono, Commit Mono and JetBrains Mono Bold (OFL-1.1),"
+        echo " Ubuntu Mono (Ubuntu Font Licence 1.0) and Hack (MIT and Bitstream Vera)."
+        echo " The licence texts are in /usr/share/doc/nexterm/font-licenses/."
     } > "$doc/copyright"
 
     # Linked libraries (libc, libgcc) come from dpkg-shlibdeps when it is

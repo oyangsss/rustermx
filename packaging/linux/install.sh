@@ -37,6 +37,10 @@ done
 for f in README.md USER_GUIDE.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE Inter-OFL.txt JetBrainsMono-OFL.txt; do
     install -Dm644 "$here/$f" "$prefix/share/doc/nexterm/$f"
 done
+if [ -d "$here/font-licenses" ]; then
+    install -d "$prefix/share/doc/nexterm/font-licenses"
+    install -m644 "$here"/font-licenses/* "$prefix/share/doc/nexterm/font-licenses/"
+fi
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$prefix/share/applications" || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t "$icons" || true
 echo "NexTerm installed in $prefix"

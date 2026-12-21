@@ -6,6 +6,67 @@ All notable changes to NexTerm are listed here. The format follows
 
 ## [Unreleased]
 
+### Phase 8 (continued): Appearance persistence, manual lock, terminal fonts
+
+Screenshots are in `docs/screenshots/appearance-lock/`.
+
+#### Fixed
+- **The terminal theme did not stick.** The ⋯ › Terminal theme menu only
+  set a theme for that one tab. A new tab, or the next start, showed the
+  default again (the tab's choice was also saved with the open tabs, so only
+  restored tabs kept it). A pick now changes the default for every tab (saved
+  in the settings). *This session* (saved with the session) and *This tab*
+  (until it closes, not saved) are chosen at the top of the menu, which says
+  when a session or tab theme hides the default. Every open tab without its
+  own theme changes at once. *Follow interface* (NexTerm Dark or Light, as the
+  interface) is one of the choices and is saved too. Older settings files open
+  with their theme kept and defaults for new values; settings, sessions and
+  state are written to a temporary file and renamed (no half-written files
+  after a crash).
+
+#### Added
+- **Lock** (lock button in the title bar, Ctrl+Shift+L, File › Lock, the
+  command palette, "Lock" in the status bar). It uses the existing master
+  password; without one, Lock offers to set it. While locked, nothing of the
+  workspace is drawn (no terminal text, tab titles, sessions or files),
+  keyboard input and dropped files are refused, the window title is
+  "NexTerm — Locked", and connections, keepalives and transfers keep running;
+  their output is kept. The decrypted vault and the passwords typed during
+  connections are wiped from memory and read again after unlock. After five
+  wrong passwords, attempts wait 5 s, then 15 s, then 30 s.
+- Automatic lock (Settings › Security): after 5–60 minutes idle, when the
+  computer locks its screen or sleeps (Windows session state, logind on
+  Linux), when minimised, and *every time NexTerm starts*.
+- **Terminal fonts bundled** (regular and bold): JetBrains Mono, Fira Code,
+  Cascadia Code, Cascadia Mono, Source Code Pro, IBM Plex Mono, Hack, Ubuntu
+  Mono, Roboto Mono, Inconsolata, Victor Mono, Geist Mono and Commit Mono,
+  with their licences in `assets/fonts/terminal/`. Installed monospace fonts
+  (Nerd Fonts included) are found by reading the font files, and listed under
+  *Installed*.
+- Font picker (Settings › Terminal, ⋯ › Font, Edit session): each bundled
+  font shown in its own face with `0O 1lI {}[] => != ->`. Hovering previews
+  it in the open terminals, a click applies it, Esc keeps the old one. Font
+  and size can be the default or a session's own.
+- Letter spacing (−1 to 2 px), font weight (normal / bold), ligatures on or
+  off (for fonts that have them). Bold text uses the real bold face instead
+  of being drawn twice.
+- Settings › Security › *Hide the window from screenshots and screen sharing*
+  (Windows).
+
+#### Changed
+- Font, size, spacing and weight changes apply to every open terminal at
+  once; the new column and row count is sent to the server (no reconnect).
+- A tab's own theme is no longer saved with the open tabs.
+
+#### Not in this round
+- Appearance profiles (named theme + font + size sets) and a separate
+  appearance export (Export already includes the settings, without secrets).
+- Iosevka Term (its release package is 178 MB) and a Nerd Font download:
+  installed copies of either are listed under *Installed*.
+- Italic faces: italics are slanted by the renderer.
+- Clearing the clipboard after copying a password: NexTerm never copies
+  saved passwords to the clipboard.
+
 ### Phase 8 (continued): Bugfix & Polish
 
 Fixes for file transfers, terminal themes, the terminal scrollbar and the

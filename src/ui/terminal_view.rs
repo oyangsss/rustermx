@@ -7,7 +7,7 @@
 //! unchanged); other characters are placed cell by cell so wide and
 //! fallback-font glyphs never shift the grid.
 
-use crate::core::settings::{CursorStyle, TerminalSettings};
+use crate::core::settings::{CursorStyle, FontWeight, TerminalSettings};
 use crate::terminal::emulator::GridSize;
 use crate::terminal::input::{self, MouseAction, MouseButton as TermButton};
 use crate::terminal::session::{ConnState, TerminalSession};
@@ -143,9 +143,21 @@ pub fn show(
     id_salt: u64,
 ) -> TerminalOutput {
     let ctx = ui.ctx().clone();
-    let font = super::fonts::terminal_font(ts.font_size);
+    let faces = super::fonts::terminal_faces(&ctx, &ts.font_family, ts.font_size);
+    let tf = TextFaces {
+        regular: if ts.font_weight == FontWeight::Bold {
+            faces.bold.clone()
+        } else {
+            faces.regular.clone()
+        },
+        bold: faces.bold.clone(),
+        real_bold: faces.has_bold,
+        spacing: ts.letter_spacing,
+    };
+    let font = tf.regular.clone();
     let (glyph_w, row_h) = ctx.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
-    let cell_w = glyph_w.max(1.0);
+    let cell_w = (glyph_w + tf.spacing).max(1.0);
+    let ligatures = ts.ligatures;
     let cell_h = (row_h * ts.line_height.clamp(0.8, 2.5)).round().max(1.0);
 
     let rect = ui.available_rect_before_wrap();
@@ -723,7 +735,7 @@ pub fn show(
                     &painter,
                     Pos2::new(col_x(cell.col), y + text_dy),
                     &s,
-                    &font,
+                    &tf,
                     cell.style,
                     cell_w * if cell.wide { 2.0 } else { 1.0 },
                     cell_h,
@@ -736,10 +748,14 @@ pub fn show(
             let start = cell.col;
             let mut s = String::new();
             let mut j = i;
+            // Without ligatures, two punctuation characters (`=>`, `!=`) are
+            // never shaped together.
+            let punct = |c: char| c.is_ascii_punctuation();
             while j < cells.len()
                 && simple(&cells[j])
                 && cells[j].style == style
                 && cells[j].col == start + s.len()
+                && (ligatures || !(punct(cells[j].c) && s.ends_with(punct)))
             {
                 s.push(cells[j].c);
                 j += 1;
@@ -750,7 +766,7 @@ pub fn show(
                     &painter,
                     Pos2::new(col_x(start), y + text_dy),
                     &s,
-                    &font,
+                    &tf,
                     style,
                     cell_w * s.len() as f32,
                     cell_h,
@@ -896,7 +912,7 @@ pub fn show(
                             &painter,
                             Pos2::new(x, y + text_dy),
                             &ch.to_string(),
-                            &font,
+                            &tf,
                             style,
                             w,
                             cell_h,
@@ -1021,19 +1037,30 @@ pub fn show(
     }
 }
 
+/// Fonts and spacing of the terminal text.
+struct TextFaces {
+    regular: FontId,
+    bold: FontId,
+    /// `bold` is a real bold face.
+    real_bold: bool,
+    /// Extra pixels after each character.
+    spacing: f32,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_text(
     painter: &egui::Painter,
     pos: Pos2,
     text: &str,
-    font: &FontId,
+    tf: &TextFaces,
     style: Style,
     width: f32,
     cell_h: f32,
     row_top: f32,
 ) {
     let color = style.fg.to_color32();
-    let galley = if style.italic {
+    let font = if style.bold { &tf.bold } else { &tf.regular };
+    let galley = if style.italic || tf.spacing != 0.0 {
         let mut job = egui::text::LayoutJob::default();
         job.append(
             text,
@@ -1041,7 +1068,8 @@ fn paint_text(
             egui::TextFormat {
                 font_id: font.clone(),
                 color,
-                italics: true,
+                italics: style.italic,
+                extra_letter_spacing: tf.spacing,
                 ..Default::default()
             },
         );
@@ -1049,8 +1077,8 @@ fn paint_text(
     } else {
         painter.layout_no_wrap(text.to_string(), font.clone(), color)
     };
-    if style.bold {
-        // The bundled monospace font has no bold face: overstrike.
+    if style.bold && !tf.real_bold {
+        // No bold face (built-in or installed font without one): overstrike.
         painter.galley(pos + Vec2::new(0.6, 0.0), galley.clone(), color);
     }
     painter.galley(pos, galley, color);

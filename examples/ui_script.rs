@@ -47,6 +47,8 @@ struct Driver {
     session: uuid::Uuid,
     script: VecDeque<String>,
     wait: u32,
+    /// `sleep S`: real seconds, for things that happen on a timer.
+    sleep_until: Option<std::time::Instant>,
     waiting_connect: bool,
     shot_done: Arc<AtomicBool>,
     shot_pending: bool,
@@ -121,6 +123,12 @@ impl Driver {
                 30
             }
             "wait" => nums.first().copied().unwrap_or(10.0) as u32,
+            "sleep" => {
+                let secs = nums.first().copied().unwrap_or(1.0);
+                self.sleep_until =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs_f32(secs));
+                0
+            }
             "move" => {
                 self.move_to(pt(0));
                 3
@@ -275,6 +283,12 @@ impl eframe::App for Driver {
             self.wait -= 1;
             return;
         }
+        if let Some(t) = self.sleep_until {
+            if std::time::Instant::now() < t {
+                return;
+            }
+            self.sleep_until = None;
+        }
         match self.script.pop_front() {
             Some(line) => self.wait = self.run(&line, &ctx),
             None => {
@@ -324,14 +338,23 @@ fn main() -> eframe::Result {
         .filter(|l| !l.is_empty())
         .collect();
 
+    // UI_SCRIPT_PROFILE: keep the profile in this folder (to test what
+    // survives a restart); otherwise a throw-away one.
+    let kept = std::env::var_os("UI_SCRIPT_PROFILE").map(PathBuf::from);
     let profile = tempfile::tempdir().expect("temp profile");
-    let mut boot = Bootstrap::load(AppPaths::at(profile.path(), true));
+    let root = kept.clone().unwrap_or_else(|| profile.path().to_path_buf());
+    let fresh = !root.join("config").join("settings.toml").exists();
+    let mut boot = Bootstrap::load(AppPaths::at(&root, true));
     boot.settings.security.credentials = CredentialStorage::Never;
     boot.settings.general.startup = StartupBehavior::Blank;
-    boot.settings.terminal.default_theme = "kanagawa".into();
+    if fresh {
+        boot.settings.terminal.default_theme = "kanagawa".into();
+    }
     // Downloads of a script run stay inside its throw-away profile.
-    boot.settings.general.default_download_dir = Some(profile.path().join("downloads"));
-    let _ = std::fs::create_dir_all(profile.path().join("downloads"));
+    boot.settings.general.default_download_dir = Some(root.join("downloads"));
+    let _ = std::fs::create_dir_all(root.join("downloads"));
+    // UI_SCRIPT_MASTER: give the throw-away profile a master password (vault).
+    let master = std::env::var("UI_SCRIPT_MASTER").ok();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -351,7 +374,17 @@ fn main() -> eframe::Result {
             s.port = port;
             s.username = "tester".into();
             s.auth = AuthMethod::Password;
-            let session = app.sessions.add(s);
+            // A kept profile already has the session from an earlier run.
+            let existing = app
+                .sessions
+                .all()
+                .iter()
+                .find(|x| x.name == "Dev server" && x.port == port)
+                .map(|x| x.id);
+            let session = existing.unwrap_or_else(|| app.sessions.add(s));
+            if let Some(m) = &master {
+                app.credentials.vault.create(m).expect("vault");
+            }
             // Keep the profile alive for the whole run.
             std::mem::forget(profile);
             Ok(Box::new(Driver {
@@ -360,6 +393,7 @@ fn main() -> eframe::Result {
                 session,
                 script,
                 wait: 0,
+                sleep_until: None,
                 waiting_connect: false,
                 shot_pending: false,
                 shot_done: Arc::new(AtomicBool::new(false)),

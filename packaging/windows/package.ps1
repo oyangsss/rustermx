@@ -47,6 +47,9 @@ Copy-Item $exe $staging
 Copy-Item README.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE $staging
 # Licences of the fonts embedded in the executable (SIL OFL 1.1).
 Copy-Item assets\fonts\Inter-OFL.txt, assets\fonts\JetBrainsMono-OFL.txt $staging
+# Licences of the bundled terminal fonts (OFL 1.1, Ubuntu Font Licence, MIT).
+New-Item -ItemType Directory -Force (Join-Path $staging "font-licenses") | Out-Null
+Copy-Item assets\fonts\terminal\*.txt, assets\fonts\terminal\*.md (Join-Path $staging "font-licenses")
 Copy-Item docs\USER_GUIDE.md $staging
 @"
 NexTerm is dual-licensed under the MIT license or the Apache License 2.0,

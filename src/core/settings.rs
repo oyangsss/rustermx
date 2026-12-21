@@ -39,6 +39,11 @@ simple_enum!(CursorStyle {
     Beam => "Beam",
 });
 
+simple_enum!(FontWeight {
+    #[default] Normal => "Normal",
+    Bold => "Bold",
+});
+
 simple_enum!(UiMode {
     #[default] Dark => "Dark",
     Light => "Light",
@@ -112,6 +117,9 @@ pub struct GeneralSettings {
     pub new_tab: NewTabBehavior,
     /// Draw the operating system's title bar instead of NexTerm's own.
     pub native_decorations: bool,
+    /// Windows: keep the window out of screenshots, recordings and screen
+    /// sharing (it shows as a black area).
+    pub hide_from_capture: bool,
     /// Linux: run through XWayland on a Wayland desktop. Dropping files
     /// from the file manager only works there (the windowing library has no
     /// Wayland drag-and-drop yet). Applies on the next start.
@@ -128,6 +136,7 @@ impl Default for GeneralSettings {
             confirm_close_with_connections: true,
             new_tab: NewTabBehavior::Landing,
             native_decorations: false,
+            hide_from_capture: false,
             linux_x11: true,
         }
     }
@@ -139,6 +148,12 @@ pub struct TerminalSettings {
     pub font_family: String,
     pub font_size: f32,
     pub line_height: f32,
+    /// Extra space between characters, in pixels (-1 to 2).
+    pub letter_spacing: f32,
+    /// Weight of ordinary text; bold text always uses the bold face.
+    pub font_weight: FontWeight,
+    /// Draw programming ligatures (`=>`, `!=`) of fonts that have them.
+    pub ligatures: bool,
     pub cursor_style: CursorStyle,
     pub cursor_blink: bool,
     pub default_terminal_type: String,
@@ -167,10 +182,24 @@ pub const DEFAULT_UI_FONT_SIZE: f32 = 12.5;
 /// Custom accent when it is not taken from the terminal theme.
 pub const DEFAULT_ACCENT: Rgb = Rgb::from_hex(0xc8a96a);
 
+/// Stored as a default theme: use NexTerm's own theme for the interface
+/// mode (NexTerm Dark or NexTerm Light).
+pub const FOLLOW_INTERFACE_THEME: &str = "follow-interface";
+
 impl TerminalSettings {
     /// The theme a tab without its own (or its session's) theme uses: the
-    /// light default in a light interface, the dark default otherwise.
+    /// light default in a light interface, the dark default otherwise, with
+    /// [`FOLLOW_INTERFACE_THEME`] resolved.
     pub fn global_theme(&self, mode: UiMode) -> &str {
+        match self.global_theme_setting(mode) {
+            FOLLOW_INTERFACE_THEME if mode == UiMode::Light => DEFAULT_LIGHT_THEME_ID,
+            FOLLOW_INTERFACE_THEME => DEFAULT_THEME_ID,
+            id => id,
+        }
+    }
+
+    /// The stored default for `mode`, possibly [`FOLLOW_INTERFACE_THEME`].
+    pub fn global_theme_setting(&self, mode: UiMode) -> &str {
         match mode {
             UiMode::Light => &self.default_light_theme,
             _ => &self.default_theme,
@@ -192,6 +221,9 @@ impl Default for TerminalSettings {
             font_family: DEFAULT_TERMINAL_FONT.into(),
             font_size: DEFAULT_FONT_SIZE,
             line_height: 1.25,
+            letter_spacing: 0.0,
+            font_weight: FontWeight::Normal,
+            ligatures: false,
             cursor_style: CursorStyle::Block,
             cursor_blink: true,
             default_terminal_type: "xterm-256color".into(),
@@ -441,6 +473,12 @@ pub struct SecuritySettings {
     pub credentials: CredentialStorage,
     pub lock_on_idle: bool,
     pub lock_timeout_minutes: u32,
+    /// Lock when the operating system locks the screen or goes to sleep.
+    pub lock_on_os_lock: bool,
+    /// Lock when the window is minimised.
+    pub lock_on_minimize: bool,
+    /// Start locked: the master password is asked every time NexTerm opens.
+    pub lock_on_start: bool,
 }
 
 impl Default for SecuritySettings {
@@ -449,6 +487,9 @@ impl Default for SecuritySettings {
             credentials: CredentialStorage::OsStore,
             lock_on_idle: false,
             lock_timeout_minutes: 15,
+            lock_on_os_lock: false,
+            lock_on_minimize: false,
+            lock_on_start: false,
         }
     }
 }
@@ -547,6 +588,7 @@ impl AppSettings {
         z.min = z.min.min(t.font_size);
         z.max = z.max.max(t.font_size).max(z.min + 1.0);
         t.line_height = finite_or(t.line_height, 1.25).clamp(1.0, 2.0);
+        t.letter_spacing = finite_or(t.letter_spacing, 0.0).clamp(-1.0, 2.0);
         t.scrollback_lines = t.scrollback_lines.clamp(100, 200_000);
         t.background_opacity = finite_or(t.background_opacity, 1.0).clamp(0.3, 1.0);
         if t.default_terminal_type.trim().is_empty() {

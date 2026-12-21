@@ -107,6 +107,9 @@ const COMMANDS: &[(Icon, &str, &str, Make)] = &[
     (Icon::Maximize, "Toggle full screen", "F11", |_| {
         Some(Action::ToggleFullscreen)
     }),
+    (Icon::Lock, "Lock NexTerm", "Ctrl+Shift+L", |_| {
+        Some(Action::LockNow)
+    }),
 ];
 
 fn matches(q: &str, hay: &[&str]) -> bool {
