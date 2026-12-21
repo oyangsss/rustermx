@@ -1,0 +1,5 @@
+/target
+/data
+nexterm.portable
+*.corrupt-*
+/dist

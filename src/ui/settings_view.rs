@@ -1,0 +1,724 @@
+//! Settings tab. Edits `app.settings` in place; any change schedules a
+//! debounced save and takes effect on the next frame.
+
+use super::actions::Action;
+use super::widgets;
+use crate::app::NexTermApp;
+use crate::core::event::Level;
+use crate::core::session::AuthMethod;
+use crate::core::settings::*;
+use crate::themes::palette::Rgb;
+use eframe::egui::{self, RichText, Ui};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Category {
+    #[default]
+    General,
+    Terminal,
+    Ssh,
+    Sftp,
+    Ftp,
+    Appearance,
+    Security,
+    Performance,
+    About,
+}
+
+impl Category {
+    const ALL: [Category; 9] = [
+        Category::General,
+        Category::Terminal,
+        Category::Ssh,
+        Category::Sftp,
+        Category::Ftp,
+        Category::Appearance,
+        Category::Security,
+        Category::Performance,
+        Category::About,
+    ];
+    fn label(self) -> &'static str {
+        match self {
+            Category::General => "General",
+            Category::Terminal => "Terminal",
+            Category::Ssh => "SSH",
+            Category::Sftp => "SFTP",
+            Category::Ftp => "FTP / FTPS",
+            Category::Appearance => "Appearance",
+            Category::Security => "Security",
+            Category::Performance => "Performance",
+            Category::About => "About & files",
+        }
+    }
+}
+
+pub fn show(ui: &mut Ui, app: &mut NexTermApp) {
+    let chrome = app.chrome;
+    egui::Panel::left("settings_nav")
+        .resizable(false)
+        .exact_size(180.0)
+        .frame(
+            egui::Frame::NONE
+                .fill(chrome.sidebar_bg)
+                .inner_margin(egui::Margin::same(12)),
+        )
+        .show(ui, |ui| {
+            ui.label(RichText::new("Settings").size(18.0).strong());
+            ui.add_space(8.0);
+            for c in Category::ALL {
+                let selected = app.view.settings_category == c;
+                if ui
+                    .add_sized(
+                        [ui.available_width(), 28.0],
+                        egui::Button::selectable(selected, c.label()),
+                    )
+                    .clicked()
+                {
+                    app.view.settings_category = c;
+                }
+            }
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                if ui.button("Reset all to defaults").clicked() {
+                    app.settings = AppSettings::defaults();
+                    app.mark_settings_dirty();
+                    app.actions.push(Action::Notify(
+                        crate::core::event::Level::Info,
+                        "Settings reset to defaults".into(),
+                    ));
+                }
+            });
+        });
+
+    let before = app.settings.clone();
+    egui::ScrollArea::vertical()
+        .id_salt("settings_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::same(24))
+                .show(ui, |ui| {
+                    ui.set_max_width(720.0);
+                    ui.label(
+                        RichText::new(app.view.settings_category.label())
+                            .size(20.0)
+                            .strong(),
+                    );
+                    ui.add_space(12.0);
+                    match app.view.settings_category {
+                        Category::General => general(ui, app),
+                        Category::Terminal => terminal(ui, app),
+                        Category::Ssh => ssh(ui, app),
+                        Category::Sftp => sftp(ui, app),
+                        Category::Ftp => ftp(ui, app),
+                        Category::Appearance => appearance(ui, app),
+                        Category::Security => security(ui, app),
+                        Category::Performance => performance(ui, app),
+                        Category::About => about(ui, app),
+                    }
+                });
+        });
+    if app.settings != before {
+        app.settings.sanitize();
+        app.mark_settings_dirty();
+    }
+    let _ = chrome;
+}
+
+fn form(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
+    egui::Grid::new(id)
+        .num_columns(2)
+        .spacing([24.0, 12.0])
+        .min_col_width(200.0)
+        .show(ui, add);
+}
+
+fn note(ui: &mut Ui, app: &NexTermApp, text: &str) {
+    ui.add_space(10.0);
+    ui.label(RichText::new(text).size(12.0).color(app.chrome.text_dim));
+}
+
+fn enum_combo<T: Copy + PartialEq + 'static>(
+    ui: &mut Ui,
+    id: &str,
+    value: &mut T,
+    all: &[T],
+    label: fn(T) -> &'static str,
+) {
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(label(*value))
+        .width(260.0)
+        .show_ui(ui, |ui| {
+            for v in all {
+                ui.selectable_value(value, *v, label(*v));
+            }
+        });
+}
+
+fn path_picker(ui: &mut Ui, value: &mut Option<std::path::PathBuf>, default_label: &str) {
+    ui.horizontal(|ui| {
+        let label = value
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| default_label.to_string());
+        ui.add(egui::Label::new(label).truncate());
+        if ui.button("Choose…").clicked() {
+            if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                *value = Some(p);
+            }
+        }
+        if value.is_some() && ui.button("Reset").clicked() {
+            *value = None;
+        }
+    });
+}
+
+fn general(ui: &mut Ui, app: &mut NexTermApp) {
+    let g = &mut app.settings.general;
+    form(ui, "set_general", |ui| {
+        ui.label("On startup");
+        enum_combo(
+            ui,
+            "startup",
+            &mut g.startup,
+            StartupBehavior::ALL,
+            StartupBehavior::label,
+        );
+        ui.end_row();
+        ui.label("Language");
+        egui::ComboBox::from_id_salt("lang")
+            .selected_text("English")
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut g.language, "en".to_string(), "English");
+            });
+        ui.end_row();
+        ui.label("Default download folder");
+        path_picker(ui, &mut g.default_download_dir, "System Downloads folder");
+        ui.end_row();
+        ui.label("Confirm before closing");
+        ui.checkbox(
+            &mut g.confirm_close_with_connections,
+            "When connections are open",
+        );
+        ui.end_row();
+    });
+}
+
+fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
+    let theme_names: Vec<(String, String)> = app
+        .themes
+        .all()
+        .map(|t| (t.id.clone(), t.name.clone()))
+        .collect();
+    let warn = app.chrome.warning;
+    let chrome_dim = app.chrome.text_dim;
+    let scrollback_before = app.settings.terminal.scrollback_lines;
+    let mut font_changed = false;
+    let t = &mut app.settings.terminal;
+    form(ui, "set_terminal", |ui| {
+        ui.label("Font");
+        let before_font = t.font_family.clone();
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("font_family")
+                .selected_text(super::fonts::font_label(&t.font_family))
+                .width(220.0)
+                .height(360.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut t.font_family,
+                        super::fonts::BUILTIN.to_string(),
+                        super::fonts::BUILTIN,
+                    );
+                    for f in super::fonts::system_monospace_fonts() {
+                        ui.selectable_value(&mut t.font_family, f.name.clone(), f.name.as_str())
+                            .on_hover_text(f.path.display().to_string());
+                    }
+                });
+            if ui
+                .button("Font file…")
+                .on_hover_text("Use a .ttf / .otf monospace font file")
+                .clicked()
+            {
+                if let Some(p) = rfd::FileDialog::new()
+                    .set_title("Terminal font")
+                    .add_filter("Fonts", &["ttf", "otf", "ttc"])
+                    .pick_file()
+                {
+                    t.font_family = p.to_string_lossy().into_owned();
+                }
+            }
+        });
+        ui.end_row();
+        if t.font_family != before_font {
+            font_changed = true;
+        }
+        if !super::fonts::terminal_font_is_monospace(ui.ctx()) {
+            ui.label("");
+            ui.label(
+                RichText::new("This font is not monospaced: terminal columns will not line up.")
+                    .size(12.0)
+                    .color(warn),
+            );
+            ui.end_row();
+        }
+        ui.label("Font size");
+        ui.add(
+            egui::Slider::new(&mut t.font_size, MIN_FONT_SIZE..=MAX_FONT_SIZE)
+                .step_by(0.5)
+                .suffix(" px"),
+        );
+        ui.end_row();
+        ui.label("Line height");
+        ui.add(egui::Slider::new(&mut t.line_height, 1.0..=2.0).step_by(0.05));
+        ui.end_row();
+        ui.label("Cursor style");
+        ui.horizontal(|ui| {
+            for c in CursorStyle::ALL {
+                ui.radio_value(&mut t.cursor_style, *c, c.label());
+            }
+        });
+        ui.end_row();
+        ui.label("");
+        ui.checkbox(&mut t.cursor_blink, "Blinking cursor");
+        ui.end_row();
+        ui.label("Default theme");
+        let current = theme_names
+            .iter()
+            .find(|(id, _)| *id == t.default_theme)
+            .map(|(_, n)| n.clone())
+            .unwrap_or_default();
+        egui::ComboBox::from_id_salt("default_theme")
+            .selected_text(current)
+            .width(260.0)
+            .height(360.0)
+            .show_ui(ui, |ui| {
+                for (id, name) in &theme_names {
+                    ui.selectable_value(&mut t.default_theme, id.clone(), name.as_str());
+                }
+            });
+        ui.end_row();
+        ui.label("Terminal type ($TERM)");
+        ui.add(egui::TextEdit::singleline(&mut t.default_terminal_type).desired_width(200.0));
+        ui.end_row();
+        ui.label("Scrollback");
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut t.scrollback_lines)
+                    .range(100..=200_000)
+                    .speed(100.0)
+                    .suffix(" lines"),
+            );
+            // Measured cost: one grid cell per column per line.
+            let bytes = u64::from(t.scrollback_lines)
+                * 120
+                * std::mem::size_of::<alacritty_terminal::term::cell::Cell>() as u64;
+            ui.label(
+                RichText::new(format!(
+                    "up to ≈ {} per terminal when full (120 columns)",
+                    crate::utils::process_stats::format_bytes(bytes)
+                ))
+                .size(12.0)
+                .color(chrome_dim),
+            );
+        });
+        ui.end_row();
+        ui.label("Copy & paste");
+        ui.vertical(|ui| {
+            ui.checkbox(&mut t.copy_on_select, "Copy on select");
+            ui.checkbox(&mut t.paste_on_right_click, "Paste on right click");
+            ui.checkbox(&mut t.smart_ctrl_c, "Ctrl+C copies when text is selected");
+        });
+        ui.end_row();
+        ui.label("Encoding");
+        ui.label("UTF-8");
+        ui.end_row();
+    });
+    if font_changed {
+        let family = app.settings.terminal.font_family.clone();
+        if let Err(e) = super::fonts::set_terminal_font(ui.ctx(), &family) {
+            app.settings.terminal.font_family = super::fonts::BUILTIN.into();
+            app.notify(Level::Error, format!("Terminal font: {e}"));
+        }
+    }
+    if app.settings.terminal.scrollback_lines != scrollback_before {
+        app.apply_scrollback();
+    }
+    note(ui, app, "Changes apply to open terminals immediately, except the terminal type, which applies to new connections. Background transparency is not offered: the renderer draws an opaque window on both Windows and Linux.");
+}
+
+fn ssh(ui: &mut Ui, app: &mut NexTermApp) {
+    let s = &mut app.settings.ssh;
+    form(ui, "set_ssh", |ui| {
+        ui.label("Default port");
+        ui.add(egui::DragValue::new(&mut s.default_port).range(1..=65535));
+        ui.end_row();
+        ui.label("Default username");
+        ui.add(egui::TextEdit::singleline(&mut s.default_username).desired_width(200.0));
+        ui.end_row();
+        ui.label("Default authentication");
+        enum_combo(
+            ui,
+            "def_auth",
+            &mut s.default_auth,
+            &AuthMethod::ALL,
+            AuthMethod::label,
+        );
+        ui.end_row();
+        ui.label("Connection timeout");
+        ui.add(
+            egui::DragValue::new(&mut s.connect_timeout_secs)
+                .range(1..=300)
+                .suffix(" s"),
+        );
+        ui.end_row();
+        ui.label("Keepalive interval");
+        ui.add(
+            egui::DragValue::new(&mut s.keepalive_secs)
+                .range(0..=3600)
+                .suffix(" s"),
+        );
+        ui.end_row();
+        ui.label("Unknown host keys");
+        enum_combo(
+            ui,
+            "hostkey",
+            &mut s.host_key_policy,
+            HostKeyPolicy::ALL,
+            HostKeyPolicy::label,
+        );
+        ui.end_row();
+    });
+    note(ui, app, "Host-key verification is always on. A changed host key is always refused with a warning, regardless of this setting. Known hosts are stored in the NexTerm config folder.");
+}
+
+fn sftp(ui: &mut Ui, app: &mut NexTermApp) {
+    let s = &mut app.settings.sftp;
+    form(ui, "set_sftp", |ui| {
+        ui.label("Default local folder");
+        path_picker(ui, &mut s.default_local_dir, "Home folder");
+        ui.end_row();
+        ui.label("Default remote folder");
+        ui.add(
+            egui::TextEdit::singleline(&mut s.default_remote_dir)
+                .hint_text("login directory")
+                .desired_width(260.0),
+        );
+        ui.end_row();
+        ui.label("Concurrent transfers");
+        ui.add(egui::Slider::new(&mut s.max_concurrent_transfers, 1..=16));
+        ui.end_row();
+        ui.label("File panel position");
+        enum_combo(
+            ui,
+            "sftp_pos",
+            &mut s.panel_position,
+            PanelPosition::ALL,
+            PanelPosition::label,
+        );
+        ui.end_row();
+        ui.label("Behaviour");
+        ui.vertical(|ui| {
+            ui.checkbox(
+                &mut s.open_with_ssh,
+                "Open the file panel with every SSH session",
+            );
+            ui.checkbox(&mut s.show_hidden, "Show hidden files");
+            ui.checkbox(&mut s.confirm_overwrite, "Confirm before overwriting");
+            ui.checkbox(&mut s.confirm_delete, "Confirm before deleting");
+        });
+        ui.end_row();
+    });
+    note(
+        ui,
+        app,
+        "Used by the SFTP file manager beside SSH terminals and in SFTP tabs.",
+    );
+}
+
+fn ftp(ui: &mut Ui, app: &mut NexTermApp) {
+    let f = &mut app.settings.ftp;
+    form(ui, "set_ftp", |ui| {
+        ui.label("Default transfer mode");
+        enum_combo(
+            ui,
+            "ftp_mode",
+            &mut f.default_mode,
+            FtpMode::ALL,
+            FtpMode::label,
+        );
+        ui.end_row();
+        ui.label("TLS certificates");
+        ui.checkbox(&mut f.verify_tls, "Verify FTPS server certificates");
+        ui.end_row();
+        ui.label("Connection timeout");
+        ui.add(
+            egui::DragValue::new(&mut f.connect_timeout_secs)
+                .range(1..=300)
+                .suffix(" s"),
+        );
+        ui.end_row();
+    });
+    if !f.verify_tls {
+        ui.label(
+            RichText::new("⚠ New FTPS sessions will not verify certificates.")
+                .color(app.chrome.warning),
+        );
+    }
+    note(
+        ui,
+        app,
+        "Defaults for new FTP/FTPS sessions. NexTerm never falls back from FTPS to plain FTP.",
+    );
+}
+
+fn appearance(ui: &mut Ui, app: &mut NexTermApp) {
+    let a = &mut app.settings.appearance;
+    form(ui, "set_appearance", |ui| {
+        ui.label("Mode");
+        ui.horizontal(|ui| {
+            for m in UiMode::ALL {
+                ui.radio_value(&mut a.mode, *m, m.label());
+            }
+        });
+        ui.end_row();
+        ui.label("Accent colour");
+        ui.horizontal(|ui| {
+            let mut c = a.accent.to_array();
+            if egui::color_picker::color_edit_button_srgb(ui, &mut c).changed() {
+                a.accent = Rgb::from_array(c);
+            }
+            for hex in [0x4c9aff, 0x3dc9a8, 0xb07cff, 0xff7a59, 0xf0b429, 0xff5c8a] {
+                let col = Rgb::from_hex(hex);
+                let (r, resp) =
+                    ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                ui.painter()
+                    .circle_filled(r.center(), 8.0, col.to_color32());
+                if resp.clicked() {
+                    a.accent = col;
+                }
+            }
+        });
+        ui.end_row();
+        ui.label("Interface scale");
+        ui.add(egui::Slider::new(&mut a.ui_scale, 0.75..=2.0).step_by(0.05));
+        ui.end_row();
+        ui.label("Interface font size");
+        ui.add(egui::Slider::new(&mut a.ui_font_size, 10.0..=20.0).step_by(0.5));
+        ui.end_row();
+        ui.label("Panels");
+        ui.vertical(|ui| {
+            ui.checkbox(&mut a.show_sidebar, "Sidebar");
+            ui.checkbox(&mut a.show_toolbar, "Toolbar");
+            ui.checkbox(&mut a.show_status_bar, "Status bar");
+            ui.checkbox(&mut a.compact_sidebar, "Compact session list");
+            ui.checkbox(
+                &mut a.show_memory_in_status,
+                "Show memory usage in the status bar",
+            );
+        });
+        ui.end_row();
+    });
+    if a.mode == UiMode::MatchTerminal {
+        note(
+            ui,
+            app,
+            "The interface follows the colours of the active tab's terminal theme.",
+        );
+    }
+}
+
+fn security(ui: &mut Ui, app: &mut NexTermApp) {
+    use crate::security::StoreStatus;
+    use crate::ui::security_view::VaultDialog;
+    let chrome = app.chrome;
+    let status = app.credential_status();
+    let vault_exists = app.credentials.vault.exists();
+    let saved_sessions: Vec<uuid::Uuid> = app
+        .sessions
+        .all()
+        .iter()
+        .filter(|s| !s.saved_secrets.is_empty())
+        .map(|s| s.id)
+        .collect();
+    let mut open_dialog = None;
+    form(ui, "set_security", |ui| {
+        ui.label("Save passwords in");
+        let s = &mut app.settings.security;
+        ui.add_enabled_ui(saved_sessions.is_empty(), |ui| {
+            enum_combo(
+                ui,
+                "cred_store",
+                &mut s.credentials,
+                &CredentialStorage::ALL,
+                CredentialStorage::label,
+            );
+        })
+        .response
+        .on_disabled_hover_text(
+            "Passwords are saved in the current store. Forget them below before switching.",
+        );
+        ui.end_row();
+
+        ui.label("Status");
+        let (text, color) = match &status {
+            StoreStatus::Off => (
+                "Passwords are never saved; you are asked each time.".to_string(),
+                chrome.text_dim,
+            ),
+            StoreStatus::Probing => ("Opening the OS credential store…".into(), chrome.text_dim),
+            StoreStatus::Ready(name) => (format!("✔ Ready: {name}"), chrome.success),
+            StoreStatus::NoMasterPassword => (
+                "Set a master password to create the vault.".into(),
+                chrome.warning,
+            ),
+            StoreStatus::Locked => (
+                "🔒 Locked: you will be asked for the master password when needed.".into(),
+                chrome.text_dim,
+            ),
+            StoreStatus::Unavailable(e) => (
+                format!("⚠ Unavailable: {e}. Passwords will be asked for each time."),
+                chrome.warning,
+            ),
+        };
+        ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
+        ui.end_row();
+
+        ui.label("Master password");
+        ui.horizontal(|ui| {
+            if vault_exists {
+                if ui.button("Change…").clicked() {
+                    open_dialog = Some(VaultDialog::Change {
+                        old: Default::default(),
+                        new: Default::default(),
+                        confirm: Default::default(),
+                        error: None,
+                    });
+                }
+                if ui.button("Remove…").clicked() {
+                    open_dialog = Some(VaultDialog::Remove {
+                        current: Default::default(),
+                        error: None,
+                    });
+                }
+                if status == StoreStatus::Locked {
+                    if ui.button("Unlock…").clicked() {
+                        open_dialog = Some(VaultDialog::Unlock {
+                            password: Default::default(),
+                            error: None,
+                            connect: Vec::new(),
+                        });
+                    }
+                } else if ui.button("🔒 Lock now").clicked() {
+                    app.actions.push(Action::LockNow);
+                }
+            } else if ui.button("Set master password…").clicked() {
+                open_dialog = Some(VaultDialog::Create {
+                    new: Default::default(),
+                    confirm: Default::default(),
+                    error: None,
+                });
+            }
+        });
+        ui.end_row();
+
+        let s = &mut app.settings.security;
+        ui.label("Session lock");
+        ui.add_enabled(
+            vault_exists,
+            egui::Checkbox::new(&mut s.lock_on_idle, "Lock NexTerm when idle"),
+        )
+        .on_disabled_hover_text("Needs a master password.");
+        ui.end_row();
+        ui.label("Lock after");
+        ui.add_enabled(
+            vault_exists && s.lock_on_idle,
+            egui::DragValue::new(&mut s.lock_timeout_minutes)
+                .range(1..=1440)
+                .suffix(" min"),
+        );
+        ui.end_row();
+
+        ui.label("Saved passwords");
+        ui.horizontal(|ui| {
+            ui.label(format!("{} session(s)", saved_sessions.len()));
+            if !saved_sessions.is_empty()
+                && widgets::danger_button(ui, &chrome, "Forget all").clicked()
+            {
+                app.actions
+                    .push(Action::ForgetSavedSecrets(saved_sessions.clone()));
+            }
+        });
+        ui.end_row();
+    });
+    if let Some(d) = open_dialog {
+        app.view.vault_dialog = Some(d);
+    }
+    note(
+        ui,
+        app,
+        "A password is saved only when you tick “Remember” in the password prompt. Session \
+         files and plain exports never contain secrets, and NexTerm never writes them to logs. \
+         The vault is encrypted with Argon2id + ChaCha20-Poly1305; the master password itself \
+         is never stored.",
+    );
+}
+
+fn performance(ui: &mut Ui, app: &mut NexTermApp) {
+    let p = &mut app.settings.performance;
+    form(ui, "set_perf", |ui| {
+        ui.label("Maximum active sessions");
+        ui.add(egui::DragValue::new(&mut p.max_active_sessions).range(1..=256));
+        ui.end_row();
+        ui.label("Inactive tabs");
+        ui.checkbox(
+            &mut p.redraw_inactive_tabs,
+            "Keep redrawing terminals in background tabs",
+        );
+        ui.end_row();
+    });
+    ui.add_space(10.0);
+    if ui.button("📊 Open diagnostics").clicked() {
+        app.actions.push(Action::ToggleDiagnostics);
+    }
+}
+
+fn about(ui: &mut Ui, app: &mut NexTermApp) {
+    let chrome = app.chrome;
+    ui.horizontal(|ui| {
+        widgets::logo(ui, 40.0, &chrome);
+        ui.vertical(|ui| {
+            ui.label(
+                RichText::new(format!("NexTerm {}", crate::APP_VERSION))
+                    .size(16.0)
+                    .strong(),
+            );
+            ui.label(RichText::new(crate::BUILD_MILESTONE).color(chrome.text_dim));
+        });
+    });
+    ui.add_space(12.0);
+    form(ui, "set_about", |ui| {
+        let p = &app.paths;
+        for (k, v) in [
+            ("Settings", p.settings_file()),
+            ("Sessions", p.sessions_file()),
+            ("Custom themes", p.themes_dir()),
+            ("UI state", p.state_file()),
+        ] {
+            ui.label(k);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(v.display().to_string())
+                        .monospace()
+                        .size(12.0),
+                )
+                .truncate(),
+            );
+            ui.end_row();
+        }
+        ui.label("Mode");
+        ui.label(if p.portable {
+            "Portable (data stored beside the executable)"
+        } else {
+            "Installed"
+        });
+        ui.end_row();
+    });
+}

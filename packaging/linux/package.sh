@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# Builds the Linux release packages of NexTerm into dist/:
+#   nexterm-<version>-linux-x86_64.tar.gz   (binary, icons, .desktop, install.sh)
+#   nexterm_<version>_amd64.deb             (needs dpkg-deb; dpkg-shlibdeps if present)
+#   NexTerm-<version>-x86_64.AppImage       (needs appimagetool, see APPIMAGETOOL)
+#   SHA256SUMS-linux.txt
+#
+# Build on the OLDEST Ubuntu you support (22.04): the binary then runs on
+# 22.04, 24.04 and 26.04, because glibc is backwards compatible only.
+#
+# Options (environment):
+#   SKIP_BUILD=1        use an existing $CARGO_TARGET_DIR/release/nexterm
+#   CARGO_TARGET_DIR    cargo target directory (default: target)
+#   APPIMAGETOOL        path to appimagetool; AppImage is skipped if unset and
+#                       not in PATH
+#   FORMATS             space-separated subset of "tar deb appimage"
+#   DEB_MAINTAINER      "Name <email>" for the .deb Maintainer field
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$root"
+version=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n1)
+target_dir=${CARGO_TARGET_DIR:-target}
+formats=${FORMATS:-"tar deb appimage"}
+echo "NexTerm $version"
+
+if [ "${SKIP_BUILD:-0}" != 1 ]; then
+    cargo build --release --locked --bin nexterm
+fi
+bin="$target_dir/release/nexterm"
+[ -x "$bin" ] || { echo "not found: $bin" >&2; exit 1; }
+
+dist="$root/dist"
+work="$dist/linux-work"
+rm -rf "$work"
+mkdir -p "$work" "$dist"
+sizes="16 24 32 48 64 128 256 512"
+artifacts=()
+
+# Installs the shared files under $1 as a /usr-style prefix.
+stage_prefix() {
+    local p=$1
+    install -Dm755 "$bin" "$p/bin/nexterm"
+    install -Dm644 packaging/linux/nexterm.desktop "$p/share/applications/nexterm.desktop"
+    install -Dm644 packaging/linux/io.github.nexterm.NexTerm.metainfo.xml \
+        "$p/share/metainfo/io.github.nexterm.NexTerm.metainfo.xml"
+    for s in $sizes; do
+        install -Dm644 "assets/icons/nexterm-$s.png" "$p/share/icons/hicolor/${s}x${s}/apps/nexterm.png"
+    done
+}
+
+# ---------------------------------------------------------------- tarball
+if [[ " $formats " == *" tar "* ]]; then
+    name="nexterm-$version-linux-x86_64"
+    t="$work/$name"
+    mkdir -p "$t"
+    stage_prefix "$work/tar-prefix"
+    cp "$work/tar-prefix/bin/nexterm" "$t/"
+    cp -r "$work/tar-prefix/share" "$t/"
+    cp packaging/linux/install.sh README.md CHANGELOG.md docs/USER_GUIDE.md LICENSE-MIT LICENSE-APACHE "$t/"
+    tar -C "$work" --owner=0 --group=0 -czf "$dist/$name.tar.gz" "$name"
+    artifacts+=("$dist/$name.tar.gz")
+    echo "tarball: $dist/$name.tar.gz"
+fi
+
+# ---------------------------------------------------------------- .deb
+if [[ " $formats " == *" deb "* ]]; then
+    d="$work/deb"
+    stage_prefix "$d/usr"
+    doc="$d/usr/share/doc/nexterm"
+    install -Dm644 README.md "$doc/README.md"
+    install -Dm644 docs/USER_GUIDE.md "$doc/USER_GUIDE.md"
+    gzip -9n -c CHANGELOG.md > "$doc/changelog.gz"
+    chmod 644 "$doc/changelog.gz"
+    {
+        echo "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/"
+        echo "Upstream-Name: NexTerm"
+        echo
+        echo "Files: *"
+        echo "Copyright: 2026 The NexTerm developers"
+        echo "License: MIT or Apache-2.0"
+        echo " On Debian systems the Apache License 2.0 is in"
+        echo " /usr/share/common-licenses/Apache-2.0. The MIT license follows."
+        echo " ."
+        sed -e 's/^$/./' -e 's/^/ /' LICENSE-MIT
+    } > "$doc/copyright"
+
+    # Linked libraries (libc, libgcc) come from dpkg-shlibdeps when it is
+    # available. The windowing and GL libraries are loaded at run time
+    # (dlopen) by winit/glutin, so dpkg-shlibdeps cannot see them: they are
+    # listed explicitly.
+    shlibs="libc6 (>= 2.35), libgcc-s1"
+    if command -v dpkg-shlibdeps >/dev/null 2>&1; then
+        mkdir -p "$work/shlibs/debian"
+        printf 'Source: nexterm\n\nPackage: nexterm\n' > "$work/shlibs/debian/control"
+        detected=$(cd "$work/shlibs" && dpkg-shlibdeps -O "$d/usr/bin/nexterm" 2>/dev/null |
+            sed -n 's/^shlibs:Depends=//p')
+        [ -n "$detected" ] && shlibs=$detected
+    fi
+    dlopened="libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxrandr2, libxi6, libwayland-client0, libwayland-cursor0, libwayland-egl1"
+    size_kb=$(du -sk "$d/usr" | cut -f1)
+    mkdir -p "$d/DEBIAN"
+    cat > "$d/DEBIAN/control" <<EOF
+Package: nexterm
+Version: $version
+Section: net
+Priority: optional
+Architecture: amd64
+Maintainer: ${DEB_MAINTAINER:-NexTerm developers <maintainer@nexterm.invalid>}
+Installed-Size: $size_kb
+Depends: $shlibs, $dlopened
+Recommends: xdg-desktop-portal, xdg-desktop-portal-gtk | xdg-desktop-portal-kde | xdg-desktop-portal-gnome, gnome-keyring | kwalletmanager
+Description: lightweight SSH, SFTP and FTP client
+ NexTerm is a native desktop SSH terminal and SFTP / FTP / FTPS file
+ manager. It organises sessions in groups, verifies SSH host keys,
+ supports keys, agents, jump hosts and proxies, transfers files in a
+ dual-pane view, and can save passwords in the desktop keyring
+ (Secret Service).
+EOF
+    # Refresh the menu and icon caches like other desktop packages do.
+    cat > "$d/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications || true
+    command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t /usr/share/icons/hicolor || true
+fi
+exit 0
+EOF
+    cp "$d/DEBIAN/postinst" "$d/DEBIAN/postrm"
+    sed -i 's/= configure/= remove/' "$d/DEBIAN/postrm"
+    chmod 755 "$d/DEBIAN/postinst" "$d/DEBIAN/postrm"
+    deb="$dist/nexterm_${version}_amd64.deb"
+    dpkg-deb --root-owner-group -Zxz --build "$d" "$deb"
+    artifacts+=("$deb")
+    echo "deb: $deb"
+fi
+
+# ---------------------------------------------------------------- AppImage
+if [[ " $formats " == *" appimage "* ]]; then
+    tool=${APPIMAGETOOL:-$(command -v appimagetool || true)}
+    if [ -z "$tool" ]; then
+        echo "warning: appimagetool not found: AppImage skipped" >&2
+    else
+        a="$work/NexTerm.AppDir"
+        stage_prefix "$a/usr"
+        cp packaging/linux/nexterm.desktop "$a/nexterm.desktop"
+        cp assets/icons/nexterm-256.png "$a/nexterm.png"
+        ln -s nexterm.png "$a/.DirIcon"
+        cat > "$a/AppRun" <<'EOF'
+#!/bin/sh
+# Only the NexTerm binary is bundled: it links libc and libgcc, and loads the
+# system's GL, X11 and Wayland libraries at run time.
+here=$(dirname "$(readlink -f "$0")")
+exec "$here/usr/bin/nexterm" "$@"
+EOF
+        chmod 755 "$a/AppRun"
+        img="$dist/NexTerm-$version-x86_64.AppImage"
+        # APPIMAGE_EXTRACT_AND_RUN lets appimagetool (itself an AppImage) run
+        # without FUSE, e.g. in containers and CI.
+        ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" --no-appstream "$a" "$img"
+        artifacts+=("$img")
+        echo "appimage: $img"
+    fi
+fi
+
+(cd "$dist" && for f in "${artifacts[@]}"; do sha256sum "$(basename "$f")"; done) > "$dist/SHA256SUMS-linux.txt"
+cat "$dist/SHA256SUMS-linux.txt"

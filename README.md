@@ -1,0 +1,234 @@
+# NexTerm
+
+A lightweight native SSH / SFTP / FTP desktop client written in Rust (egui).
+
+> **Status: 0.1.0, first public preview (Phase 8, release packaging).** Session management, themes,
+> settings, import/export, SSH terminals (password, keys, agent,
+> keyboard-interactive, jump hosts, SOCKS5/HTTP proxies, host-key verification),
+> local shells, a dual-pane file manager with a transfer queue for SFTP, FTP and
+> FTPS, terminal search, session logging, a choice of terminal font and a
+> WindTerm session importer work, and passwords can be saved in the OS
+> credential store or a master-password vault. Windows and Ubuntu packages are
+> built by `packaging/` and CI. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Install
+
+| Platform | Package |
+|---|---|
+| Windows 10/11 x64 | `nexterm-<version>-windows-x86_64-setup.exe` (per-user installer, no admin rights) or `…-portable.zip` |
+| Ubuntu 22.04 / 24.04 / 26.04 | `sudo apt install ./nexterm_<version>_amd64.deb`, or `NexTerm-<version>-x86_64.AppImage`, or the `.tar.gz` with `install.sh` |
+
+Checksums are in `SHA256SUMS-*.txt`. The builds are not code-signed yet.
+Installing, first steps and troubleshooting: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+
+```text
+nexterm --version   # print the version
+nexterm --paths     # where settings, sessions and logs are stored
+nexterm --help
+```
+
+## Build
+
+Requirements: Rust 1.95 or newer (stable).
+
+* **Windows 10/11:** MSVC build tools ("Desktop development with C++" or the
+  VCTools workload).
+* **Ubuntu 22.04 / 24.04 / 26.04:**
+  ```sh
+  sudo apt install build-essential pkg-config libxkbcommon-dev libgl1-mesa-dev \
+       libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+  ```
+
+```sh
+cargo run                 # debug build
+cargo build --release     # target/release/nexterm(.exe)
+cargo test                # unit + integration tests
+cargo fmt --check && cargo clippy --all-targets -- -D warnings
+cargo test --test os_credential_store -- --ignored   # writes to the real OS keyring
+cargo run --release --example mem_profile           # terminal memory profile
+```
+
+### Release packages
+
+```sh
+# Windows (PowerShell): portable zip + installer in dist\ (installer needs
+# Inno Setup 6: winget install JRSoftware.InnoSetup)
+powershell -ExecutionPolicy Bypass -File packaging\windows\package.ps1
+
+# Ubuntu, on 22.04 for the widest compatibility
+sudo sh packaging/linux/build-deps.sh
+bash packaging/linux/package.sh          # tarball + .deb (+ AppImage if appimagetool is found)
+```
+
+`cargo run --example gen_icons` regenerates `assets/icons` from the icon
+drawing in `src/ui/icon.rs`. CI (`.github/workflows/ci.yml`) runs fmt, clippy
+and the tests on Windows and Ubuntu; pushing a tag `vX.Y.Z` runs
+`release.yml`, which builds, smoke-tests and drafts a GitHub release.
+
+## Data locations
+
+| OS | Config | Data |
+|---|---|---|
+| Windows | `%APPDATA%\NexTerm\NexTerm\config` | `%APPDATA%\NexTerm\NexTerm\data` |
+| Linux | `~/.config/nexterm` | `~/.local/share/nexterm` |
+
+**Portable mode:** put an empty file named `nexterm.portable` next to the
+executable; all files then live in a `data` folder beside it.
+
+Logging: set `NEXTERM_LOG` (for example `NEXTERM_LOG=debug`). Logs never contain
+passwords, keys, passphrases or tokens.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+|---|---|
+| Ctrl+N | New SSH session |
+| Ctrl+K | Search sessions |
+| Ctrl+Shift+T / Ctrl+Shift+W | New tab / close tab |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Ctrl+B | Toggle sidebar |
+| Ctrl+, | Settings |
+| Ctrl+= / Ctrl+- / Ctrl+0 | Terminal font size |
+| Ctrl+Shift+E | Show / hide the file manager of an SSH tab |
+| Ctrl+Shift+F (Ctrl+F outside a terminal) | Find in terminal output; Enter = older match, Shift+Enter = newer, Esc closes |
+
+Inside a focused terminal, plain Ctrl+letter keys (Ctrl+K, Ctrl+N, Ctrl+B…) go to
+the remote program. Terminal keys:
+
+| Keys | Action |
+|---|---|
+| Ctrl+C | Copy if text is selected, otherwise interrupt (configurable) |
+| Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste |
+| Ctrl+V, Shift+Insert | Paste (bracketed when the program asks for it) |
+| Shift+PgUp / Shift+PgDn, Shift+Home / Shift+End | Scroll back / return |
+| Double / triple click | Select word / line (Shift overrides mouse reporting) |
+
+The "…" menu in a terminal tab's header has Find, Clear terminal, Clear
+scrollback, Save output (scrollback and screen as text) and Start / stop session
+log (SSH output written to a file as plain text while it arrives). The terminal
+font can be the built-in font, an installed monospace font (Cascadia, Consolas,
+DejaVu Sans Mono, Ubuntu Mono, JetBrains Mono, …) or a font file, in
+Settings → Terminal.
+
+File manager keys (click a pane first):
+
+| Keys | Action |
+|---|---|
+| Enter / double click | Open folder, or transfer a file |
+| Ctrl+Enter | Upload / download the selection |
+| Backspace | Up one folder |
+| F5, Ctrl+R | Refresh |
+| F2 | Rename |
+| F7 | New folder |
+| Delete | Delete (asks first, by default) |
+| Ctrl+A, Shift+arrows, Ctrl+click | Select |
+| Ctrl+H | Show / hide hidden files |
+
+Drag rows from one pane to the other to transfer them, or drop files from
+Explorer / your file manager onto the window to upload them to the remote folder.
+
+## FTP and FTPS
+
+New session → protocol **FTP (unencrypted)**, **FTPS — explicit TLS** (port 21,
+`AUTH TLS`) or **FTPS — implicit TLS** (port 990). An FTP tab is a full-width
+file manager with the same transfers, drag-and-drop and context menu as SFTP.
+The password is asked for when you connect (empty user name = anonymous).
+
+* **Passive** mode is the default (Settings → FTP / FTPS, or per session);
+  **active** mode is available but usually fails behind NAT or a firewall.
+* FTPS verifies the server certificate against the system trust store and the
+  host name. Turning verification off (per session) keeps the connection
+  encrypted but no longer proves who the server is; the tab header then shows
+  "TLS (not verified)".
+* Explicit FTPS never falls back to plain FTP: if the server refuses TLS the
+  connection fails. Plain FTP sessions are marked "Unencrypted".
+* Each transfer opens its own FTP connection, so several can run at once (up to
+  the limit in Settings → SFTP).
+
+## Importing from WindTerm
+
+Sidebar → **📥 Import**:
+
+* **Backup or WindTerm file…** — pick a NexTerm backup or WindTerm's
+  `user.sessions`; the format is detected from the content.
+* **WindTerm folder…** — pick WindTerm's folder, its `profiles` folder or a
+  `default.vN` profile; the newest profile's `terminal/user.sessions` is used,
+  plus any files in `user.sessions.d`.
+
+The preview counts supported, to-review, duplicate and unsupported records,
+lists them by group with checkboxes, and lets you edit a record (name,
+protocol, host, port, user, group) before importing. Duplicates of saved
+sessions start unticked. Telnet, serial and raw records can be imported only by
+choosing a protocol NexTerm supports. WindTerm settings NexTerm has no field for
+are kept with the session as `windterm_import` metadata.
+
+**Passwords and WindTerm saved logins (`session.autoLogin`) are never
+imported or decrypted.** Such sessions are marked "credentials required" and
+ask on first connect. WindTerm does not publish its session format; the
+importer was built from the key names used in WindTerm's issue tracker and has
+been tested with synthetic files only, not real exports from several WindTerm
+versions, so full compatibility is not claimed.
+
+## Saved passwords
+
+A password, key passphrase or proxy password is saved only when you tick
+**Remember** in its prompt, and only after it has worked. Settings › Security
+chooses where it goes:
+
+* **OS credential store** (default): Windows Credential Manager, or the Secret
+  Service on Linux (GNOME Keyring, KWallet). If no Secret Service is running,
+  Settings says so and NexTerm keeps asking instead.
+* **NexTerm vault**: a file in the config folder encrypted with a master
+  password (Argon2id + ChaCha20-Poly1305). Useful in portable mode or without
+  a keyring. The master password is never stored and cannot be recovered.
+  With a master password set, NexTerm can also **lock when idle**.
+* **Don't save**: always ask.
+
+The session editor shows which secrets a session has saved and can forget
+them; deleting a session deletes them too.
+
+**Moving to another machine:** Export › "Encrypt with a passphrase and include
+saved passwords" writes a `.nxbackup` file. Importing it asks for the
+passphrase and puts the passwords into the new machine's store. A plain
+`.json` export never contains secrets.
+
+## Security
+
+* No password, passphrase or key is ever written to disk in plain text.
+  Sessions only record which secrets are saved and where (`saved`,
+  `not_stored`, `requires_input`); the secrets are in the OS store or the
+  encrypted vault.
+* Plain exports contain no secrets; encrypted exports need a passphrase.
+* SSH host keys are verified. Unknown keys need your confirmation (or are
+  refused under the Strict policy); a changed key always refuses the connection.
+* Passwords and passphrases typed at a prompt stay in memory for the tab (so
+  Reconnect does not ask again) and are wiped when the tab closes.
+* FTPS certificates are verified by default; explicit FTPS never downgrades to
+  plain FTP. FTP commands (including `PASS`) are never logged.
+
+## Trying it without a server
+
+`cargo run --example dev_ssh_server` starts a demo SSH server on 127.0.0.1:2222
+(user `tester`, password `secret`, throwaway test keys). Its pretend shell has
+commands for colours, Unicode, scrollback, the alternate screen, resize and
+mouse reporting. It also serves SFTP from a demo folder (`nexterm-dev-sftp` in
+the temp folder, or `cargo run --example dev_ssh_server -- 2222 <folder>`). It
+listens on loopback only and is not a real shell.
+
+`cargo run --example dev_ftp_server` starts an FTP server with explicit FTPS on
+127.0.0.1:2121 (user `tester`, password `secret`), serving `nexterm-dev-ftp` in
+the temp folder. Its certificate comes from a CA generated at start, so an FTPS
+session shows the "unknown authority" error until you turn off certificate
+verification for it.
+
+## Documentation
+
+* [User guide](docs/USER_GUIDE.md)
+* [Changelog](CHANGELOG.md)
+* [Architecture](docs/ARCHITECTURE.md)
+* [File formats](docs/FORMATS.md)
+
+## License
+
+NexTerm is licensed under either of the [MIT license](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), at your option.

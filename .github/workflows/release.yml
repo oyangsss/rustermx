@@ -1,0 +1,165 @@
+# Builds the release packages, smoke-tests them on clean systems and, for a
+# version tag (v0.1.0, ...), attaches them to a DRAFT GitHub release. Publish
+# the draft by hand after reviewing it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: Version from Cargo.toml (must match the tag)
+        run: |
+          version=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version $version"
+            exit 1
+          fi
+
+  windows:
+    needs: version
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Package
+        run: powershell -ExecutionPolicy Bypass -File packaging\windows\package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
+            dist/SHA256SUMS-windows.txt
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    # The oldest supported Ubuntu: its glibc (2.35) is the floor for the
+    # binary, which then also runs on 24.04 and 26.04.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build dependencies
+        run: sudo sh packaging/linux/build-deps.sh
+      - name: appimagetool
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+      - name: Package
+        env:
+          APPIMAGETOOL: ${{ runner.temp }}/appimagetool
+        run: bash packaging/linux/package.sh
+      - name: Inspect the .deb
+        run: |
+          dpkg-deb --info dist/*.deb
+          dpkg-deb --contents dist/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.AppImage
+            dist/SHA256SUMS-linux.txt
+          if-no-files-found: error
+
+  # Installs the .deb on clean Ubuntu images and starts the GUI on a virtual
+  # display (Mesa software rendering) until it draws its first frame.
+  smoke-linux:
+    needs: [version, linux]
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:22.04", "ubuntu:24.04", "ubuntu:26.04"]
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+      - name: Install the package
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y ./nexterm_*_amd64.deb xvfb xauth libgl1-mesa-dri
+      - name: Version
+        run: nexterm --version | grep -F "${{ needs.version.outputs.version }}"
+      - name: First frame on a virtual display
+        run: |
+          set +e
+          NEXTERM_LOG=info timeout 20 xvfb-run -a nexterm 2> nexterm.log
+          cat nexterm.log
+          grep -q "first frame after" nexterm.log
+      - name: Remove the package
+        run: apt-get remove -y nexterm && ! command -v nexterm
+
+  smoke-windows:
+    needs: [version, windows]
+    runs-on: windows-2025
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+      - name: Install, run, uninstall
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem *-setup.exe | Select-Object -First 1
+          $dir = "$env:RUNNER_TEMP\NexTerm"
+          $p = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/CURRENTUSER","/NORESTART","/DIR=`"$dir`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "setup failed: $($p.ExitCode)" }
+          $out = & "$dir\nexterm.exe" --version | Out-String
+          Write-Host $out
+          if ($out -notmatch [regex]::Escape("${{ needs.version.outputs.version }}")) { throw "wrong version" }
+          $u = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          Start-Sleep 3
+          if (Test-Path "$dir\nexterm.exe") { throw "uninstall left nexterm.exe behind" }
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          Expand-Archive (Get-ChildItem *-portable.zip | Select-Object -First 1) "$env:RUNNER_TEMP\portable"
+          $out = & "$env:RUNNER_TEMP\portable\NexTerm\nexterm.exe" --paths | Out-String
+          Write-Host $out
+          if ($out -notmatch "portable: true") { throw "portable marker not honoured" }
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [version, smoke-linux, smoke-windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Notes: the CHANGELOG section of this version.
+          awk -v v="${{ needs.version.outputs.version }}" '
+            $0 ~ "^## \\[" v "\\]" {on=1; next}
+            on && /^## \[/ {exit}
+            on {print}' CHANGELOG.md > notes.md
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --draft --title "NexTerm ${{ needs.version.outputs.version }}" --notes-file notes.md

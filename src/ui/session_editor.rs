@@ -1,0 +1,540 @@
+//! Create / edit session dialog.
+
+use super::actions::Action;
+use super::dialogs::DialogCtx;
+use super::widgets;
+use crate::core::session::{
+    AuthMethod, CredentialState, Protocol, ProxyKind, SecretKind, SessionConfig,
+};
+use eframe::egui::{self, Id, RichText, Ui};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    General,
+    Auth,
+    Connection,
+    Terminal,
+    Notes,
+}
+
+impl Section {
+    const ALL: [Section; 5] = [
+        Section::General,
+        Section::Auth,
+        Section::Connection,
+        Section::Terminal,
+        Section::Notes,
+    ];
+    fn label(self) -> &'static str {
+        match self {
+            Section::General => "General",
+            Section::Auth => "Authentication",
+            Section::Connection => "Connection",
+            Section::Terminal => "Terminal",
+            Section::Notes => "Notes & tags",
+        }
+    }
+}
+
+const TERMINAL_TYPES: &[&str] = &[
+    "xterm-256color",
+    "xterm",
+    "screen-256color",
+    "tmux-256color",
+    "linux",
+    "vt220",
+    "vt100",
+];
+
+pub struct SessionEditor {
+    pub draft: SessionConfig,
+    pub is_new: bool,
+    section: Section,
+    tags_text: String,
+    errors: Vec<String>,
+    focus_name: bool,
+}
+
+impl SessionEditor {
+    pub fn new(draft: SessionConfig, is_new: bool) -> Self {
+        Self {
+            tags_text: draft.tags.join(", "),
+            draft,
+            is_new,
+            section: Section::General,
+            errors: Vec::new(),
+            focus_name: true,
+        }
+    }
+}
+
+/// Returns `true` while the dialog should stay open.
+pub fn show(ctx: &egui::Context, ed: &mut SessionEditor, dc: &mut DialogCtx) -> bool {
+    let chrome = dc.chrome;
+    let mut keep = true;
+    let mut save = false;
+    let modal = egui::Modal::new(Id::unique("session_editor")).show(ctx, |ui| {
+        ui.set_width(600.0);
+        let title = if ed.is_new {
+            format!("New {} session", ed.draft.protocol.short())
+        } else {
+            "Edit session".to_string()
+        };
+        ui.horizontal(|ui| {
+            widgets::protocol_badge(ui, ed.draft.protocol);
+            ui.label(RichText::new(title).size(17.0).strong());
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            for s in Section::ALL {
+                if s == Section::Auth && ed.draft.protocol == Protocol::LocalShell {
+                    continue;
+                }
+                ui.selectable_value(&mut ed.section, s, s.label());
+            }
+        });
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .id_salt("session_editor_scroll")
+            .max_height(420.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                match ed.section {
+                    Section::General => general(ui, ed, dc),
+                    Section::Auth => auth(ui, ed, dc),
+                    Section::Connection => connection(ui, ed, dc),
+                    Section::Terminal => terminal(ui, ed, dc),
+                    Section::Notes => notes(ui, ed),
+                }
+                ui.add_space(4.0);
+            });
+        ui.separator();
+        for e in &ed.errors {
+            ui.label(RichText::new(format!("•  {e}")).color(chrome.danger));
+        }
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Passwords are never written to the session file.")
+                    .size(11.5)
+                    .color(chrome.text_dim),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::primary_button(ui, &chrome, if ed.is_new { "Create" } else { "Save" })
+                    .clicked()
+                {
+                    save = true;
+                }
+                if widgets::secondary_button(ui, "Cancel").clicked() {
+                    keep = false;
+                }
+            });
+        });
+        if ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command) {
+            save = true;
+        }
+    });
+    if modal.should_close() {
+        keep = false;
+    }
+    if save {
+        ed.draft.tags = ed
+            .tags_text
+            .split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        ed.draft.name = ed.draft.name.trim().to_string();
+        ed.draft.host = ed.draft.host.trim().to_string();
+        ed.errors = ed.draft.validate();
+        if ed.errors.is_empty() {
+            dc.actions
+                .push(Action::SaveSession(Box::new(ed.draft.clone())));
+            keep = false;
+        }
+    }
+    keep
+}
+
+fn grid(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
+    egui::Grid::new(id)
+        .num_columns(2)
+        .spacing([16.0, 10.0])
+        .min_col_width(130.0)
+        .show(ui, add);
+}
+
+fn general(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
+    let chrome = dc.chrome;
+    let groups = dc.sessions.groups();
+    let d = &mut ed.draft;
+    grid(ui, "ed_general", |ui| {
+        ui.label("Name");
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut d.name)
+                .hint_text("e.g. Production web 01")
+                .desired_width(360.0),
+        );
+        if ed.focus_name {
+            r.request_focus();
+            ed.focus_name = false;
+        }
+        ui.end_row();
+
+        ui.label("Protocol");
+        let before = d.protocol;
+        egui::ComboBox::from_id_salt("ed_protocol")
+            .selected_text(d.protocol.label())
+            .width(220.0)
+            .show_ui(ui, |ui| {
+                for p in Protocol::ALL {
+                    ui.selectable_value(&mut d.protocol, p, p.label());
+                }
+            });
+        if d.protocol != before && (d.port == before.default_port() || d.port == 0) {
+            d.port = d.protocol.default_port();
+        }
+        ui.end_row();
+
+        if d.protocol.needs_host() {
+            ui.label("Host");
+            ui.add(
+                egui::TextEdit::singleline(&mut d.host)
+                    .hint_text("hostname or IP address")
+                    .desired_width(360.0),
+            );
+            ui.end_row();
+            ui.label("Port");
+            ui.add(
+                egui::DragValue::new(&mut d.port)
+                    .range(1..=65535)
+                    .speed(1.0),
+            );
+            ui.end_row();
+            ui.label("Username");
+            ui.add(egui::TextEdit::singleline(&mut d.username).desired_width(240.0));
+            ui.end_row();
+        }
+
+        ui.label("Group");
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut d.group)
+                    .hint_text("e.g. Production/Web  (empty = top level)")
+                    .desired_width(300.0),
+            );
+            ui.menu_button("⏷", |ui| {
+                if ui.button("(top level)").clicked() {
+                    d.group.clear();
+                    ui.close();
+                }
+                for g in &groups {
+                    if ui.button(g.as_str()).clicked() {
+                        d.group = g.clone();
+                        ui.close();
+                    }
+                }
+            });
+        });
+        ui.end_row();
+
+        ui.label("");
+        ui.checkbox(&mut d.favorite, "★ Favorite");
+        ui.end_row();
+
+        if d.protocol.is_ftp_based() {
+            ui.label("Transfer mode");
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut d.ftp.passive, true, "Passive");
+                ui.radio_value(&mut d.ftp.passive, false, "Active");
+            });
+            ui.end_row();
+            if d.protocol != Protocol::Ftp {
+                ui.label("TLS");
+                ui.checkbox(&mut d.ftp.verify_tls, "Verify server certificate");
+                ui.end_row();
+            }
+        }
+    });
+    if d.protocol == Protocol::Ftp {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("⚠ Plain FTP is unencrypted: credentials and data are sent in clear text. Prefer SFTP or FTPS.")
+                .color(chrome.warning),
+        );
+    }
+    if d.protocol.is_ftp_based() && d.protocol != Protocol::Ftp && !d.ftp.verify_tls {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("⚠ Certificate verification is off: the connection can be intercepted.")
+                .color(chrome.warning),
+        );
+    }
+}
+
+fn auth(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
+    let chrome = dc.chrome;
+    let d = &mut ed.draft;
+    if d.protocol.is_ftp_based() {
+        ui.label("FTP and FTPS log in with username and password. The password is asked for when you connect.");
+    } else {
+        grid(ui, "ed_auth", |ui| {
+            ui.label("Method");
+            ui.vertical(|ui| {
+                for m in AuthMethod::ALL {
+                    ui.radio_value(&mut d.auth, m, m.label());
+                }
+            });
+            ui.end_row();
+            if d.auth == AuthMethod::PublicKey {
+                ui.label("Private key");
+                ui.horizontal(|ui| {
+                    let mut text = d
+                        .private_key_path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut text)
+                                .hint_text("~/.ssh/id_ed25519")
+                                .desired_width(300.0),
+                        )
+                        .changed()
+                    {
+                        d.private_key_path =
+                            (!text.trim().is_empty()).then(|| PathBuf::from(text.trim()));
+                    }
+                    if ui.button("Browse…").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .set_title("Select private key")
+                            .pick_file()
+                        {
+                            d.private_key_path = Some(p);
+                        }
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    }
+    ui.add_space(10.0);
+    widgets::card(ui, &chrome, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new("🔑 Credentials").strong());
+        // What is saved belongs to the credential store, so it is read from
+        // the stored session, not from the draft.
+        let saved: Vec<SecretKind> = dc
+            .sessions
+            .get(d.id)
+            .map(|s| s.saved_secrets.iter().copied().collect())
+            .unwrap_or_default();
+        if saved.is_empty() {
+            ui.label(format!("Current state: {}", d.credential.describe()));
+        } else {
+            let list: Vec<&str> = saved.iter().map(|k| k.label()).collect();
+            ui.label(format!(
+                "Saved in the credential store: {}",
+                list.join(", ")
+            ));
+            if widgets::secondary_button(ui, "Forget saved passwords").clicked() {
+                dc.actions.push(Action::ForgetSavedSecrets(vec![d.id]));
+            }
+        }
+        ui.label(
+            RichText::new(
+                "Passwords and passphrases are asked for when connecting. Tick “Remember” in \
+                 that prompt to save one in the credential store chosen in Settings › Security \
+                 (never in the session file).",
+            )
+            .size(12.0)
+            .color(chrome.text_dim),
+        );
+        if d.credential == CredentialState::RequiresInput && ui.button("Mark as reviewed").clicked()
+        {
+            d.credential = CredentialState::NotStored;
+        }
+    });
+}
+
+fn connection(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
+    let chrome = dc.chrome;
+    let candidates: Vec<(uuid::Uuid, String)> = dc
+        .sessions
+        .jump_host_candidates(ed.draft.id)
+        .into_iter()
+        .map(|s| (s.id, s.name.clone()))
+        .collect();
+    let d = &mut ed.draft;
+    grid(ui, "ed_conn", |ui| {
+        ui.label("Connect timeout");
+        ui.add(
+            egui::DragValue::new(&mut d.connect_timeout_secs)
+                .range(1..=300)
+                .suffix(" s"),
+        );
+        ui.end_row();
+        if d.protocol.is_ssh_based() {
+            ui.label("Keepalive interval");
+            ui.add(
+                egui::DragValue::new(&mut d.keepalive_secs)
+                    .range(0..=3600)
+                    .suffix(" s"),
+            )
+            .on_hover_text("0 disables keepalive");
+            ui.end_row();
+        }
+        if d.protocol.needs_host() {
+            ui.label("Proxy");
+            egui::ComboBox::from_id_salt("ed_proxy")
+                .selected_text(d.proxy.kind.label())
+                .show_ui(ui, |ui| {
+                    for k in [ProxyKind::None, ProxyKind::Socks5, ProxyKind::Http] {
+                        ui.selectable_value(&mut d.proxy.kind, k, k.label());
+                    }
+                });
+            ui.end_row();
+            if d.proxy.kind != ProxyKind::None {
+                ui.label("Proxy host");
+                ui.add(egui::TextEdit::singleline(&mut d.proxy.host).desired_width(260.0));
+                ui.end_row();
+                ui.label("Proxy port");
+                ui.add(egui::DragValue::new(&mut d.proxy.port).range(1..=65535));
+                ui.end_row();
+                ui.label("Proxy username");
+                ui.add(egui::TextEdit::singleline(&mut d.proxy.username).desired_width(200.0));
+                ui.end_row();
+            }
+        }
+        if d.protocol.is_ssh_based() {
+            ui.label("Jump host");
+            let current = d
+                .jump_host
+                .and_then(|j| candidates.iter().find(|c| c.0 == j).map(|c| c.1.clone()))
+                .unwrap_or_else(|| "None".into());
+            egui::ComboBox::from_id_salt("ed_jump")
+                .selected_text(current)
+                .width(240.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut d.jump_host, None, "None");
+                    for (id, name) in &candidates {
+                        ui.selectable_value(&mut d.jump_host, Some(*id), name.as_str());
+                    }
+                });
+            ui.end_row();
+        }
+    });
+    if d.proxy.kind != ProxyKind::None && d.proxy.port == 0 {
+        d.proxy.port = if d.proxy.kind == ProxyKind::Socks5 {
+            1080
+        } else {
+            3128
+        };
+    }
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new(
+            "SOCKS5 and HTTP CONNECT proxies apply to the first hop; a jump host is reached through its own settings.",
+        )
+        .size(11.5)
+        .color(chrome.text_dim),
+    );
+}
+
+fn terminal(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
+    let themes: Vec<(String, String)> = dc
+        .themes
+        .all()
+        .map(|t| (t.id.clone(), t.name.clone()))
+        .collect();
+    let global_name = dc
+        .themes
+        .get_or_default(&dc.settings.terminal.default_theme)
+        .name
+        .clone();
+    let d = &mut ed.draft;
+    grid(ui, "ed_term", |ui| {
+        if d.protocol != Protocol::LocalShell && !d.protocol.is_ftp_based() {
+            ui.label("Terminal type");
+            egui::ComboBox::from_id_salt("ed_termtype")
+                .selected_text(d.terminal_type.clone())
+                .show_ui(ui, |ui| {
+                    for t in TERMINAL_TYPES {
+                        ui.selectable_value(&mut d.terminal_type, (*t).to_string(), *t);
+                    }
+                });
+            ui.end_row();
+            ui.label("Startup command");
+            ui.add(
+                egui::TextEdit::singleline(&mut d.startup_command)
+                    .hint_text("runs after login, e.g. cd /var/www && ls")
+                    .desired_width(360.0),
+            );
+            ui.end_row();
+        }
+        if d.protocol.needs_host() {
+            ui.label("Remote directory");
+            ui.add(
+                egui::TextEdit::singleline(&mut d.remote_directory)
+                    .hint_text("initial SFTP/FTP directory, e.g. /var/www")
+                    .desired_width(360.0),
+            );
+            ui.end_row();
+        }
+        ui.label("Local directory");
+        ui.horizontal(|ui| {
+            let label = d
+                .local_directory
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "Default".into());
+            ui.add(egui::Label::new(label).truncate());
+            if ui.button("Choose…").clicked() {
+                if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                    d.local_directory = Some(p);
+                }
+            }
+            if d.local_directory.is_some() && ui.button("Reset").clicked() {
+                d.local_directory = None;
+            }
+        });
+        ui.end_row();
+        ui.label("Terminal theme");
+        let selected = d
+            .theme
+            .as_ref()
+            .and_then(|id| themes.iter().find(|t| &t.0 == id).map(|t| t.1.clone()))
+            .unwrap_or_else(|| format!("Use default ({global_name})"));
+        egui::ComboBox::from_id_salt("ed_theme")
+            .selected_text(selected)
+            .width(240.0)
+            .height(360.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut d.theme, None, format!("Use default ({global_name})"));
+                for (id, name) in &themes {
+                    ui.selectable_value(&mut d.theme, Some(id.clone()), name.as_str());
+                }
+            });
+        ui.end_row();
+    });
+}
+
+fn notes(ui: &mut Ui, ed: &mut SessionEditor) {
+    grid(ui, "ed_notes", |ui| {
+        ui.label("Tags");
+        ui.add(
+            egui::TextEdit::singleline(&mut ed.tags_text)
+                .hint_text("comma separated, e.g. nginx, eu-west")
+                .desired_width(360.0),
+        );
+        ui.end_row();
+    });
+    ui.add_space(6.0);
+    ui.label("Notes");
+    ui.add(
+        egui::TextEdit::multiline(&mut ed.draft.notes)
+            .desired_rows(8)
+            .desired_width(f32::INFINITY),
+    );
+}

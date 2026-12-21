@@ -1,0 +1,947 @@
+//! The interactive terminal widget: paints the alacritty grid with the
+//! active theme and turns keyboard, mouse, wheel and clipboard input into
+//! terminal input.
+//!
+//! Rendering cost is proportional to the visible cells only. Runs of
+//! same-styled ASCII text are laid out as one galley (cached by egui while
+//! unchanged); other characters are placed cell by cell so wide and
+//! fallback-font glyphs never shift the grid.
+
+use crate::core::settings::{CursorStyle, TerminalSettings};
+use crate::terminal::emulator::GridSize;
+use crate::terminal::input::{self, MouseAction, MouseButton as TermButton};
+use crate::terminal::session::{ConnState, TerminalSession};
+use crate::themes::palette::{Rgb, TerminalTheme};
+use crate::ui::{fonts, term_glyphs};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::color::Colors;
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape};
+use eframe::egui::{
+    self, Align2, CornerRadius, Event, EventFilter, FontId, Key, Modifiers, PointerButton, Pos2,
+    Rect, Sense, Stroke, StrokeKind, Vec2, ViewportCommand,
+};
+
+/// Inner padding between the widget edge and the grid.
+const PAD: f32 = 6.0;
+/// Most lines sent per wheel event in alternate-scroll mode.
+const MAX_WHEEL_LINES: i32 = 20;
+
+#[derive(Clone, Default)]
+struct ViewMemory {
+    wheel_acc: f32,
+    mouse_down: Option<TermButton>,
+    last_cell: Option<(usize, usize)>,
+}
+
+/// A terminal-menu command picked in the right-click menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalRequest {
+    Find,
+    Clear,
+    SaveOutput,
+    ToggleLog,
+}
+
+pub struct TerminalOutput {
+    pub focused: bool,
+    pub request: Option<TerminalRequest>,
+}
+
+struct Palette<'a> {
+    theme: &'a TerminalTheme,
+    colors: &'a Colors,
+}
+
+impl Palette<'_> {
+    fn named(&self, idx: usize) -> Rgb {
+        if let Some(c) = self.colors[idx] {
+            return Rgb(c.r, c.g, c.b);
+        }
+        let t = self.theme;
+        match idx {
+            0..=15 => t.ansi[idx],
+            256 | 267 => t.foreground,
+            257 => t.background,
+            258 => t.cursor_color(),
+            259..=266 => t.ansi[idx - 259].mix(t.background, 0.35),
+            268 => t.foreground.mix(t.background, 0.35),
+            _ => t.foreground,
+        }
+    }
+
+    fn indexed(&self, i: u8) -> Rgb {
+        let i = i as usize;
+        if let Some(c) = self.colors[i] {
+            return Rgb(c.r, c.g, c.b);
+        }
+        match i {
+            0..=15 => self.theme.ansi[i],
+            16..=231 => {
+                let n = i - 16;
+                let level = |v: usize| if v == 0 { 0 } else { (55 + v * 40) as u8 };
+                Rgb(level(n / 36), level((n / 6) % 6), level(n % 6))
+            }
+            _ => {
+                let v = (8 + (i - 232) * 10) as u8;
+                Rgb(v, v, v)
+            }
+        }
+    }
+
+    fn resolve(&self, c: AnsiColor) -> Rgb {
+        match c {
+            AnsiColor::Spec(rgb) => Rgb(rgb.r, rgb.g, rgb.b),
+            AnsiColor::Named(n) => self.named(n as usize),
+            AnsiColor::Indexed(i) => self.indexed(i),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Style {
+    fg: Rgb,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+}
+
+/// One cell, resolved for painting.
+struct PaintCell {
+    col: usize,
+    c: char,
+    zerowidth: Option<String>,
+    wide: bool,
+    bg: Rgb,
+    style: Style,
+}
+
+fn copy_selection(ctx: &egui::Context, sess: &TerminalSession) -> bool {
+    let text = sess.term.lock().selection_to_string();
+    match text {
+        Some(t) if !t.is_empty() => {
+            ctx.copy_text(t);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Shows the terminal filling the available space.
+pub fn show(
+    ui: &mut egui::Ui,
+    sess: &mut TerminalSession,
+    theme: &TerminalTheme,
+    ts: &TerminalSettings,
+    id_salt: u64,
+) -> TerminalOutput {
+    let ctx = ui.ctx().clone();
+    let font = super::fonts::terminal_font(ts.font_size);
+    let (glyph_w, row_h) = ctx.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
+    let cell_w = glyph_w.max(1.0);
+    let cell_h = (row_h * ts.line_height.clamp(0.8, 2.5)).round().max(1.0);
+
+    let rect = ui.available_rect_before_wrap();
+    ui.allocate_rect(rect, Sense::hover());
+    let id = ui.make_persistent_id(("terminal", id_salt));
+    let resp = ui.interact(rect, id, Sense::click_and_drag());
+    let inner = rect.shrink(PAD);
+
+    let cols = ((inner.width() / cell_w).floor() as u16).max(2);
+    let rows = ((inner.height() / cell_h).floor() as u16).max(1);
+    sess.resize(GridSize {
+        cols,
+        rows,
+        cell_w: cell_w.round() as u16,
+        cell_h: cell_h as u16,
+    });
+    sess.listener
+        .set_colors(to_ansi_rgb(theme.foreground), to_ansi_rgb(theme.background));
+
+    // A pending focus request waits while a modal (e.g. the password prompt)
+    // disables the UI, so the terminal gets the keyboard once it closes.
+    let take_focus = ui.is_enabled() && std::mem::take(&mut sess.focus_requested);
+    if take_focus || resp.clicked() || resp.drag_started() {
+        resp.request_focus();
+    }
+    let focused = resp.has_focus();
+    if focused {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                id,
+                EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            )
+        });
+    }
+    if resp.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::Text);
+    }
+
+    let mut mem: ViewMemory = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let connected = sess.state == ConnState::Connected;
+    let mode = *sess.term.lock().mode();
+    let mut out: Vec<u8> = Vec::new();
+    let mut typed = false;
+
+    // ----- keyboard & clipboard ---------------------------------------------
+    let events = if focused {
+        ui.input(|i| i.events.clone())
+    } else {
+        Vec::new()
+    };
+    // Alt+key sends ESC+key; the platform may also report the key as text in
+    // the same frame, which must not be sent twice.
+    let mut skip_text: Option<char> = None;
+    for ev in &events {
+        match ev {
+            Event::Text(t) | Event::Ime(egui::ImeEvent::Commit(t)) => {
+                let mut t = t.as_str();
+                if let Some(c) = skip_text.take() {
+                    if let Some(rest) = t.strip_prefix(c) {
+                        t = rest;
+                    }
+                }
+                if !t.is_empty() {
+                    out.extend_from_slice(t.as_bytes());
+                    typed = true;
+                }
+            }
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers: m,
+                ..
+            } => {
+                skip_text = None;
+                if m.ctrl && m.shift && *key == Key::C {
+                    copy_selection(&ctx, sess);
+                    continue;
+                }
+                if m.ctrl && m.shift && *key == Key::V {
+                    ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+                    continue;
+                }
+                if m.shift && !m.ctrl && !m.alt && !mode.contains(TermMode::ALT_SCREEN) {
+                    let scroll = match key {
+                        Key::PageUp => Some(Scroll::PageUp),
+                        Key::PageDown => Some(Scroll::PageDown),
+                        Key::Home => Some(Scroll::Top),
+                        Key::End => Some(Scroll::Bottom),
+                        _ => None,
+                    };
+                    if let Some(s) = scroll {
+                        sess.term.lock().scroll_display(s);
+                        continue;
+                    }
+                }
+                // AltGr arrives as Ctrl+Alt on Windows: leave printable keys
+                // to the text event that carries the actual character.
+                if cfg!(windows) && m.ctrl && m.alt && is_printable_key(*key) {
+                    continue;
+                }
+                if let Some(bytes) =
+                    input::encode_key(*key, *m, mode.contains(TermMode::APP_CURSOR))
+                {
+                    if m.alt && !m.ctrl && bytes.len() == 2 && bytes[0] == 0x1b {
+                        skip_text = Some(bytes[1] as char);
+                    }
+                    out.extend_from_slice(&bytes);
+                    typed = true;
+                }
+            }
+            Event::Copy => {
+                // Ctrl+C: copy when text is selected (smart mode), otherwise
+                // it is the interrupt key.
+                let has_sel = sess.term.lock().selection.is_some();
+                if ts.smart_ctrl_c && has_sel {
+                    copy_selection(&ctx, sess);
+                    sess.term.lock().selection = None;
+                } else {
+                    out.push(0x03);
+                    typed = true;
+                }
+            }
+            Event::Cut => {
+                out.push(0x18);
+                typed = true;
+            }
+            Event::Paste(text) => {
+                out.extend(input::encode_paste(
+                    text,
+                    mode.contains(TermMode::BRACKETED_PASTE),
+                ));
+                typed = true;
+            }
+            _ => {}
+        }
+    }
+
+    // ----- mouse -------------------------------------------------------------
+    let display_offset = sess.term.lock().grid().display_offset();
+    let cell_at = |pos: Pos2| -> (usize, usize, Side) {
+        let x = ((pos.x - inner.left()) / cell_w).max(0.0);
+        let y = ((pos.y - inner.top()) / cell_h).max(0.0);
+        let col = (x.floor() as usize).min(cols as usize - 1);
+        let row = (y.floor() as usize).min(rows as usize - 1);
+        let side = if x.fract() < 0.5 {
+            Side::Left
+        } else {
+            Side::Right
+        };
+        (col, row, side)
+    };
+    let to_point =
+        |col: usize, row: usize| Point::new(Line(row as i32 - display_offset as i32), Column(col));
+
+    let shift_held = ui.input(|i| i.modifiers.shift);
+    let mouse_mode = mode.intersects(TermMode::MOUSE_MODE) && !shift_held && connected;
+    let sgr = mode.contains(TermMode::SGR_MOUSE);
+    let utf8 = mode.contains(TermMode::UTF8_MOUSE);
+
+    if mouse_mode {
+        let all_events = ui.input(|i| i.events.clone());
+        for ev in &all_events {
+            match ev {
+                Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers,
+                } => {
+                    let tb = match button {
+                        PointerButton::Primary => TermButton::Left,
+                        PointerButton::Secondary => TermButton::Right,
+                        PointerButton::Middle => TermButton::Middle,
+                        _ => continue,
+                    };
+                    if *pressed && !inner.contains(*pos) {
+                        continue;
+                    }
+                    if !*pressed && mem.mouse_down != Some(tb) {
+                        continue;
+                    }
+                    let (c, r, _) = cell_at(*pos);
+                    let action = if *pressed {
+                        mem.mouse_down = Some(tb);
+                        MouseAction::Press
+                    } else {
+                        mem.mouse_down = None;
+                        MouseAction::Release
+                    };
+                    if let Some(b) =
+                        input::encode_mouse(Some(tb), action, c, r, *modifiers, sgr, utf8)
+                    {
+                        out.extend(b);
+                    }
+                    mem.last_cell = Some((c, r));
+                }
+                Event::PointerMoved(pos) => {
+                    let any = mode.contains(TermMode::MOUSE_MOTION);
+                    let drag = mode.contains(TermMode::MOUSE_DRAG) && mem.mouse_down.is_some();
+                    if (any || drag) && inner.contains(*pos) {
+                        let (c, r, _) = cell_at(*pos);
+                        if mem.last_cell != Some((c, r)) {
+                            mem.last_cell = Some((c, r));
+                            let m = ui.input(|i| i.modifiers);
+                            if let Some(b) = input::encode_mouse(
+                                mem.mouse_down,
+                                MouseAction::Motion,
+                                c,
+                                r,
+                                m,
+                                sgr,
+                                utf8,
+                            ) {
+                                out.extend(b);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    } else {
+        // Local selection.
+        if resp.triple_clicked() || resp.double_clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let (c, r, side) = cell_at(pos);
+                let ty = if resp.triple_clicked() {
+                    SelectionType::Lines
+                } else {
+                    SelectionType::Semantic
+                };
+                let mut t = sess.term.lock();
+                let point = to_point(c, r);
+                let mut sel = Selection::new(ty, point, side);
+                sel.update(point, side);
+                t.selection = Some(sel);
+            }
+            if ts.copy_on_select {
+                copy_selection(&ctx, sess);
+            }
+        } else if resp.drag_started_by(PointerButton::Primary) {
+            if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+                let (c, r, side) = cell_at(origin);
+                sess.term.lock().selection =
+                    Some(Selection::new(SelectionType::Simple, to_point(c, r), side));
+            }
+        } else if resp.dragged_by(PointerButton::Primary) {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let (c, r, side) = cell_at(pos);
+                if let Some(sel) = sess.term.lock().selection.as_mut() {
+                    sel.update(to_point(c, r), side);
+                }
+                // Auto-scroll when dragging above or below the grid.
+                if pos.y < inner.top() {
+                    sess.term.lock().scroll_display(Scroll::Delta(1));
+                } else if pos.y > inner.bottom() {
+                    sess.term.lock().scroll_display(Scroll::Delta(-1));
+                }
+            }
+        } else if resp.drag_stopped() && ts.copy_on_select {
+            copy_selection(&ctx, sess);
+        } else if resp.clicked() {
+            sess.term.lock().selection = None;
+        }
+
+        if resp.secondary_clicked() && ts.paste_on_right_click {
+            resp.request_focus();
+            ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+        }
+    }
+
+    let mut request = None;
+    if !(mouse_mode || ts.paste_on_right_click) {
+        resp.context_menu(|ui| {
+            let has_sel = sess.term.lock().selection.is_some();
+            if ui
+                .add_enabled(
+                    has_sel,
+                    egui::Button::new("Copy").shortcut_text("Ctrl+Shift+C"),
+                )
+                .clicked()
+            {
+                copy_selection(&ctx, sess);
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    connected,
+                    egui::Button::new("Paste").shortcut_text("Ctrl+Shift+V"),
+                )
+                .clicked()
+            {
+                ctx.memory_mut(|m| m.request_focus(id));
+                ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+                ui.close();
+            }
+            ui.separator();
+            if ui
+                .add(egui::Button::new("Find…").shortcut_text("Ctrl+Shift+F"))
+                .clicked()
+            {
+                request = Some(TerminalRequest::Find);
+                ui.close();
+            }
+            if ui.button("Clear terminal").clicked() {
+                request = Some(TerminalRequest::Clear);
+                ui.close();
+            }
+            if ui.button("Clear scrollback").clicked() {
+                let mut t = sess.term.lock();
+                t.grid_mut().clear_history();
+                t.scroll_display(Scroll::Bottom);
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("Save output…").clicked() {
+                request = Some(TerminalRequest::SaveOutput);
+                ui.close();
+            }
+            if ui.button("Start / stop session log…").clicked() {
+                request = Some(TerminalRequest::ToggleLog);
+                ui.close();
+            }
+        });
+    }
+
+    // ----- wheel ----------------------------------------------------------------
+    if resp.hovered() {
+        let lines: f32 = ui.input(|i| {
+            i.events
+                .iter()
+                .map(|e| match e {
+                    Event::MouseWheel { unit, delta, .. } => match unit {
+                        egui::MouseWheelUnit::Line => delta.y,
+                        egui::MouseWheelUnit::Page => delta.y * rows as f32,
+                        egui::MouseWheelUnit::Point => delta.y / cell_h,
+                    },
+                    _ => 0.0,
+                })
+                .sum()
+        });
+        mem.wheel_acc += lines;
+        let n = mem.wheel_acc.trunc() as i32;
+        if n != 0 {
+            mem.wheel_acc -= n as f32;
+            if mouse_mode {
+                let pos = resp.hover_pos().unwrap_or(inner.center());
+                let (c, r, _) = cell_at(pos);
+                let btn = if n > 0 {
+                    TermButton::WheelUp
+                } else {
+                    TermButton::WheelDown
+                };
+                let m = ui.input(|i| i.modifiers);
+                for _ in 0..n.abs().min(MAX_WHEEL_LINES) {
+                    if let Some(b) =
+                        input::encode_mouse(Some(btn), MouseAction::Press, c, r, m, sgr, utf8)
+                    {
+                        out.extend(b);
+                    }
+                }
+            } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) && connected
+            {
+                let key = if n > 0 { Key::ArrowUp } else { Key::ArrowDown };
+                for _ in 0..n.abs().min(MAX_WHEEL_LINES) {
+                    if let Some(b) =
+                        input::encode_key(key, Modifiers::NONE, mode.contains(TermMode::APP_CURSOR))
+                    {
+                        out.extend(b);
+                    }
+                }
+            } else {
+                sess.term.lock().scroll_display(Scroll::Delta(n));
+            }
+        }
+    }
+
+    if !out.is_empty() && connected {
+        if typed {
+            let mut t = sess.term.lock();
+            t.scroll_display(Scroll::Bottom);
+            t.selection = None;
+        }
+        sess.write(out);
+    }
+    ui.data_mut(|d| d.insert_temp(id, mem));
+
+    // ----- paint ----------------------------------------------------------------
+    let painter = ui.painter_at(rect);
+    let ppp = ctx.pixels_per_point();
+    let default_bg = theme.background;
+    painter.rect_filled(rect, CornerRadius::ZERO, default_bg.to_color32());
+
+    let time = ui.input(|i| i.time);
+    let blink_on = !ts.cursor_blink || !focused || (time * 1.6) as i64 % 2 == 0;
+    if ts.cursor_blink && focused {
+        let period = 1.0 / 1.6;
+        let next = period - (time % period);
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(next.max(0.05)));
+    }
+
+    let term = sess.term.lock();
+    // Find-bar matches on screen: all of them tinted, the current one solid.
+    let (matches, current_match) = match sess.search.as_mut() {
+        Some(s) => (s.visible_matches(&term), s.current.clone()),
+        None => (Vec::new(), None),
+    };
+    let match_bg = theme.ansi[3];
+    let current_bg = theme.ansi[11];
+    let current_fg = if theme.background.luminance() < theme.foreground.luminance() {
+        theme.background
+    } else {
+        theme.foreground
+    };
+    let content = term.renderable_content();
+    let pal = Palette {
+        theme,
+        colors: content.colors,
+    };
+    let offset = content.display_offset as i32;
+    let selection = content.selection;
+    let cursor = content.cursor;
+    let sel_bg = theme.selection_bg();
+    let sel_fg = theme.selection_fg();
+
+    let mut row_cells: Vec<PaintCell> = Vec::with_capacity(cols as usize);
+    let mut current_row: Option<usize> = None;
+    let origin = inner.min;
+    let row_y = |row: usize| origin.y + row as f32 * cell_h;
+    let col_x = |col: usize| origin.x + col as f32 * cell_w;
+    // Text is vertically centred in the (possibly taller) row.
+    let text_dy = ((cell_h - row_h) / 2.0).max(0.0);
+
+    let flush_row = |row: usize, cells: &mut Vec<PaintCell>| {
+        let y = row_y(row);
+        // Backgrounds, merged.
+        let mut i = 0;
+        while i < cells.len() {
+            let bg = cells[i].bg;
+            let start = cells[i].col;
+            let mut end = start + if cells[i].wide { 2 } else { 1 };
+            let mut j = i + 1;
+            while j < cells.len() && cells[j].bg == bg && cells[j].col == end {
+                end = cells[j].col + if cells[j].wide { 2 } else { 1 };
+                j += 1;
+            }
+            if bg != default_bg {
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(col_x(start), y),
+                        Pos2::new(col_x(end), y + cell_h),
+                    ),
+                    CornerRadius::ZERO,
+                    bg.to_color32(),
+                );
+            }
+            i = j;
+        }
+        // Text runs.
+        let mut i = 0;
+        while i < cells.len() {
+            let cell = &cells[i];
+            let simple = |c: &PaintCell| c.c.is_ascii() && !c.wide && c.zerowidth.is_none();
+            if !simple(cell) {
+                let w = cell_w * if cell.wide { 2.0 } else { 1.0 };
+                let cell_rect =
+                    Rect::from_min_size(Pos2::new(col_x(cell.col), y), Vec2::new(w, cell_h));
+                if term_glyphs::draw(&painter, cell_rect, cell.c, cell.style.fg.to_color32(), ppp) {
+                    i += 1;
+                    continue;
+                }
+                if fonts::needs_fallback(cell.c) {
+                    fonts::ensure_fallback(&ctx);
+                }
+                let mut s = String::new();
+                s.push(cell.c);
+                if let Some(z) = &cell.zerowidth {
+                    s.push_str(z);
+                }
+                paint_text(
+                    &painter,
+                    Pos2::new(col_x(cell.col), y + text_dy),
+                    &s,
+                    &font,
+                    cell.style,
+                    cell_w * if cell.wide { 2.0 } else { 1.0 },
+                    cell_h,
+                    y,
+                );
+                i += 1;
+                continue;
+            }
+            let style = cell.style;
+            let start = cell.col;
+            let mut s = String::new();
+            let mut j = i;
+            while j < cells.len()
+                && simple(&cells[j])
+                && cells[j].style == style
+                && cells[j].col == start + s.len()
+            {
+                s.push(cells[j].c);
+                j += 1;
+            }
+            let visible = s.chars().any(|c| c != ' ');
+            if visible || style.underline || style.strike {
+                paint_text(
+                    &painter,
+                    Pos2::new(col_x(start), y + text_dy),
+                    &s,
+                    &font,
+                    style,
+                    cell_w * s.len() as f32,
+                    cell_h,
+                    y,
+                );
+            }
+            i = j;
+        }
+        cells.clear();
+    };
+
+    for indexed in content.display_iter {
+        let vrow = indexed.point.line.0 + offset;
+        if vrow < 0 || vrow >= rows as i32 {
+            continue;
+        }
+        let vrow = vrow as usize;
+        if current_row != Some(vrow) {
+            if let Some(r) = current_row {
+                flush_row(r, &mut row_cells);
+            }
+            current_row = Some(vrow);
+        }
+        let cell = indexed.cell;
+        let flags = cell.flags;
+        if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+            continue;
+        }
+        let mut fg = pal.resolve(cell.fg);
+        let mut bg = pal.resolve(cell.bg);
+        if flags.contains(Flags::BOLD) {
+            if let AnsiColor::Named(n) = cell.fg {
+                if (n as usize) < 8 {
+                    fg = pal.named(n as usize + 8);
+                }
+            }
+        }
+        if flags.contains(Flags::DIM) {
+            fg = fg.mix(bg, 0.4);
+        }
+        if flags.contains(Flags::INVERSE) {
+            std::mem::swap(&mut fg, &mut bg);
+        }
+        if flags.contains(Flags::HIDDEN) {
+            fg = bg;
+        }
+        if selection.is_some_and(|s| s.contains(indexed.point)) {
+            bg = sel_bg;
+            fg = sel_fg;
+        } else if current_match
+            .as_ref()
+            .is_some_and(|m| m.contains(&indexed.point))
+        {
+            bg = current_bg;
+            fg = current_fg;
+        } else if !matches.is_empty() && matches.iter().any(|m| m.contains(&indexed.point)) {
+            bg = bg.mix(match_bg, 0.45);
+        }
+        let c = if cell.c == '\t' || cell.c.is_control() {
+            ' '
+        } else {
+            cell.c
+        };
+        row_cells.push(PaintCell {
+            col: indexed.point.column.0,
+            c,
+            zerowidth: cell
+                .zerowidth()
+                .filter(|z| !z.is_empty())
+                .map(|z| z.iter().collect()),
+            wide: flags.contains(Flags::WIDE_CHAR),
+            bg,
+            style: Style {
+                fg,
+                bold: flags.contains(Flags::BOLD),
+                italic: flags.contains(Flags::ITALIC),
+                underline: flags.intersects(Flags::ALL_UNDERLINES),
+                strike: flags.contains(Flags::STRIKEOUT),
+            },
+        });
+    }
+    if let Some(r) = current_row {
+        flush_row(r, &mut row_cells);
+    }
+
+    // Cursor.
+    let crow = cursor.point.line.0 + offset;
+    if cursor.shape != CursorShape::Hidden && crow >= 0 && crow < rows as i32 && blink_on {
+        let x = col_x(cursor.point.column.0);
+        let y = row_y(crow as usize);
+        let wide = term.grid()[cursor.point].flags.contains(Flags::WIDE_CHAR);
+        let w = cell_w * if wide { 2.0 } else { 1.0 };
+        let cell_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, cell_h));
+        let color = theme.cursor_color().to_color32();
+        let shape = match (cursor.shape, ts.cursor_style) {
+            (CursorShape::Block, CursorStyle::Beam) => CursorShape::Beam,
+            (CursorShape::Block, CursorStyle::Underline) => CursorShape::Underline,
+            (s, _) => s,
+        };
+        if !focused {
+            painter.rect_stroke(
+                cell_rect.shrink(0.5),
+                CornerRadius::ZERO,
+                Stroke::new(1.0, color),
+                StrokeKind::Inside,
+            );
+        } else {
+            match shape {
+                CursorShape::Beam => {
+                    painter.rect_filled(
+                        Rect::from_min_size(cell_rect.min, Vec2::new(2.0, cell_h)),
+                        CornerRadius::ZERO,
+                        color,
+                    );
+                }
+                CursorShape::Underline => {
+                    painter.rect_filled(
+                        Rect::from_min_size(Pos2::new(x, y + cell_h - 2.0), Vec2::new(w, 2.0)),
+                        CornerRadius::ZERO,
+                        color,
+                    );
+                }
+                CursorShape::HollowBlock => {
+                    painter.rect_stroke(
+                        cell_rect.shrink(0.5),
+                        CornerRadius::ZERO,
+                        Stroke::new(1.0, color),
+                        StrokeKind::Inside,
+                    );
+                }
+                _ => {
+                    painter.rect_filled(cell_rect, CornerRadius::ZERO, color);
+                    let ch = term.grid()[cursor.point].c;
+                    if ch != ' ' && !ch.is_control() {
+                        let style = Style {
+                            fg: theme.cursor_text_color(),
+                            bold: false,
+                            italic: false,
+                            underline: false,
+                            strike: false,
+                        };
+                        paint_text(
+                            &painter,
+                            Pos2::new(x, y + text_dy),
+                            &ch.to_string(),
+                            &font,
+                            style,
+                            w,
+                            cell_h,
+                            y,
+                        );
+                    }
+                }
+            }
+        }
+        if focused {
+            ctx.output_mut(|o| {
+                o.ime = Some(egui::output::IMEOutput {
+                    purpose: egui::IMEPurpose::Terminal,
+                    rect,
+                    cursor_rect: cell_rect,
+                    should_interrupt_composition: false,
+                })
+            });
+        }
+    }
+
+    // Scroll position indicator.
+    let history = term.grid().history_size();
+    let offset_now = term.grid().display_offset();
+    if history > 0 && (offset_now > 0 || resp.hovered()) {
+        let total = (history + rows as usize) as f32;
+        let track = Rect::from_min_max(
+            Pos2::new(rect.right() - 5.0, rect.top() + 2.0),
+            Pos2::new(rect.right() - 2.0, rect.bottom() - 2.0),
+        );
+        let h = (rows as f32 / total * track.height()).max(12.0);
+        let top = track.top() + (history - offset_now) as f32 / total * track.height();
+        painter.rect_filled(
+            Rect::from_min_size(Pos2::new(track.left(), top), Vec2::new(track.width(), h)),
+            CornerRadius::same(2),
+            theme.foreground.to_color32().gamma_multiply(0.35),
+        );
+    }
+    if offset_now > 0 {
+        painter.text(
+            Pos2::new(rect.right() - 10.0, rect.top() + 6.0),
+            Align2::RIGHT_TOP,
+            format!("⏶ {offset_now} lines  ·  Shift+End to return"),
+            FontId::proportional(11.0),
+            theme.foreground.to_color32().gamma_multiply(0.6),
+        );
+    }
+    drop(term);
+
+    TerminalOutput { focused, request }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_text(
+    painter: &egui::Painter,
+    pos: Pos2,
+    text: &str,
+    font: &FontId,
+    style: Style,
+    width: f32,
+    cell_h: f32,
+    row_top: f32,
+) {
+    let color = style.fg.to_color32();
+    let galley = if style.italic {
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            text,
+            0.0,
+            egui::TextFormat {
+                font_id: font.clone(),
+                color,
+                italics: true,
+                ..Default::default()
+            },
+        );
+        painter.layout_job(job)
+    } else {
+        painter.layout_no_wrap(text.to_string(), font.clone(), color)
+    };
+    if style.bold {
+        // The bundled monospace font has no bold face: overstrike.
+        painter.galley(pos + Vec2::new(0.6, 0.0), galley.clone(), color);
+    }
+    painter.galley(pos, galley, color);
+    if style.underline {
+        let y = row_top + cell_h - 1.5;
+        painter.line_segment(
+            [Pos2::new(pos.x, y), Pos2::new(pos.x + width, y)],
+            Stroke::new(1.0, color),
+        );
+    }
+    if style.strike {
+        let y = row_top + cell_h / 2.0;
+        painter.line_segment(
+            [Pos2::new(pos.x, y), Pos2::new(pos.x + width, y)],
+            Stroke::new(1.0, color),
+        );
+    }
+}
+
+fn is_printable_key(key: Key) -> bool {
+    !matches!(
+        key,
+        Key::Enter
+            | Key::Tab
+            | Key::Backspace
+            | Key::Escape
+            | Key::ArrowUp
+            | Key::ArrowDown
+            | Key::ArrowLeft
+            | Key::ArrowRight
+            | Key::Home
+            | Key::End
+            | Key::Insert
+            | Key::Delete
+            | Key::PageUp
+            | Key::PageDown
+            | Key::F1
+            | Key::F2
+            | Key::F3
+            | Key::F4
+            | Key::F5
+            | Key::F6
+            | Key::F7
+            | Key::F8
+            | Key::F9
+            | Key::F10
+            | Key::F11
+            | Key::F12
+    )
+}
+
+fn to_ansi_rgb(c: Rgb) -> alacritty_terminal::vte::ansi::Rgb {
+    alacritty_terminal::vte::ansi::Rgb {
+        r: c.0,
+        g: c.1,
+        b: c.2,
+    }
+}

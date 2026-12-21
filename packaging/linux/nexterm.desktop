@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=NexTerm
+GenericName=SSH and SFTP Client
+Comment=Connect to servers over SSH, SFTP, FTP and FTPS
+Exec=nexterm
+Icon=nexterm
+Terminal=false
+Categories=Network;RemoteAccess;FileTransfer;
+Keywords=ssh;sftp;ftp;ftps;terminal;remote;server;
+StartupNotify=true
+StartupWMClass=nexterm

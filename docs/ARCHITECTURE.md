@@ -1,0 +1,372 @@
+# NexTerm — Technical Architecture
+
+This document is the architecture contract for all eight phases. Phases 1–7
+are implemented; later phases add modules that plug into the seams described here
+without changing them.
+
+## 1. Goals that shape the design
+
+| Goal | Consequence |
+|---|---|
+| Native, lightweight, fast start | egui + eframe on the **glow** (OpenGL) renderer only; no webview, no wgpu, no accesskit in the default build. Immediate-mode UI with *reactive* repaints: an idle window renders no frames. |
+| Cross-platform (Windows 10/11, Ubuntu 22.04/24.04/26.04) | Only portable crates; OS-specific code lives in `utils/` behind `cfg`. X11 and Wayland both compiled in on Linux. |
+| Security by default | Secrets never live in config files, exports or logs. Host keys are verified by default. Insecure protocols are never chosen silently. |
+| Robust persistence | Versioned, tolerant file formats; atomic writes; a corrupt file is quarantined, never silently overwritten. |
+| Phases stay compatible | One library crate with stable module seams; the UI talks to the core only through `Action`s and, from Phase 2, through events and channels. |
+
+## 2. Crate layout
+
+```
+nexterm (lib)                    nexterm (bin: src/main.rs)
+├── core/                        logging, paths, Bootstrap, eframe::run_native
+│   ├── session.rs     SessionConfig, Protocol, AuthMethod, CredentialState, groups
+│   ├── settings.rs    AppSettings (TOML), sanitize()
+│   ├── state.rs       PersistedState (open tabs, recents, window geometry)
+│   ├── workspace.rs   tabs, split view (pure data, unit-tested)
+│   └── event.rs       EventBus: bounded channel from workers to the UI
+├── session/
+│   ├── manager.rs     SessionStore: CRUD, groups, search, sort, sessions.json
+│   └── exporter.rs    nexterm.export bundles, import with remapping
+├── themes/            palette (Rgb, TerminalTheme), 26 presets, ThemeManager
+├── ui/                all egui code; no I/O except via app methods
+└── utils/             atomic fs, app paths / portable mode, process stats
+```
+
+Planned modules (added by later phases, no changes to the above required):
+
+```
+├── ssh/        (Phase 2)  connection actor, auth, known_hosts, channels, jump hosts, proxies
+├── connections.rs (Phase 2) starts, polls and prunes the terminals of tabs
+├── terminal/   (Phase 2/4) alacritty_terminal grid, PTY for local shell, renderer widget
+├── sftp/       (Phase 3)  russh-sftp client on the SSH connection, transfer queue
+├── session/importers/ (Phase 5) json.rs (lenient JSON), windterm.rs; later others
+├── ftp/        (Phase 6)  FTP/FTPS client (suppaftp + rustls), connection task, TLS config
+├── security/   (Phase 7)  credential backends (OS store, vault), crypto, Slot helper
+└── packaging/  (Phase 8)  Inno Setup script, portable zip, .deb / AppImage / tarball scripts; .github/workflows
+```
+
+## 3. Runtime model
+
+### 3.1 UI thread
+`NexTermApp` (src/app.rs) owns all state the UI shows. Each frame:
+
+1. `handle_shortcuts` reads input.
+2. Views render from `&mut NexTermApp` and **push `Action`s** instead of mutating
+   shared structures mid-frame (sidebar, tabs, dialogs, editors).
+3. `app.apply()` drains the queue once and performs the mutations, saves and
+   notifications. This keeps borrow scopes simple and gives a single place to add
+   undo, logging or permission checks later.
+4. `persist()` flushes debounced writes (settings/state after 600 ms, sessions
+   immediately when dirty).
+
+Repaint policy: egui repaints on input. The only timed repaints are the save
+debounce, toasts while visible, the status-bar memory readout (every 2 s, optional)
+and the diagnostics window (1 s, only while open). Measured idle CPU of the release
+build: 0 ms over 20 s. A focused terminal with cursor blink on adds one repaint per
+blink phase; terminal output repaints only when bytes arrive.
+
+### 3.2 Background work (Phase 2)
+A single multi-threaded **Tokio runtime** (`ssh::runtime()`, 2 workers named
+`nexterm-net`) is created lazily on the first connection, so startup cost is
+unchanged for users who only manage sessions.
+
+```
+UI thread ──ConnCommand (unbounded mpsc)──▶ SSH task (one per terminal tab)
+   ▲  Input / Resize / Close                  │ russh::client::Handle
+   │                                          ├─ jump hosts: direct-tcpip channel → next hop
+   │                                          └─ shell channel ─▶ VT parser ─▶ Term grid
+   └── ConnEvent (std mpsc) + request_repaint ◀── State / Prompt / Banner / HostKeyMismatch
+```
+
+* **Terminal tabs own their connection.** `NexTermApp::terminals` maps the stable
+  tab id to a `TerminalSession`; closing the tab drops it, which closes the
+  channel and the transport. Opening the same saved session twice gives two
+  independent connections. The SFTP subsystem opens as another channel on the
+  same transport (see 3.5).
+* **Output never queues in the UI.** The SSH task feeds bytes straight into the
+  shared `Term` (`Arc<FairMutex<Term>>`) and asks for a repaint; the UI paints
+  whatever the grid holds. A flood (`cat /dev/urandom`) costs parsing time, not
+  memory.
+* **Terminal replies** (cursor position reports, colour queries, `PtyWrite`) go
+  from the `Term`'s event listener straight to the backend through a replaceable
+  writer, without a round trip through the UI thread.
+* **Prompts** (unknown host key, password, passphrase, keyboard-interactive) are
+  sent to the UI with a oneshot reply channel; the UI shows one modal at a time.
+  Connect timeouts pause while a prompt is open.
+* **Generations.** Each connection attempt gets a generation number; events of an
+  older attempt are dropped, so a late "closed" cannot clobber a reconnect.
+* **Local shell** uses alacritty_terminal's own PTY layer (ConPTY on Windows,
+  openpty on Linux) and event loop thread.
+
+### 3.3 Terminal widget (Phase 2)
+`alacritty_terminal::Term` holds the grid and parses VT100/VT220/xterm sequences
+(256 colours, truecolor, alternate screen, mouse modes, bracketed paste,
+synchronized updates). `ui::terminal_view` paints only the visible cells:
+background runs are merged into rectangles; same-styled ASCII runs become one
+galley; wide and fallback-font characters are placed cell by cell so the grid
+never shifts. Box-drawing and block characters are drawn as pixel-snapped
+geometry (`ui::term_glyphs`) so borders join at any font size. CJK/Hangul/symbol
+fonts are loaded from the OS on a background thread the first time such a
+character appears (`ui::fonts`).
+
+Input: `terminal::input` encodes keys (xterm modifiers, application cursor mode),
+mouse reports (X10 / UTF-8 / SGR) and paste (bracketed when requested). While a
+terminal has keyboard focus, plain Ctrl+letter combinations go to the remote
+program; only Ctrl+Shift shortcuts, Ctrl+Tab and Ctrl+Plus/Minus/0 stay global.
+Ctrl+C copies when text is selected ("smart Ctrl+C", configurable) and is the
+interrupt otherwise.
+
+### 3.4 Host keys
+NexTerm keeps its own OpenSSH-format `known_hosts` and also reads the user's
+`~/.ssh/known_hosts` (read-only). Unknown keys are confirmed by the user (or
+refused under the Strict policy); a **changed key always refuses the
+connection**. The user can remove a stale entry from NexTerm's own file in one
+click; entries in `~/.ssh/known_hosts` are never edited.
+
+### 3.7 WindTerm import (Phase 5)
+* `session/importers/windterm.rs` turns a WindTerm `user.sessions` file (or a
+  profile folder: newest `default.vN`, plus `user.sessions.d/*`) into
+  `ImportItem`s: a `SessionConfig` plus review notes, an unsupported reason,
+  duplicate flags and a selection. Nothing is stored until the user confirms;
+  the selected sessions then go through `exporter::apply_import` like a
+  NexTerm backup, which remaps ids and jump hosts.
+* Version tolerance: root array, wrapper objects or nested folders (folder
+  names become group segments); numbers as strings; `null`s; a few key
+  aliases; comments and trailing commas (`importers/json.rs`, used only after
+  strict parsing fails, so errors point at the original line).
+* Mapped: label, target (`user@host:port`, IPv6), port, protocol (SSH, SFTP,
+  FTP, FTPS, Shell → local shell), group, uuid, connection timeout, terminal
+  type, key-file paths, jump host (by uuid, label or target), SOCKS5/HTTP
+  proxy URLs. Every other non-secret key is kept in
+  `extra.windterm_import.fields`.
+* Secrets: `session.autoLogin` and any key naming a password, passphrase,
+  token, secret or credential is dropped unread and never stored or logged;
+  inline key material is dropped too. The session gets `RequiresInput`.
+
+### 3.6 Terminal customization (Phase 4)
+* **Fonts** (`ui/fonts.rs`): the terminal draws with its own egui font family
+  (`nexterm-terminal`): the chosen font (built-in, an installed monospace font
+  found by file name in the OS font folders, or a font file), then the usual
+  monospace chain and the lazily loaded CJK/symbol fallbacks. One function
+  rebuilds the font definitions, so changing the font and loading fallbacks
+  never undo each other. Changing the font re-measures the cell grid and resizes
+  the remote PTY; no reconnect.
+* **Search** (`terminal/search.rs`): alacritty_terminal's regex search over
+  scrollback and screen (wrapped lines and wide characters handled). Plain-text
+  queries are escaped; case is explicit (`(?i)` / `(?-i)`). Matches on screen
+  are tinted, the current one is solid; the view scrolls to it.
+* **Session log** (`terminal/logging.rs`): a shared `SessionLog` handle; the SSH
+  task copies received bytes to it before parsing. Escape sequences and control
+  characters are stripped by a small state machine, so logs are plain text.
+  Only received output is logged (typed passwords are not echoed by servers, so
+  they never reach the log). The local shell's PTY is read inside alacritty's
+  event loop, so local tabs offer "Save output" instead.
+* **Scrollback** changes apply to open terminals (`Term::set_options`).
+
+### 3.5 SFTP and transfers (Phase 3)
+* **Same connection.** `ssh::client` opens the `sftp` subsystem on a new
+  channel of the tab's authenticated transport (`ConnCommand::OpenSftp`) and
+  hands an `Arc<russh_sftp::client::SftpSession>` to the UI
+  (`ConnEvent::Sftp`). An SSH tab opens it at connect when "open with SSH" is on
+  or the file panel is shown; an SFTP-protocol tab runs without a shell and the
+  connection is SFTP only. It never opens a second login.
+* **`sftp/mod.rs`** holds path helpers and async remote operations (list,
+  canonicalize, mkdir, rename, chmod, recursive delete that removes links rather
+  than following them) plus local listing (Windows drive list, hidden attribute).
+* **`sftp/transfer.rs`** is the transfer queue. It lives on the UI thread;
+  jobs run on the network runtime, at most `max_concurrent_transfers` at once.
+  A job records only its tab id and asks for the tab's current SFTP session
+  when it starts, so Retry after a reconnect uses the new connection. Progress
+  is shared atomics; cancel is checked per 256 KiB chunk; a failed or cancelled
+  file is deleted rather than left truncated. Folders are walked first (links
+  to folders are not followed), then copied parents-first.
+* **`ui/file_manager.rs`** draws the two panes and the transfer list. Listing
+  and file operations never block the UI: local work runs on the blocking pool,
+  remote work as tasks, and results come back on a channel drained each frame;
+  stale listings are dropped by request number. Rows are virtualized. The panel
+  sits beside or below the terminal (Settings → SFTP) with a draggable divider,
+  drawn with plain rects rather than nested panels.
+
+### 3.8 FTP and FTPS (Phase 6)
+* **Separate module, shared plumbing.** `ftp/` sits beside `ssh/` and does
+  not touch it. An FTP tab reuses `TerminalSession` only for connection state,
+  prompts and the per-tab secret cache (`attach_task`, no terminal writer); the
+  connection task is `ftp::session` (password prompt → login, three attempts,
+  then keepalive `NOOP` until Close).
+* **`sftp::Remote`** is `Sftp(SftpSession)` or `Ftp(FtpClient)`. The file
+  manager, `ConnEvent::Sftp` and the remote operations (`list_remote`,
+  `remote_mkdir`, …) take a `Remote`, so the dual-pane browser and the transfer
+  queue serve both protocols unchanged. In `transfer.rs` a job opens an `Io`:
+  the tab's multiplexed SFTP session, or **a dedicated FTP connection per job**
+  (FTP allows one transfer per control connection), closed with `QUIT`.
+* **`ftp/mod.rs`** wraps suppaftp (async, rustls with the *ring* provider, its
+  own logging compiled out so `USER`/`PASS` can never reach a log). Plain,
+  explicit (`AUTH TLS`, then `PBSZ 0`/`PROT P` so data channels are encrypted
+  too) and implicit (port 990) FTPS. Passive mode uses EPSV over IPv6 and the
+  NAT workaround (the server's control address) over IPv4; active mode is
+  available per session. Listings use `MLSD`, falling back to `LIST` (Unix and
+  DOS formats). `FtpClient` serializes commands on one control connection and
+  reconnects once if the server dropped it.
+* **No downgrade.** Explicit FTPS fails with an error if the server refuses
+  `AUTH TLS`; it never continues in clear text. Plain FTP is labelled
+  "Unencrypted" in the editor and tab header.
+* **`ftp/tls.rs`** builds the rustls config: the OS trust store
+  (rustls-native-certs) with host-name checking, or, only when the session's
+  "Verify server certificate" is off, a verifier that accepts any certificate
+  but still checks the handshake signatures. Certificate errors are translated
+  to plain language (unknown authority, wrong host name, expired).
+
+### 3.9 Credential storage (Phase 7)
+* **Module `security/`** (named `secrets/` in the original plan). A
+  `SecretBackend` trait (`get` / `set` / `delete` by account) has two real
+  implementations, chosen in Settings › Security (`CredentialStorage`):
+  `os_store::OsKeyring` (keyring-core with `windows-native-keyring-store`, or
+  the pure-Rust `zbus-secret-service-keyring-store` on Linux) and
+  `vault::Vault`, NexTerm's own master-password vault. "Don't save" is the
+  third choice. The OS store is opened on a background thread at startup so a
+  slow D-Bus never delays the first frame.
+* **Accounts.** A secret is stored as `"{session uuid}/{kind}"` under the
+  service `NexTerm`; `SecretKind` is `password`, `passphrase` or
+  `proxy-password`. `SessionConfig.saved_secrets` records *which* kinds are
+  saved (never the values) and keeps `CredentialState::Saved` in step.
+  `SessionStore::update` keeps those marks from the stored session, so an
+  editor opened before a password was saved cannot erase the mark; duplicates
+  start without saved secrets; deleting a session deletes its secrets.
+* **Saving is opt-in per prompt.** `PromptKind::Secret.remember` offers a
+  "Remember in …" checkbox only when a backend is ready, pre-ticked if the
+  secret was saved before. Connection tasks use `security::Slot`: tab memory
+  first, then the store (via `spawn_blocking`), else the prompt. A secret is
+  written only after it **worked** (login accepted, key decrypted, proxy
+  connected); the task then reports `ConnEvent::Credential`, which the UI
+  applies to the session list. A saved secret that is refused is kept until a
+  working one replaces it (a refusal may be temporary); unticking "Remember"
+  deletes it.
+* **Vault** (`credentials.vault`, only present once a master password is set).
+  A JSON map sealed with **ChaCha20-Poly1305** (from *ring*) under a key
+  derived with **Argon2id** (19 MiB, 2 passes, per-file random salt). The
+  header (magic, version, KDF cost, salt, nonce) is authenticated as
+  associated data, and costs above sane limits are refused, so a crafted file
+  can neither weaken the KDF nor exhaust memory. The master password is never
+  stored; unlocking derives the key, locking wipes key and entries
+  (`Zeroizing`). Writes are atomic. Connecting a session whose secrets are in a
+  locked vault first shows the unlock dialog (cancel = connect and be asked).
+* **Idle lock.** With a master password set, Settings › Security can lock
+  NexTerm after N minutes without input: the vault key is wiped and the window
+  shows only a lock screen (no terminal can take keyboard input); connections
+  keep running underneath.
+* **Encrypted export** (`*.nxbackup`): the same sealing with a passphrase
+  chosen at export time, containing the normal bundle plus the selected
+  sessions' saved secrets. Import detects the signature, asks for the
+  passphrase, remaps secrets to the ids the sessions get, and stores them in
+  the current backend (or marks the sessions "requires input" if none is
+  available). Plain exports refuse a bundle with secrets, and plain imports
+  ignore a `secrets` field.
+
+### 3.10 Profiling and resource cleanup (Phase 7)
+* **Diagnostics** (status bar › Diagnostics) shows RSS, peak RSS, CPU, frame
+  time, time to first frame, open tabs/terminals, connections by protocol,
+  running/queued transfers, live network tasks (tokio runtime metrics, without
+  starting the runtime) and scrollback lines held; "Copy" puts a text report on
+  the clipboard. It samples only while open.
+* **`examples/mem_profile.rs`** streams output into N terminals and prints
+  memory as it goes, to check that memory levels off at the scrollback limit.
+* **Shutdown** cancels transfers (their tasks delete partial files, with a
+  bounded 0.8 s grace), closes session logs, sends SSH disconnect / FTP `QUIT`
+  and wipes the vault key. Closing a tab already drops its connection, secret
+  cache (zeroized) and file manager and cancels its transfers.
+
+### 3.11 Packaging and release (Phase 8)
+* **Icons** are generated from the same drawing as the window icon
+  (`ui::icon::render`) by `examples/gen_icons.rs` into `assets/icons`
+  (`nexterm.ico` with 16–256 px PNG entries; PNGs 16–512 px for the hicolor
+  theme), so all icons stay consistent with no design source to maintain.
+* **`build.rs`** embeds the icon and version information into `nexterm.exe`
+  with `winresource` on Windows targets; it does nothing elsewhere, and a
+  missing resource compiler only produces a warning.
+* **Windows:** `packaging/windows/package.ps1` stages the exe, docs and
+  licences and builds the portable zip (with the `nexterm.portable` marker)
+  and, through Inno Setup (`nexterm.iss`), a per-user installer that needs no
+  administrator rights (all users on request). Inno Setup was chosen over WiX
+  /MSI because a per-user install with upgrade-in-place, Start-menu entries
+  and an uninstaller needs one small script and no .NET toolchain; the
+  installer is still silent-installable for managed deployment
+  (`/VERYSILENT /CURRENTUSER`). The `AppId` GUID must never change.
+* **Ubuntu:** `packaging/linux/package.sh` builds a tarball (with a
+  per-user / `--system` `install.sh`), a `.deb` (dpkg-deb) and an AppImage
+  (appimagetool). The binary links only libc and libgcc: winit and glutin
+  load GL, EGL, X11, Wayland and xkbcommon with `dlopen`, so the `.deb`
+  lists those packages explicitly and the AppImage bundles nothing but the
+  binary. Building on Ubuntu 22.04 makes glibc 2.35 the floor, which covers
+  22.04, 24.04 and 26.04.
+* **CI** (`ci.yml`): fmt, clippy `-D warnings` and tests on Windows Server
+  2022, Ubuntu 22.04 and 24.04. **Release** (`release.yml`, on a `v*` tag):
+  checks the tag against `Cargo.toml`, builds both platforms, installs the
+  `.deb` on clean Ubuntu 22.04 / 24.04 / 26.04 containers and starts the GUI
+  under Xvfb until its first frame, installs / runs / uninstalls the Windows
+  installer and checks portable mode, then attaches everything with
+  SHA-256 sums to a **draft** release.
+* **Command line:** `--version`, `--help`, `--paths` print and exit before
+  any window or file is created; the Windows GUI exe attaches to the parent
+  console for them.
+
+## 4. Security architecture
+
+| Concern | Design |
+|---|---|
+| Passwords / passphrases | Never in `sessions.json`, plain exports or logs. `SessionConfig` stores only `CredentialState` (`NotStored`, `Saved`, `RequiresInput`) and which `SecretKind`s are saved. Saved secrets live in the OS store (Windows Credential Manager, Secret Service) or the master-password vault (Argon2id + ChaCha20-Poly1305), keyed by session UUID; see §3.9. With no usable store the user is asked each time; nothing is ever written in plain text. |
+| Exports | `build_export` clears saved-secret marks (`Saved` → `RequiresInput`); a plain export contains no secrets and `write_export` refuses one that does. The opt-in encrypted export (`*.nxbackup`) carries them under a passphrase. |
+| Host keys | `HostKeyPolicy` defaults to *Ask* (TOFU with explicit prompt); changed keys are always a hard stop with a warning. Own `known_hosts` file under the config dir, OpenSSH format. No "accept all" default. |
+| Logging | `tracing` with an explicit rule: no field may carry secrets. Connection logs use `SessionConfig::endpoint()` (user@host:port) only. Secret values are `Zeroizing` buffers; structures that derive `Debug` hold them as `SecretString` (`Debug` prints `***`). Keyring error messages that could carry stored bytes are replaced by fixed text. |
+| Protocol downgrade | `Protocol::is_encrypted()`; FTPS sessions fail rather than fall back to plain FTP. Plain FTP shows a persistent "unencrypted" badge. |
+| WindTerm import | Reads documented session fields only; encrypted credentials are not decrypted — imported sessions get `RequiresInput`. |
+
+## 5. Persistence
+
+| File | Format | Writer |
+|---|---|---|
+| `settings.toml` | TOML, every field `#[serde(default)]`, clamped by `sanitize()` | debounced |
+| `sessions.json` | `nexterm.sessions` v1 (see FORMATS.md) | on change |
+| `data/state.json` | open tabs, recents, sort, window geometry | debounced + on exit |
+| `themes/*.json` | one `TerminalTheme` per file | on save |
+| `known_hosts` | OpenSSH format | when the user trusts a host key |
+
+All writes go through `utils::fs::write_atomic` (temp file + rename). A file that
+fails to parse is renamed to `*.corrupt-<timestamp>` and the user is told; defaults
+are used instead. Unknown JSON fields are preserved (`#[serde(flatten)] extra`) so a
+newer NexTerm's data survives a round-trip through an older one.
+
+Locations: OS config/data directories (`directories` crate, id `io.NexTerm.NexTerm`),
+or **portable mode** when a file named `nexterm.portable` sits next to the
+executable (everything then lives in `./data`).
+
+## 6. UI structure
+
+```
+┌ toolbar: logo · +SSH +SFTP +FTP · Local · Open · +Tab · Split · theme picker ┐
+├ sidebar ─────────────┬ tab strip ─────────────────────────────────────────────┤
+│ search / sort / +    │ Welcome | Session | Settings | Themes   (+ split pane)  │
+│ Favorites            │                                                        │
+│ Recent               │ active view                                            │
+│ Group tree (DnD)     │                                                        │
+│ Import · Export      │                                                        │
+├──────────────────────┴────────────────────────────────────────────────────────┤
+└ status bar: state · sessions · transfers · encoding · memory ────────────────┘
+```
+
+* `ui::style::Chrome` derives every UI color from the active terminal theme, so the
+  whole window follows the theme (or a fixed light/dark mode, per settings).
+* Theme precedence: hover preview → tab override → session theme → global default.
+* Dialogs are `egui::Modal`s driven by a `Dialog` enum; at most one is open.
+
+## 7. Phase plan and how each plugs in
+
+| Phase | Adds | Plugs into |
+|---|---|---|
+| 1 ✅ | Project, layout, sidebar, session manager, themes, settings, persistence, export/import | — |
+| 2 ✅ | `ssh/`, `terminal/`: russh client, auth methods, known_hosts, jump host, proxy, local shell (PTY), terminal widget | `Action::Connect`, `TabKind::Session`, `EventBus` |
+| 3 ✅ | `sftp/`: browser panel beside the terminal, transfer queue, drag-and-drop | same connection actor; status bar "Transfers" |
+| 4 ✅ | Terminal customization: font family (installed or file), search with next/previous, clear terminal / scrollback, save output, session logging, live scrollback limit; themes, cursor and copy/paste from Phases 1–2. URL detection is deferred (not started) | `TerminalTheme`, `settings.terminal` |
+| 5 ✅ | `session/importers/windterm.rs` + `ui/windterm_import.rs` preview | `apply_import`, `SessionConfig.extra` |
+| 6 ✅ | `ftp/`: FTP, explicit and implicit FTPS, passive/active, TLS verification; `sftp::Remote` lets the file manager and transfer queue serve FTP | `Protocol::Ftp*`, `FtpOptions`, `ConnEvent::Sftp`, transfer queue |
+| 7 ✅ | `security/`: OS credential store, master-password vault, idle lock, encrypted export, "Remember" in prompts; real diagnostics counters, startup timing, memory profile, shutdown cleanup | `CredentialState`, `PromptKind::Secret`, `ConnEvent`, Security settings page |
+| 8 ✅ | Release: icons and exe version info (`build.rs`), `--version` / `--help` / `--paths`, Windows installer (Inno Setup) and portable zip, Ubuntu `.deb`, AppImage and tarball, CI on Windows and Ubuntu, release workflow with smoke tests, user guide and changelog | `Cargo.toml` metadata, `packaging/`, `.github/workflows` |

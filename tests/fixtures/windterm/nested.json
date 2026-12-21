@@ -1,0 +1,20 @@
+// Hand-written export with folders (not a WindTerm 2.x layout).
+{
+  "version": 3,
+  "sessions": [
+    {
+      "label": "Production",
+      "children": [
+        {
+          "label": "Databases",
+          "children": [
+            { "session.label": "redis", "session.protocol": "ssh", "session.target": "ops@203.0.113.30", },
+          ],
+        },
+        { "session.label": "lb", "session.protocol": "SSH", "session.target": "ops@203.0.113.31", "session.group": "Edge" },
+      ],
+    },
+    { "session.label": "top", "session.protocol": "FTP", "session.target": "anonymous@ftp.example.com" },
+    "stray string",
+  ],
+}

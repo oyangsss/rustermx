@@ -1,0 +1,477 @@
+//! One live terminal: the emulator, its connection backend, and the
+//! messages flowing between the connection and the UI.
+//!
+//! Each tab with a terminal owns one [`TerminalSession`]. Dropping it closes
+//! the connection (SSH task or local shell) and frees its resources.
+
+use super::emulator::{new_term, GridSize, Listener, SharedTerm, TermEvent, Writer};
+use alacritty_terminal::event_loop::{EventLoopSender, Msg};
+use std::borrow::Cow;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use tokio::sync::{mpsc::UnboundedSender, oneshot};
+use zeroize::Zeroizing;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConnState {
+    /// Connecting; the text says which step (for the status line).
+    Connecting(String),
+    Connected,
+    /// Closed normally (`error: None`) or after a failure.
+    Closed {
+        error: Option<String>,
+    },
+}
+
+impl ConnState {
+    pub fn is_open(&self) -> bool {
+        !matches!(self, ConnState::Closed { .. })
+    }
+}
+
+/// Something the connection needs the user to decide or type.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PromptKind {
+    /// First connection to a host: trust its key?
+    HostKey {
+        host: String,
+        port: u16,
+        algorithm: String,
+        fingerprint: String,
+    },
+    /// A single secret: password, key passphrase or proxy password.
+    Secret {
+        title: String,
+        message: String,
+        retry: bool,
+        /// Offer a "Remember" checkbox (`Some(ticked by default)`), shown
+        /// only when a credential store can take the secret.
+        remember: Option<bool>,
+    },
+    /// Server-driven keyboard-interactive questions (`echo` per prompt).
+    KeyboardInteractive {
+        title: String,
+        instructions: String,
+        prompts: Vec<(String, bool)>,
+    },
+}
+
+pub enum PromptAnswer {
+    /// Trust the host key and record it in known_hosts.
+    TrustAndSave,
+    /// Trust the host key for this connection only.
+    TrustOnce,
+    Values(Vec<Zeroizing<String>>),
+    /// Answer to a `Secret` prompt that offered "Remember".
+    Secret {
+        value: Zeroizing<String>,
+        remember: bool,
+    },
+    Cancel,
+}
+
+/// A prompt waiting for the user. Dropping it unanswered cancels.
+pub struct PendingPrompt {
+    pub kind: PromptKind,
+    reply: Option<oneshot::Sender<PromptAnswer>>,
+}
+
+impl PendingPrompt {
+    pub fn new(kind: PromptKind) -> (Self, oneshot::Receiver<PromptAnswer>) {
+        let (tx, rx) = oneshot::channel();
+        (
+            Self {
+                kind,
+                reply: Some(tx),
+            },
+            rx,
+        )
+    }
+
+    pub fn answer(mut self, a: PromptAnswer) {
+        if let Some(tx) = self.reply.take() {
+            let _ = tx.send(a);
+        }
+    }
+}
+
+/// A recorded host key no longer matches: the connection was refused.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostKeyMismatch {
+    pub host: String,
+    pub port: u16,
+    pub algorithm: String,
+    pub fingerprint: String,
+    pub file: PathBuf,
+    pub line: usize,
+    /// `true` if the stale entry is in NexTerm's own file (so it can offer
+    /// to remove it); `false` for `~/.ssh/known_hosts`, which it never edits.
+    pub in_own_file: bool,
+}
+
+/// An SFTP client on the connection's transport (shared by the file manager
+/// and the transfer queue).
+pub type Sftp = Arc<russh_sftp::client::SftpSession>;
+
+pub enum ConnEvent {
+    State(ConnState),
+    /// Remote file access opened (SFTP subsystem or FTP login), or failed.
+    Sftp(Result<crate::sftp::Remote, String>),
+    Prompt(PendingPrompt),
+    /// Pre-authentication banner from the server.
+    Banner(String),
+    HostKeyMismatch(HostKeyMismatch),
+    /// A secret was saved to or removed from the credential store.
+    Credential(crate::security::CredentialUpdate),
+}
+
+pub enum ConnCommand {
+    Input(Cow<'static, [u8]>),
+    Resize(GridSize),
+    /// Open an SFTP channel on the existing transport.
+    OpenSftp,
+    Close,
+}
+
+/// Secrets typed during this connection, kept in memory only so a reconnect
+/// in the same tab does not ask again. Wiped when the tab closes.
+/// Also carries the credential store handle for saved secrets.
+#[derive(Default)]
+pub struct SecretCache {
+    map: HashMap<String, Zeroizing<String>>,
+    /// Credential store the connection may read saved secrets from and save
+    /// new ones to (set by the UI before connecting; `None` = never save).
+    pub store: Option<std::sync::Arc<dyn crate::security::SecretBackend>>,
+}
+
+impl SecretCache {
+    pub fn get(&self, key: &str) -> Option<Zeroizing<String>> {
+        self.map.get(key).cloned()
+    }
+    pub fn put(&mut self, key: String, value: Zeroizing<String>) {
+        self.map.insert(key, value);
+    }
+    pub fn forget(&mut self, key: &str) {
+        self.map.remove(key);
+    }
+}
+
+pub type Secrets = Arc<Mutex<SecretCache>>;
+
+/// Sending side handed to a connection task.
+#[derive(Clone)]
+pub struct ConnSender {
+    tx: Sender<(u64, ConnEvent)>,
+    generation: u64,
+    repaint: Option<eframe::egui::Context>,
+}
+
+impl ConnSender {
+    pub fn send(&self, ev: ConnEvent) {
+        let _ = self.tx.send((self.generation, ev));
+        if let Some(ctx) = &self.repaint {
+            ctx.request_repaint();
+        }
+    }
+    pub fn state(&self, s: ConnState) {
+        self.send(ConnEvent::State(s));
+    }
+    pub fn repaint(&self) {
+        if let Some(ctx) = &self.repaint {
+            ctx.request_repaint();
+        }
+    }
+}
+
+enum Backend {
+    None,
+    Ssh(UnboundedSender<ConnCommand>),
+    Local(EventLoopSender),
+}
+
+/// What changed during [`TerminalSession::poll`] that the app may want to
+/// surface (toasts, tab titles, clipboard).
+#[derive(Debug, Default)]
+pub struct PollOutcome {
+    pub state_changed: bool,
+    pub clipboard: Vec<String>,
+    pub bell: bool,
+    pub credentials: Vec<crate::security::CredentialUpdate>,
+}
+
+pub struct TerminalSession {
+    pub term: SharedTerm,
+    pub listener: Listener,
+    term_rx: Receiver<TermEvent>,
+    conn_tx: Sender<(u64, ConnEvent)>,
+    conn_rx: Receiver<(u64, ConnEvent)>,
+    /// Incremented per connection attempt; events of older attempts are
+    /// ignored so a late "closed" cannot clobber a reconnect.
+    generation: u64,
+    repaint: Option<eframe::egui::Context>,
+    backend: Backend,
+    pub state: ConnState,
+    pub title: Option<String>,
+    pub size: GridSize,
+    pub prompts: VecDeque<PendingPrompt>,
+    pub mismatch: Option<HostKeyMismatch>,
+    pub banner: Option<String>,
+    pub connected_at: Option<Instant>,
+    pub secrets: Secrets,
+    /// Set to give the terminal keyboard focus on its next frame.
+    pub focus_requested: bool,
+    /// Remote file access (SFTP on this SSH connection, or the FTP client),
+    /// once opened.
+    pub sftp: Option<crate::sftp::Remote>,
+    pub sftp_error: Option<String>,
+    /// An SFTP channel was requested and has not answered yet.
+    pub sftp_pending: bool,
+    /// The find bar, while open.
+    pub search: Option<super::search::TermSearch>,
+    /// Session log (SSH output), while one is being written.
+    pub log: super::logging::SessionLog,
+}
+
+impl TerminalSession {
+    /// Output of this tab can be logged (SSH; the local shell's PTY is read
+    /// inside alacritty's event loop, out of NexTerm's reach).
+    pub fn can_log(&self) -> bool {
+        !matches!(self.backend, Backend::Local(_))
+    }
+
+    /// Is a session log being written?
+    pub fn logging(&self) -> bool {
+        self.log.lock().is_ok_and(|l| l.is_some())
+    }
+
+    /// Stops the session log, if any.
+    pub fn stop_log(&self) {
+        if let Some(f) = self.log.lock().ok().and_then(|mut l| l.take()) {
+            f.finish();
+        }
+    }
+
+    pub fn new(repaint: Option<eframe::egui::Context>, scrollback: usize) -> Self {
+        let (term_tx, term_rx) = channel();
+        let (conn_tx, conn_rx) = channel();
+        let listener = Listener::new(term_tx, repaint.clone());
+        let size = GridSize::DEFAULT;
+        Self {
+            term: new_term(listener.clone(), size, scrollback),
+            listener,
+            term_rx,
+            conn_tx,
+            conn_rx,
+            repaint,
+            generation: 0,
+            backend: Backend::None,
+            state: ConnState::Connecting("Starting…".into()),
+            title: None,
+            size,
+            prompts: VecDeque::new(),
+            mismatch: None,
+            banner: None,
+            connected_at: None,
+            secrets: Arc::default(),
+            focus_requested: true,
+            sftp: None,
+            sftp_error: None,
+            sftp_pending: false,
+            search: None,
+            log: super::logging::new_log(),
+        }
+    }
+
+    /// Asks the SSH task for an SFTP channel (no-op if one is open or pending).
+    pub fn request_sftp(&mut self) {
+        if self.sftp.is_some() || self.sftp_pending {
+            return;
+        }
+        if let Backend::Ssh(tx) = &self.backend {
+            if tx.send(ConnCommand::OpenSftp).is_ok() {
+                self.sftp_pending = true;
+                self.sftp_error = None;
+            }
+        }
+    }
+
+    /// Starts a new connection attempt: closes any previous backend and
+    /// returns the event sender for the new one.
+    pub fn begin_connection(&mut self) -> ConnSender {
+        self.close_backend();
+        self.generation += 1;
+        self.mismatch = None;
+        self.state = ConnState::Connecting("Connecting…".into());
+        ConnSender {
+            tx: self.conn_tx.clone(),
+            generation: self.generation,
+            repaint: self.repaint.clone(),
+        }
+    }
+
+    /// Attaches an SSH task's command channel (replacing any previous one).
+    /// Attaches an SSH task's command channel. Call after
+    /// [`Self::begin_connection`].
+    pub fn attach_ssh(&mut self, tx: UnboundedSender<ConnCommand>) {
+        let w = tx.clone();
+        let writer: Writer = Arc::new(move |b| {
+            let _ = w.send(ConnCommand::Input(b));
+        });
+        self.listener.set_writer(Some(writer));
+        self.backend = Backend::Ssh(tx);
+    }
+
+    /// Attaches a connection task that has no terminal (FTP): it only takes
+    /// [`ConnCommand::Close`]. Call after [`Self::begin_connection`].
+    pub fn attach_task(&mut self, tx: UnboundedSender<ConnCommand>) {
+        self.listener.set_writer(None);
+        self.backend = Backend::Ssh(tx);
+    }
+
+    /// Attaches a local PTY event loop.
+    pub fn attach_local(&mut self, tx: EventLoopSender) {
+        self.close_backend();
+        let w = tx.clone();
+        let writer: Writer = Arc::new(move |b| {
+            let _ = w.send(Msg::Input(b));
+        });
+        self.listener.set_writer(Some(writer));
+        self.backend = Backend::Local(tx);
+        self.state = ConnState::Connected;
+        self.connected_at = Some(Instant::now());
+    }
+
+    pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
+        if !matches!(self.state, ConnState::Connected) {
+            return;
+        }
+        let bytes = bytes.into();
+        if bytes.is_empty() {
+            return;
+        }
+        match &self.backend {
+            Backend::Ssh(tx) => {
+                let _ = tx.send(ConnCommand::Input(bytes));
+            }
+            Backend::Local(tx) => {
+                let _ = tx.send(Msg::Input(bytes));
+            }
+            Backend::None => {}
+        }
+    }
+
+    /// Resizes the grid and tells the remote side.
+    pub fn resize(&mut self, size: GridSize) {
+        if size == self.size {
+            return;
+        }
+        let grid_changed = (size.cols, size.rows) != (self.size.cols, self.size.rows);
+        self.size = size;
+        self.listener.set_size(size);
+        if grid_changed {
+            self.term.lock().resize(size);
+        }
+        match &self.backend {
+            Backend::Ssh(tx) => {
+                let _ = tx.send(ConnCommand::Resize(size));
+            }
+            Backend::Local(tx) => {
+                let _ = tx.send(Msg::Resize(size.window_size()));
+            }
+            Backend::None => {}
+        }
+    }
+
+    fn close_backend(&mut self) {
+        match std::mem::replace(&mut self.backend, Backend::None) {
+            Backend::Ssh(tx) => {
+                let _ = tx.send(ConnCommand::Close);
+            }
+            Backend::Local(tx) => {
+                let _ = tx.send(Msg::Shutdown);
+            }
+            Backend::None => {}
+        }
+        self.listener.set_writer(None);
+        // Unanswered prompts of the old connection are cancelled.
+        self.prompts.clear();
+        self.sftp = None;
+        self.sftp_pending = false;
+    }
+
+    /// Closes the connection; the terminal content stays visible.
+    pub fn disconnect(&mut self) {
+        self.close_backend();
+        if self.state.is_open() {
+            self.state = ConnState::Closed { error: None };
+        }
+    }
+
+    /// Processes pending events. Called once per frame by the UI.
+    pub fn poll(&mut self) -> PollOutcome {
+        let mut out = PollOutcome::default();
+        while let Ok((generation, ev)) = self.conn_rx.try_recv() {
+            if generation != self.generation {
+                continue;
+            }
+            match ev {
+                ConnEvent::State(s) => {
+                    if s == ConnState::Connected {
+                        self.connected_at = Some(Instant::now());
+                    }
+                    if !s.is_open() {
+                        self.prompts.clear();
+                        self.sftp = None;
+                        self.sftp_pending = false;
+                        self.listener.set_writer(None);
+                        self.backend = Backend::None;
+                    }
+                    self.state = s;
+                    out.state_changed = true;
+                }
+                ConnEvent::Sftp(r) => {
+                    self.sftp_pending = false;
+                    match r {
+                        Ok(s) => {
+                            self.sftp = Some(s);
+                            self.sftp_error = None;
+                        }
+                        Err(e) => self.sftp_error = Some(e),
+                    }
+                    out.state_changed = true;
+                }
+                ConnEvent::Prompt(p) => self.prompts.push_back(p),
+                ConnEvent::Banner(b) => self.banner = Some(b),
+                ConnEvent::HostKeyMismatch(m) => self.mismatch = Some(m),
+                ConnEvent::Credential(u) => out.credentials.push(u),
+            }
+        }
+        while let Ok(ev) = self.term_rx.try_recv() {
+            match ev {
+                TermEvent::Title(t) => self.title = t.filter(|t| !t.trim().is_empty()),
+                TermEvent::Bell => out.bell = true,
+                TermEvent::ClipboardStore(s) => out.clipboard.push(s),
+                TermEvent::ChildExit(code) => {
+                    self.backend = Backend::None;
+                    self.listener.set_writer(None);
+                    self.state = ConnState::Closed {
+                        error: code
+                            .filter(|c| *c != 0)
+                            .map(|c| format!("exited with code {c}")),
+                    };
+                    out.state_changed = true;
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        self.close_backend();
+    }
+}

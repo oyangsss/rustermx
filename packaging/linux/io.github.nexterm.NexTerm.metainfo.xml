@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.nexterm.NexTerm</id>
+  <name>NexTerm</name>
+  <summary>Lightweight SSH, SFTP and FTP client</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <description>
+    <p>
+      NexTerm is a native SSH terminal and SFTP / FTP / FTPS file manager.
+      It organises sessions in groups, verifies SSH host keys, supports keys,
+      agents, jump hosts and proxies, transfers files in a dual-pane view, and
+      can save passwords in the desktop keyring.
+    </p>
+  </description>
+  <launchable type="desktop-id">nexterm.desktop</launchable>
+  <provides>
+    <binary>nexterm</binary>
+  </provides>
+  <categories>
+    <category>Network</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-21"/>
+  </releases>
+</component>

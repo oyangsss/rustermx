@@ -1,0 +1,953 @@
+//! The `eframe::App`: owns all state, lays out the panels each frame, and
+//! applies the actions views produce.
+
+use crate::core::event::{AppEvent, EventBus, Level};
+use crate::core::session::{Protocol, SessionConfig};
+use crate::core::settings::{
+    AppSettings, StartupBehavior, DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE,
+};
+use crate::core::state::PersistedState;
+use crate::core::workspace::{Tab, TabKind, Workspace};
+use crate::session::exporter::{self, ExportSelection};
+use crate::session::manager::SessionStore;
+use crate::ssh::known_hosts::KnownHosts;
+use crate::terminal::session::TerminalSession;
+use crate::themes::manager::{ThemeManager, DEFAULT_THEME_ID};
+use crate::themes::palette::TerminalTheme;
+use crate::ui::actions::Action;
+use crate::ui::dialogs::{self, Dialog};
+use crate::ui::session_editor::SessionEditor;
+use crate::ui::style::{self, Chrome, StyleKey};
+use crate::ui::toasts::Toasts;
+use crate::ui::{conn_prompt, diagnostics, sidebar, statusbar, tabs, toolbar, ViewState};
+use crate::utils::paths::AppPaths;
+use crate::utils::process_stats::ProcessStats;
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// Settings and state are written at most this often while being edited.
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(600);
+
+/// Everything loaded from disk before the window opens.
+pub struct Bootstrap {
+    pub paths: AppPaths,
+    pub settings: AppSettings,
+    pub sessions: SessionStore,
+    pub themes: ThemeManager,
+    pub state: PersistedState,
+    pub warnings: Vec<String>,
+}
+
+impl Bootstrap {
+    pub fn load(paths: AppPaths) -> Self {
+        let mut warnings = Vec::new();
+        let (settings, w) = AppSettings::load(&paths.settings_file());
+        warnings.extend(w);
+        let (sessions, w) = SessionStore::load(&paths.sessions_file());
+        warnings.extend(w);
+        let (themes, w) = ThemeManager::new(Some(paths.themes_dir()));
+        warnings.extend(w);
+        let state = PersistedState::load(&paths.state_file());
+        Self {
+            paths,
+            settings,
+            sessions,
+            themes,
+            state,
+            warnings,
+        }
+    }
+}
+
+pub struct NexTermApp {
+    pub paths: AppPaths,
+    pub settings: AppSettings,
+    pub sessions: SessionStore,
+    pub themes: ThemeManager,
+    pub state: PersistedState,
+    pub workspace: Workspace,
+    pub view: ViewState,
+    pub toasts: Toasts,
+    pub actions: Vec<Action>,
+    pub stats: ProcessStats,
+    pub chrome: Chrome,
+    pub events: EventBus,
+    /// Live terminals, keyed by tab id. Dropping one closes its connection.
+    pub terminals: HashMap<u64, TerminalSession>,
+    /// File managers of SSH / SFTP tabs, keyed by tab id.
+    pub file_managers: HashMap<u64, crate::ui::file_manager::FileManager>,
+    /// Uploads and downloads of all tabs.
+    pub transfers: crate::sftp::transfer::TransferQueue,
+    pub known_hosts: KnownHosts,
+    /// Saved-password storage (OS store and master-password vault).
+    pub credentials: crate::security::Credentials,
+    pub egui_ctx: egui::Context,
+    settings_dirty_at: Option<Instant>,
+    state_dirty_at: Option<Instant>,
+    style_key: Option<StyleKey>,
+    closing: bool,
+}
+
+impl NexTermApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, boot: Bootstrap) -> Self {
+        cc.egui_ctx.options_mut(|o| {
+            // Ctrl+Plus/Minus are terminal font-size shortcuts, not UI zoom.
+            o.zoom_with_keyboard = false;
+        });
+        let Bootstrap {
+            paths,
+            settings,
+            sessions,
+            themes,
+            state,
+            warnings,
+        } = boot;
+        let paths_known_hosts = paths.known_hosts_file();
+        let credentials = crate::security::Credentials::new(paths.vault_file());
+        let theme = themes
+            .get_or_default(&settings.terminal.default_theme)
+            .clone();
+        let chrome = Chrome::build(&settings.appearance, &theme);
+        let font_error =
+            crate::ui::fonts::set_terminal_font(&cc.egui_ctx, &settings.terminal.font_family).err();
+        let mut app = Self {
+            paths,
+            settings,
+            sessions,
+            themes,
+            state,
+            workspace: Workspace::default(),
+            view: ViewState::default(),
+            toasts: Toasts::default(),
+            actions: Vec::new(),
+            stats: ProcessStats::default(),
+            chrome,
+            events: EventBus::new(Some(cc.egui_ctx.clone())),
+            terminals: HashMap::new(),
+            file_managers: HashMap::new(),
+            transfers: crate::sftp::transfer::TransferQueue::new(Some(cc.egui_ctx.clone())),
+            known_hosts: KnownHosts::with_user_file(paths_known_hosts),
+            credentials,
+            egui_ctx: cc.egui_ctx.clone(),
+            settings_dirty_at: None,
+            state_dirty_at: None,
+            style_key: None,
+            closing: false,
+        };
+        for w in warnings {
+            app.toasts.push(Level::Warning, w);
+        }
+        if let Some(e) = font_error {
+            app.notify(
+                Level::Warning,
+                format!("Terminal font: {e} (using the built-in font)"),
+            );
+        }
+        app.restore_tabs();
+        app
+    }
+
+    fn restore_tabs(&mut self) {
+        match self.settings.general.startup {
+            StartupBehavior::Welcome => {
+                self.workspace.open(TabKind::Welcome);
+            }
+            StartupBehavior::RestoreTabs => {
+                let ids = self.state.open_sessions.clone();
+                for id in ids {
+                    if self.sessions.contains(id) {
+                        self.workspace.push(TabKind::Session(id));
+                    }
+                }
+                if self.workspace.is_empty() {
+                    self.workspace.open(TabKind::Welcome);
+                }
+            }
+            StartupBehavior::Blank => {}
+        }
+    }
+
+    // ----- helpers used by views --------------------------------------------
+
+    /// Theme for a tab: hover preview → tab → session → global default.
+    pub fn theme_for_tab(&self, tab: Option<&Tab>) -> &TerminalTheme {
+        if let Some(h) = self
+            .view
+            .hover_theme
+            .as_deref()
+            .and_then(|id| self.themes.get(id))
+        {
+            return h;
+        }
+        let session = tab.and_then(|t| match t.kind {
+            TabKind::Session(id) => self.sessions.get(id).and_then(|s| s.theme.as_deref()),
+            _ => None,
+        });
+        let tab_override = tab.and_then(|t| t.theme_override.as_deref());
+        self.themes
+            .resolve(&self.settings.terminal.default_theme, session, tab_override)
+    }
+
+    pub fn mark_settings_dirty(&mut self) {
+        self.settings_dirty_at.get_or_insert_with(Instant::now);
+    }
+
+    pub fn mark_state_dirty(&mut self) {
+        self.state_dirty_at.get_or_insert_with(Instant::now);
+    }
+
+    /// Is any connection waiting for the user (host key, password…)?
+    pub fn prompt_pending(&self) -> bool {
+        self.terminals.values().any(|t| !t.prompts.is_empty())
+    }
+
+    pub(crate) fn notify(&mut self, level: Level, msg: impl Into<String>) {
+        self.toasts.push(level, msg);
+    }
+
+    fn new_session_template(&self, protocol: Protocol, group: String) -> SessionConfig {
+        let mut s = SessionConfig::new("", protocol);
+        if protocol.is_ssh_based() {
+            s.port = self.settings.ssh.default_port;
+            s.auth = self.settings.ssh.default_auth;
+            s.username = self.settings.ssh.default_username.clone();
+            s.connect_timeout_secs = self.settings.ssh.connect_timeout_secs;
+            s.keepalive_secs = self.settings.ssh.keepalive_secs;
+            s.remote_directory = self.settings.sftp.default_remote_dir.clone();
+        } else if protocol.is_ftp_based() {
+            s.connect_timeout_secs = self.settings.ftp.connect_timeout_secs;
+            s.ftp.verify_tls = self.settings.ftp.verify_tls;
+            s.ftp.passive =
+                self.settings.ftp.default_mode == crate::core::settings::FtpMode::Passive;
+        }
+        s.terminal_type = self.settings.terminal.default_terminal_type.clone();
+        s.group = group;
+        s
+    }
+
+    // ----- per-frame plumbing ----------------------------------------------
+
+    fn drain_events(&mut self) {
+        for ev in self.events.drain(64) {
+            match ev {
+                AppEvent::Notify { level, message } => self.toasts.push(level, message),
+            }
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let cmd = Modifiers::COMMAND;
+        let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        let fire = |m: Modifiers, k: Key| {
+            ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)))
+        };
+        // While a terminal has keyboard focus, plain Ctrl+letter combinations
+        // belong to the remote program (Ctrl+K, Ctrl+N, Ctrl+B… are shell
+        // keys). Only Ctrl+Shift, Ctrl+Tab and font-size shortcuts stay global.
+        let in_terminal = self.view.terminal_focused;
+        let mut out = Vec::new();
+        if fire(cmd_shift, Key::T) {
+            out.push(Action::NewTab);
+        }
+        if fire(cmd_shift, Key::W) {
+            out.push(Action::CloseActiveTab);
+        }
+        if fire(cmd_shift, Key::F) || (!in_terminal && fire(cmd, Key::F)) {
+            if let Some(id) = self.workspace.active().map(|t| t.id) {
+                out.push(Action::Find(id));
+            }
+        }
+        if fire(cmd_shift, Key::E) {
+            if let Some(id) = self.workspace.active().map(|t| t.id) {
+                out.push(Action::ToggleFiles(id));
+            }
+        }
+        if fire(cmd_shift, Key::Tab) {
+            out.push(Action::PrevTab);
+        }
+        if fire(Modifiers::CTRL, Key::Tab) {
+            out.push(Action::NextTab);
+        }
+        if !in_terminal && fire(cmd, Key::K) {
+            out.push(Action::FocusSearch);
+        }
+        if !in_terminal && fire(cmd, Key::N) {
+            out.push(Action::NewSession {
+                protocol: Protocol::Ssh,
+                group: String::new(),
+            });
+        }
+        if !in_terminal && fire(cmd, Key::Comma) {
+            out.push(Action::OpenSettings);
+        }
+        if fire(cmd, Key::Plus) || fire(cmd, Key::Equals) || fire(cmd_shift, Key::Equals) {
+            out.push(Action::AdjustFontSize(1.0));
+        }
+        if fire(cmd, Key::Minus) {
+            out.push(Action::AdjustFontSize(-1.0));
+        }
+        if fire(cmd, Key::Num0) {
+            out.push(Action::ResetFontSize);
+        }
+        if !in_terminal && fire(cmd, Key::B) {
+            out.push(Action::ToggleSidebar);
+        }
+        if self.view.dialog.is_none() && !self.prompt_pending() {
+            self.actions.extend(out);
+        }
+    }
+
+    fn update_style(&mut self, ctx: &egui::Context) {
+        let tab = self.workspace.active().cloned();
+        let theme = self.theme_for_tab(tab.as_ref()).clone();
+        self.chrome = Chrome::build(&self.settings.appearance, &theme);
+        let key = style::style_key(self.chrome, &self.settings.appearance);
+        if self.style_key != Some(key) {
+            style::apply(ctx, &self.chrome, &self.settings.appearance);
+            self.style_key = Some(key);
+        }
+    }
+
+    fn sync_open_tabs(&mut self) {
+        let ids = self.workspace.session_ids();
+        if ids != self.state.open_sessions {
+            self.state.open_sessions = ids;
+            self.mark_state_dirty();
+        }
+    }
+
+    fn persist(&mut self, ctx: &egui::Context, force: bool) {
+        if self.sessions.is_dirty() {
+            if let Err(e) = self.sessions.save() {
+                self.notify(Level::Error, format!("Could not save sessions: {e:#}"));
+                // Avoid retrying every frame.
+                let _ = self.sessions.to_json();
+            }
+        }
+        let due = |t: Option<Instant>| t.is_some_and(|t| force || t.elapsed() >= SAVE_DEBOUNCE);
+        if due(self.settings_dirty_at) {
+            self.settings_dirty_at = None;
+            if let Err(e) = self.settings.save(&self.paths.settings_file()) {
+                self.notify(Level::Error, format!("Could not save settings: {e:#}"));
+            }
+        }
+        if due(self.state_dirty_at) {
+            self.state_dirty_at = None;
+            if let Err(e) = self.state.save(&self.paths.state_file()) {
+                tracing::warn!("could not save UI state: {e:#}");
+            }
+        }
+        if self.settings_dirty_at.is_some() || self.state_dirty_at.is_some() {
+            ctx.request_repaint_after(SAVE_DEBOUNCE);
+        }
+    }
+
+    fn on_close(&mut self, ctx: &egui::Context) {
+        if self.closing {
+            return;
+        }
+        self.closing = true;
+        if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
+            self.state.window = Some([r.width(), r.height()]);
+            self.mark_state_dirty();
+        }
+        self.sync_open_tabs();
+        self.persist(ctx, true);
+        self.shutdown_connections();
+        tracing::info!("shutdown complete");
+    }
+
+    /// Releases network resources on exit: cancels transfers (their tasks
+    /// delete partial files), closes session logs and connections politely
+    /// (SSH disconnect, FTP QUIT) and wipes the vault key from memory.
+    fn shutdown_connections(&mut self) {
+        self.transfers.cancel_all();
+        for t in self.terminals.values_mut() {
+            t.stop_log();
+            t.disconnect();
+        }
+        self.credentials.vault.lock();
+        // Give cancelled transfers a moment to clean up before the process
+        // ends (bounded, so quitting never hangs).
+        let deadline = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < deadline
+            && self
+                .transfers
+                .jobs
+                .iter()
+                .any(|j| j.state == crate::sftp::transfer::JobState::Running)
+        {
+            self.transfers.poll();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    // ----- actions ---------------------------------------------------------
+
+    fn process_actions(&mut self) {
+        let actions = std::mem::take(&mut self.actions);
+        for a in actions {
+            self.apply(a);
+        }
+    }
+
+    fn apply(&mut self, action: Action) {
+        match action {
+            Action::NewSession { protocol, group } => {
+                let s = self.new_session_template(protocol, group);
+                self.view.dialog =
+                    Some(Dialog::SessionEditor(Box::new(SessionEditor::new(s, true))));
+            }
+            Action::EditSession(id) => {
+                if let Some(s) = self.sessions.get(id) {
+                    self.view.dialog = Some(Dialog::SessionEditor(Box::new(SessionEditor::new(
+                        s.clone(),
+                        false,
+                    ))));
+                }
+            }
+            Action::SaveSession(cfg) => {
+                let id = cfg.id;
+                let name = cfg.name.clone();
+                if self.sessions.contains(id) {
+                    self.sessions.update(*cfg);
+                    self.notify(Level::Success, format!("Saved “{name}”"));
+                } else {
+                    let id = self.sessions.add(*cfg);
+                    self.view.selected_session = Some(id);
+                    self.notify(Level::Success, format!("Created “{name}”"));
+                }
+            }
+            Action::OpenSession(id) => {
+                if let Some(protocol) = self.sessions.get(id).map(|s| s.protocol) {
+                    let idx = self.workspace.push(TabKind::Session(id));
+                    self.state.push_recent(id);
+                    self.view.selected_session = Some(id);
+                    self.mark_state_dirty();
+                    // Opening a session connects it; every open makes a new,
+                    // independent connection.
+                    if crate::connections::can_connect(protocol) {
+                        if let Some(tab_id) = self.workspace.tabs().get(idx).map(|t| t.id) {
+                            self.connect_tab(tab_id);
+                        }
+                    }
+                }
+            }
+            Action::Connect(tab_id) => self.connect_tab(tab_id),
+            Action::Disconnect(tab_id) => self.disconnect_tab(tab_id),
+            Action::ForgetHostKeyAndReconnect(tab_id) => self.forget_host_key_and_reconnect(tab_id),
+            Action::OpenLocalShell => self.open_local_shell(),
+            Action::ToggleFiles(tab_id) => self.toggle_file_manager(tab_id),
+            Action::Find(tab_id) => self.open_find(tab_id),
+            Action::ClearTerminal(tab_id) => self.clear_terminal(tab_id),
+            Action::ClearScrollback(tab_id) => self.clear_scrollback(tab_id),
+            Action::SaveTerminalOutput(tab_id) => self.save_terminal_output(tab_id),
+            Action::ToggleSessionLog(tab_id) => self.toggle_session_log(tab_id),
+            Action::ConfirmQuit => {
+                self.view.quit_confirmed = true;
+                self.egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Action::DuplicateSession(id) => {
+                if let Some(new) = self.sessions.duplicate(id) {
+                    self.view.selected_session = Some(new);
+                    self.notify(Level::Success, "Session duplicated");
+                }
+            }
+            Action::RequestDeleteSession(id) => {
+                if let Some(s) = self.sessions.get(id) {
+                    self.view.dialog = Some(Dialog::ConfirmDeleteSession {
+                        id,
+                        name: s.name.clone(),
+                    });
+                }
+            }
+            Action::DeleteSession(id) => {
+                self.forget_session_secrets(id);
+                if let Some(s) = self.sessions.remove(id) {
+                    self.workspace.close_session_tabs(id);
+                    self.state.forget(id);
+                    self.mark_state_dirty();
+                    if self.view.selected_session == Some(id) {
+                        self.view.selected_session = None;
+                    }
+                    self.notify(Level::Info, format!("Deleted “{}”", s.name));
+                }
+            }
+            Action::RequestRenameSession(id) => {
+                if let Some(s) = self.sessions.get(id) {
+                    self.view.dialog = Some(Dialog::RenameSession {
+                        id,
+                        name: s.name.clone(),
+                    });
+                }
+            }
+            Action::RenameSession(id, name) => {
+                self.sessions.rename(id, &name);
+            }
+            Action::ToggleFavorite(id) => {
+                self.sessions.toggle_favorite(id);
+            }
+            Action::MoveSession(id, group) => {
+                if self.sessions.get(id).is_some_and(|s| s.group != group) {
+                    self.sessions.set_group(id, &group);
+                    let label = if group.is_empty() {
+                        "the top level".to_string()
+                    } else {
+                        format!("“{group}”")
+                    };
+                    self.notify(Level::Info, format!("Moved to {label}"));
+                }
+            }
+            Action::RequestNewGroup(parent) => {
+                self.view.dialog = Some(Dialog::NewGroup {
+                    parent,
+                    name: String::new(),
+                });
+            }
+            Action::CreateGroup(path) => {
+                if self.sessions.add_group(&path).is_none() {
+                    self.notify(Level::Warning, "Group name cannot be empty");
+                }
+            }
+            Action::RequestRenameGroup(path) => {
+                self.view.dialog = Some(Dialog::RenameGroup {
+                    name: path.clone(),
+                    old: path,
+                });
+            }
+            Action::RenameGroup(old, new) => {
+                if !self.sessions.rename_group(&old, &new) {
+                    self.notify(Level::Warning, "That group name is not valid here");
+                }
+            }
+            Action::RequestDeleteGroup(path) => {
+                let count = self.sessions.count_within(&path);
+                self.view.dialog = Some(Dialog::ConfirmDeleteGroup { path, count });
+            }
+            Action::DeleteGroup(path) => {
+                self.sessions.delete_group(&path);
+            }
+            Action::OpenWelcome => {
+                self.workspace.open(TabKind::Welcome);
+            }
+            Action::OpenSettings => {
+                self.workspace.open(TabKind::Settings);
+            }
+            Action::OpenThemes => {
+                self.workspace.open(TabKind::Themes);
+            }
+            Action::NewTab => {
+                // Duplicate the active session tab, otherwise open the
+                // selected session, otherwise the welcome page.
+                let target = match self.workspace.active().map(|t| &t.kind) {
+                    Some(TabKind::Session(id)) => Some(*id),
+                    _ => self.view.selected_session,
+                };
+                match target {
+                    Some(id) if self.sessions.contains(id) => self.apply(Action::OpenSession(id)),
+                    _ => {
+                        self.workspace.open(TabKind::Welcome);
+                    }
+                }
+            }
+            Action::ActivateTab(i) => self.workspace.activate(i),
+            Action::CloseTab(i) => {
+                self.workspace.close(i);
+            }
+            Action::CloseActiveTab => {
+                let i = self.workspace.active_index();
+                self.workspace.close(i);
+            }
+            Action::CloseOtherTabs(i) => self.workspace.close_others(i),
+            Action::NextTab => self.workspace.next(),
+            Action::PrevTab => self.workspace.prev(),
+            Action::SetSplit(dir) => self.workspace.set_split(dir),
+            Action::OpenInSplit(i, dir) => self.workspace.open_in_split(i, dir),
+            Action::SetGlobalTheme(id) => {
+                if self.themes.get(&id).is_some() {
+                    self.settings.terminal.default_theme = id;
+                    self.mark_settings_dirty();
+                }
+            }
+            Action::SetTabTheme(tab_id, theme) => {
+                if let Some(t) = self.workspace.tab_mut_by_id(tab_id) {
+                    t.theme_override = theme;
+                }
+            }
+            Action::SaveCustomTheme(theme) => match self.themes.save_custom(*theme) {
+                Ok(id) => {
+                    let name = self
+                        .themes
+                        .get(&id)
+                        .map(|t| t.name.clone())
+                        .unwrap_or_default();
+                    self.view.gallery_selected = Some(id.clone());
+                    self.view.theme_draft = self.themes.get(&id).cloned();
+                    self.notify(Level::Success, format!("Theme “{name}” saved"));
+                }
+                Err(e) => self.notify(Level::Error, format!("Could not save theme: {e}")),
+            },
+            Action::DeleteCustomTheme(id) => match self.themes.delete_custom(&id) {
+                Ok(()) => {
+                    if self.settings.terminal.default_theme == id {
+                        self.settings.terminal.default_theme = DEFAULT_THEME_ID.into();
+                        self.mark_settings_dirty();
+                    }
+                    self.view.gallery_selected = None;
+                    self.view.theme_draft = None;
+                    self.notify(Level::Info, "Theme deleted");
+                }
+                Err(e) => self.notify(Level::Error, format!("Could not delete theme: {e}")),
+            },
+            Action::ImportThemeFile => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Import terminal theme")
+                    .add_filter("Theme JSON", &["json"])
+                    .pick_file()
+                {
+                    match self.themes.import_file(&path) {
+                        Ok(id) => {
+                            self.view.gallery_selected = Some(id.clone());
+                            self.view.theme_draft = None;
+                            self.workspace.open(TabKind::Themes);
+                            self.notify(Level::Success, "Theme imported");
+                        }
+                        Err(e) => self.notify(Level::Error, format!("Theme import failed: {e}")),
+                    }
+                }
+            }
+            Action::ExportTheme(id) => {
+                let name = self
+                    .themes
+                    .get(&id)
+                    .map(|t| t.name.clone())
+                    .unwrap_or_default();
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Export terminal theme")
+                    .add_filter("Theme JSON", &["json"])
+                    .set_file_name(format!("{}.json", crate::themes::palette::slugify(&name)))
+                    .save_file()
+                {
+                    match self.themes.export_to(&id, &path) {
+                        Ok(()) => {
+                            self.notify(Level::Success, format!("Exported to {}", path.display()))
+                        }
+                        Err(e) => self.notify(Level::Error, format!("Theme export failed: {e}")),
+                    }
+                }
+            }
+            Action::AdjustFontSize(delta) => {
+                let t = &mut self.settings.terminal;
+                t.font_size = (t.font_size + delta).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+                self.mark_settings_dirty();
+            }
+            Action::ResetFontSize => {
+                self.settings.terminal.font_size = DEFAULT_FONT_SIZE;
+                self.mark_settings_dirty();
+            }
+            Action::ToggleSidebar => {
+                self.settings.appearance.show_sidebar = !self.settings.appearance.show_sidebar;
+                self.mark_settings_dirty();
+            }
+            Action::ImportBackup => self.import_backup(),
+            Action::ImportWindTermFolder => self.import_windterm_folder(),
+            Action::ConfirmImport(bundle, opts) => {
+                let mut report =
+                    exporter::apply_import(&mut self.sessions, &mut self.themes, *bundle, opts);
+                self.store_imported_secrets(std::mem::take(&mut report.secrets));
+                if let Some(s) = report.settings.clone() {
+                    self.settings = s;
+                    self.mark_settings_dirty();
+                }
+                self.notify(Level::Success, report.summary());
+            }
+            Action::RequestExport(selection) => {
+                self.view.dialog = Some(Dialog::ExportOptions {
+                    selection,
+                    include_themes: !self.themes.custom().is_empty(),
+                    include_settings: false,
+                    secure: Default::default(),
+                });
+            }
+            Action::Export {
+                selection,
+                include_themes,
+                include_settings,
+                passphrase,
+            } => self.export(selection, include_themes, include_settings, passphrase),
+            Action::LockNow => self.lock_now(),
+            Action::ForgetSavedSecrets(ids) => {
+                for id in &ids {
+                    self.forget_session_secrets(*id);
+                }
+                self.notify(
+                    Level::Info,
+                    format!("Saved passwords of {} session(s) removed", ids.len()),
+                );
+            }
+            Action::FocusSearch => {
+                self.settings.appearance.show_sidebar = true;
+                self.view.focus_search = true;
+            }
+            Action::ToggleDiagnostics => self.view.show_diagnostics = !self.view.show_diagnostics,
+            Action::ShowAbout => self.view.dialog = Some(Dialog::About),
+            Action::Notify(level, msg) => self.notify(level, msg),
+        }
+    }
+
+    /// Imports a NexTerm backup (plain or encrypted) or a WindTerm session
+    /// file; the format is detected from the content, not the file name.
+    fn import_backup(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Import sessions")
+            .add_filter(
+                "NexTerm backup or WindTerm sessions",
+                &["json", "nxbackup", "sessions"],
+            )
+            .add_filter("All files", &["*"])
+            .pick_file()
+        else {
+            return;
+        };
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let bytes = match std::fs::read(&path) {
+            Ok(b) if b.len() as u64 > 32 * 1024 * 1024 => {
+                self.notify(
+                    Level::Error,
+                    "Import failed: the file is too large.".to_string(),
+                );
+                return;
+            }
+            Ok(b) => b,
+            Err(e) => {
+                self.notify(Level::Error, format!("Import failed: {e}"));
+                return;
+            }
+        };
+        if exporter::is_encrypted(&bytes) {
+            self.view.vault_dialog = Some(crate::ui::security_view::VaultDialog::DecryptImport {
+                data: bytes,
+                file_name,
+                passphrase: Default::default(),
+                error: None,
+            });
+            return;
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        use crate::session::importers::{self, json::parse_lenient, SourceFormat};
+        let format = parse_lenient(&text)
+            .map(|v| importers::detect(&v))
+            .unwrap_or(SourceFormat::Unknown);
+        match format {
+            SourceFormat::WindTerm => return self.import_windterm(&path),
+            SourceFormat::Unknown if parse_lenient(&text).is_ok() => {
+                self.notify(
+                    Level::Error,
+                    "Import failed: this is neither a NexTerm backup nor a WindTerm session file."
+                        .to_string(),
+                );
+                return;
+            }
+            _ => {}
+        }
+        match exporter::parse_export(&text) {
+            Ok(bundle) => self.open_import_preview(file_name, bundle),
+            Err(e) => self.notify(Level::Error, format!("Import failed: {e}")),
+        }
+    }
+
+    /// Shows what a backup contains before importing it.
+    pub fn open_import_preview(&mut self, file_name: String, bundle: exporter::ExportBundle) {
+        let duplicates = exporter::duplicate_flags(&self.sessions, &bundle);
+        self.view.dialog = Some(Dialog::ImportPreview(Box::new(dialogs::ImportPreview {
+            file_name,
+            duplicates,
+            bundle,
+            opts: Default::default(),
+        })));
+    }
+
+    fn import_windterm_folder(&mut self) {
+        if let Some(dir) = rfd::FileDialog::new()
+            .set_title("Import WindTerm sessions: choose the WindTerm or profile folder")
+            .pick_folder()
+        {
+            self.import_windterm(&dir);
+        }
+    }
+
+    /// Reads WindTerm sessions from a file or folder and opens the preview.
+    fn import_windterm(&mut self, path: &std::path::Path) {
+        use crate::session::importers::windterm;
+        match windterm::load(path) {
+            Ok(mut import) => {
+                import.mark_duplicates(&self.sessions);
+                self.view.dialog = Some(Dialog::WindTermImport(Box::new(
+                    crate::ui::windterm_import::WindTermPreview::new(import),
+                )));
+            }
+            Err(e) => self.notify(Level::Error, format!("WindTerm import failed: {e}")),
+        }
+    }
+
+    fn export(
+        &mut self,
+        selection: ExportSelection,
+        include_themes: bool,
+        include_settings: bool,
+        passphrase: Option<zeroize::Zeroizing<String>>,
+    ) {
+        let (ext, filter) = if passphrase.is_some() {
+            ("nxbackup", "Encrypted NexTerm backup")
+        } else {
+            ("json", "NexTerm backup")
+        };
+        let default_name = match &selection {
+            ExportSelection::Group(g) => format!(
+                "nexterm-{}.{ext}",
+                crate::themes::palette::slugify(crate::core::session::group_leaf(g))
+            ),
+            _ => format!("nexterm-backup.{ext}"),
+        };
+        // Read the secrets before asking for a file, so a locked store is
+        // reported straight away.
+        let secrets = match &passphrase {
+            Some(_) => {
+                let ids = dialogs::selection_ids(&self.sessions, &selection);
+                match self.collect_export_secrets(&ids) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.notify(Level::Error, format!("Export failed: {e}"));
+                        return;
+                    }
+                }
+            }
+            None => Default::default(),
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Export sessions")
+            .add_filter(filter, &[ext])
+            .set_file_name(default_name)
+            .save_file()
+        else {
+            return;
+        };
+        let themes: Vec<TerminalTheme> = if include_themes {
+            self.themes.custom().to_vec()
+        } else {
+            Vec::new()
+        };
+        let settings = include_settings.then_some(&self.settings);
+        let mut bundle = exporter::build_export(&self.sessions, &selection, &themes, settings);
+        let n = bundle.sessions.len();
+        let result = match passphrase {
+            Some(pass) => {
+                let saved = secrets.len();
+                bundle.secrets = secrets;
+                exporter::seal_export(&bundle, &pass, Default::default())
+                    .and_then(|data| {
+                        crate::utils::fs::write_atomic(&path, &data).map_err(Into::into)
+                    })
+                    .map(|()| format!(" (encrypted, {saved} saved password(s) included)"))
+            }
+            None => exporter::write_export(&bundle, &path).map(|()| String::new()),
+        };
+        match result {
+            Ok(extra) => self.notify(
+                Level::Success,
+                format!("Exported {n} session(s) to {}{extra}", path.display()),
+            ),
+            Err(e) => self.notify(Level::Error, format!("Export failed: {e}")),
+        }
+    }
+}
+
+impl eframe::App for NexTermApp {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.view.frame_cpu_ms = frame.info().cpu_usage.map(|s| s * 1000.0);
+        if self.view.startup_time.is_none() {
+            self.view.startup_time = crate::STARTED.get().map(|t| t.elapsed());
+            if let Some(t) = self.view.startup_time {
+                tracing::info!("first frame after {} ms", t.as_millis());
+            }
+        }
+        self.drain_events();
+        self.poll_terminals();
+        self.poll_transfers();
+        self.check_idle_lock(&ctx);
+        let locked = self.view.lock.locked;
+        if locked {
+            // Nothing of the workspace is drawn (no terminal can take the
+            // keyboard); connections keep running.
+            crate::ui::security_view::lock_screen(&ctx, self);
+        } else {
+            self.handle_shortcuts(&ctx);
+            // Re-established by the focused terminal widget during this frame.
+            self.view.terminal_focused = false;
+            self.update_style(&ctx);
+            // The hover preview is re-established each frame by the picker.
+            self.view.hover_theme = None;
+
+            let modal = self.view.dialog.is_some()
+                || self.view.vault_dialog.is_some()
+                || self.prompt_pending();
+            if self.settings.appearance.show_toolbar {
+                toolbar::show(ui, self, modal);
+            }
+            if self.settings.appearance.show_status_bar {
+                statusbar::show(ui, self, modal);
+            }
+            if self.settings.appearance.show_sidebar {
+                sidebar::show(ui, self, modal);
+            }
+            tabs::show(ui, self, modal);
+
+            dialogs::show(&ctx, self);
+            crate::ui::security_view::show(&ctx, self);
+            if self.view.vault_dialog.is_none() {
+                conn_prompt::show(&ctx, self);
+            }
+            diagnostics::show(&ctx, self);
+            let chrome = self.chrome;
+            self.toasts.show(&ctx, &chrome);
+        }
+
+        self.process_actions();
+        self.prune_terminals();
+        self.sync_open_tabs();
+        self.persist(&ctx, false);
+
+        if ctx.input(|i| i.viewport().close_requested()) {
+            let open = self.open_connection_count();
+            if open > 0
+                && self.settings.general.confirm_close_with_connections
+                && !self.view.quit_confirmed
+                && !locked
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if self.view.dialog.is_none() {
+                    self.view.dialog = Some(Dialog::ConfirmQuit { open });
+                }
+            } else {
+                self.on_close(&ctx);
+            }
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Last-chance save in case the close request was not observed.
+        if !self.closing {
+            if self.sessions.is_dirty() {
+                let _ = self.sessions.save();
+            }
+            let _ = self.settings.save(&self.paths.settings_file());
+            let _ = self.state.save(&self.paths.state_file());
+        }
+    }
+}

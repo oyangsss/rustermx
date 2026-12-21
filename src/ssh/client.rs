@@ -1,0 +1,1021 @@
+//! The SSH connection task: TCP (optionally via proxy or jump hosts),
+//! handshake with host-key verification, user authentication, then an
+//! interactive shell on a PTY channel feeding the terminal.
+//!
+//! One task per connection. It talks to the UI only through
+//! [`ConnSender`] (events, prompts) and its command channel (input, resize,
+//! close). Secrets typed by the user are held in `Zeroizing` buffers and are
+//! never logged.
+
+use crate::core::session::{AuthMethod, ProxyKind, SecretKind, SessionConfig};
+use crate::core::settings::HostKeyPolicy;
+use crate::security::{secret_answer, Slot};
+use crate::ssh::known_hosts::{self, HostKeyStatus, KnownHosts};
+use crate::ssh::proxy;
+use crate::terminal::emulator::{Feeder, GridSize, SharedTerm};
+use crate::terminal::session::{
+    ConnCommand, ConnEvent, ConnSender, ConnState, HostKeyMismatch, PendingPrompt, PromptAnswer,
+    PromptKind, Secrets, Sftp,
+};
+use anyhow::{anyhow, bail, Context as _};
+use russh::client::{self, Handle, Handler, KeyboardInteractiveAuthResponse};
+use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
+use russh::{ChannelMsg, Disconnect, MethodKind, MethodSet};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use zeroize::Zeroizing;
+
+/// Default when a session has no timeout set.
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How often a password / passphrase may be retried.
+const MAX_SECRET_ATTEMPTS: usize = 3;
+/// Synchronized updates the program never ends are flushed after this.
+const SYNC_FLUSH: Duration = Duration::from_millis(150);
+
+pub struct SshParams {
+    /// Jump hosts in order, then the target. Never empty.
+    pub chain: Vec<SessionConfig>,
+    pub known_hosts: KnownHosts,
+    pub policy: HostKeyPolicy,
+    pub size: GridSize,
+    pub secrets: Secrets,
+    /// Start an interactive shell (false for SFTP-only sessions).
+    pub shell: bool,
+    /// Open the SFTP subsystem right after connecting.
+    pub open_sftp: bool,
+    /// Session log the received output is copied to.
+    pub log: crate::terminal::logging::SessionLog,
+}
+
+/// Starts a connection on `rt`. Returns the command channel for the
+/// terminal session.
+pub fn spawn(
+    rt: &tokio::runtime::Handle,
+    params: SshParams,
+    term: SharedTerm,
+    events: ConnSender,
+) -> UnboundedSender<ConnCommand> {
+    let (tx, rx) = unbounded_channel();
+    rt.spawn(run(params, term, events, rx));
+    tx
+}
+
+async fn run(
+    params: SshParams,
+    term: SharedTerm,
+    events: ConnSender,
+    rx: UnboundedReceiver<ConnCommand>,
+) {
+    let target = params
+        .chain
+        .last()
+        .map(|c| c.endpoint())
+        .unwrap_or_default();
+    let result = session(params, term, &events, rx).await;
+    let state = match result {
+        Ok(()) => {
+            tracing::info!("ssh session to {target} closed");
+            ConnState::Closed { error: None }
+        }
+        Err(e) => {
+            tracing::info!("ssh session to {target} ended: {e:#}");
+            ConnState::Closed {
+                error: Some(format!("{e:#}")),
+            }
+        }
+    };
+    events.state(state);
+}
+
+// ----- prompts ----------------------------------------------------------------
+
+#[derive(Clone)]
+struct Prompter {
+    events: ConnSender,
+    /// Connect timeouts are paused while the user is answering.
+    prompting: Arc<AtomicBool>,
+}
+
+impl Prompter {
+    async fn ask(&self, kind: PromptKind) -> PromptAnswer {
+        let (p, rx) = PendingPrompt::new(kind);
+        self.prompting.store(true, Ordering::SeqCst);
+        self.events.send(ConnEvent::Prompt(p));
+        let answer = rx.await.unwrap_or(PromptAnswer::Cancel);
+        self.prompting.store(false, Ordering::SeqCst);
+        answer
+    }
+
+    /// Asks for one secret. Returns it with the user's "Remember" choice
+    /// (`None` if the checkbox was not offered).
+    async fn secret(
+        &self,
+        title: &str,
+        message: String,
+        retry: bool,
+        remember: Option<bool>,
+    ) -> Option<(Zeroizing<String>, Option<bool>)> {
+        let answer = self
+            .ask(PromptKind::Secret {
+                title: title.into(),
+                message,
+                retry,
+                remember,
+            })
+            .await;
+        secret_answer(answer, remember)
+    }
+
+    /// Recalls a secret (tab memory, then the credential store) or asks for
+    /// it. The second value is the "Remember" choice to apply once the
+    /// secret has worked.
+    async fn obtain(
+        &self,
+        slot: &Slot,
+        secrets: &Secrets,
+        title: &str,
+        message: String,
+        retry: bool,
+    ) -> Option<(Zeroizing<String>, Option<bool>)> {
+        if !retry {
+            if let Some((v, _)) = slot.recall(secrets).await {
+                return Some((v, None));
+            }
+        }
+        self.secret(title, message, retry, slot.offer_remember(secrets))
+            .await
+    }
+}
+
+/// Runs `fut` with a timeout that does not count time spent in prompts.
+async fn timed<T>(
+    limit: Duration,
+    p: &Prompter,
+    fut: impl Future<Output = T>,
+) -> anyhow::Result<T> {
+    let tick = Duration::from_millis(100);
+    let mut waited = Duration::ZERO;
+    tokio::pin!(fut);
+    loop {
+        tokio::select! {
+            r = &mut fut => return Ok(r),
+            _ = tokio::time::sleep(tick) => {
+                if !p.prompting.load(Ordering::SeqCst) {
+                    waited += tick;
+                    if waited >= limit {
+                        bail!("timed out after {} s", limit.as_secs());
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ----- host key verification -----------------------------------------------
+
+enum Refusal {
+    Mismatch(HostKeyMismatch),
+    Strict { fingerprint: String },
+    Declined,
+}
+
+struct ClientHandler {
+    host: String,
+    port: u16,
+    known_hosts: KnownHosts,
+    policy: HostKeyPolicy,
+    prompter: Prompter,
+    refusal: Arc<Mutex<Option<Refusal>>>,
+}
+
+impl ClientHandler {
+    fn refuse(&self, r: Refusal) {
+        if let Ok(mut slot) = self.refusal.lock() {
+            *slot = Some(r);
+        }
+    }
+}
+
+impl Handler for ClientHandler {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        server_key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let key = match server_key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
+            PublicKeyOrCertificate::Certificate(c) => PublicKey::new(c.public_key().clone(), ""),
+        };
+        let fingerprint = known_hosts::fingerprint(&key);
+        let algorithm = key.algorithm().as_str().to_string();
+        match self.known_hosts.check(&self.host, self.port, &key) {
+            HostKeyStatus::Trusted => Ok(true),
+            HostKeyStatus::Changed { file, line } => {
+                tracing::warn!(
+                    "host key for {}:{} does not match {}:{line}",
+                    self.host,
+                    self.port,
+                    file.display()
+                );
+                let in_own_file = file == self.known_hosts.own_file();
+                self.refuse(Refusal::Mismatch(HostKeyMismatch {
+                    host: self.host.clone(),
+                    port: self.port,
+                    algorithm,
+                    fingerprint,
+                    file,
+                    line,
+                    in_own_file,
+                }));
+                Ok(false)
+            }
+            HostKeyStatus::Unknown if self.policy == HostKeyPolicy::Strict => {
+                self.refuse(Refusal::Strict { fingerprint });
+                Ok(false)
+            }
+            HostKeyStatus::Unknown => {
+                let answer = self
+                    .prompter
+                    .ask(PromptKind::HostKey {
+                        host: self.host.clone(),
+                        port: self.port,
+                        algorithm,
+                        fingerprint,
+                    })
+                    .await;
+                match answer {
+                    PromptAnswer::TrustAndSave => {
+                        if let Err(e) = self.known_hosts.trust(&self.host, self.port, &key) {
+                            tracing::warn!("could not record host key: {e:#}");
+                        }
+                        Ok(true)
+                    }
+                    PromptAnswer::TrustOnce => Ok(true),
+                    _ => {
+                        self.refuse(Refusal::Declined);
+                        Ok(false)
+                    }
+                }
+            }
+        }
+    }
+
+    async fn auth_banner(
+        &mut self,
+        banner: &str,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        let text = banner.trim();
+        if !text.is_empty() {
+            self.prompter
+                .events
+                .send(ConnEvent::Banner(text.chars().take(4000).collect()));
+        }
+        Ok(())
+    }
+}
+
+// ----- connection -------------------------------------------------------------
+
+fn timeout_of(cfg: &SessionConfig) -> Duration {
+    if cfg.connect_timeout_secs == 0 {
+        DEFAULT_TIMEOUT
+    } else {
+        Duration::from_secs(cfg.connect_timeout_secs.into())
+    }
+}
+
+fn client_config(cfg: &SessionConfig) -> Arc<client::Config> {
+    Arc::new(client::Config {
+        keepalive_interval: (cfg.keepalive_secs > 0)
+            .then(|| Duration::from_secs(cfg.keepalive_secs.into())),
+        keepalive_max: 3,
+        inactivity_timeout: None,
+        nodelay: true,
+        ..Default::default()
+    })
+}
+
+/// Connects through every hop of the chain and authenticates on each.
+/// Earlier handles must stay alive: they carry the tunnels.
+async fn establish(
+    params: &SshParams,
+    prompter: &Prompter,
+) -> anyhow::Result<Vec<Handle<ClientHandler>>> {
+    let events = &prompter.events;
+    let hops = params.chain.len();
+    let mut handles: Vec<Handle<ClientHandler>> = Vec::with_capacity(hops);
+    for (i, cfg) in params.chain.iter().enumerate() {
+        let endpoint = cfg.endpoint();
+        let hop = if hops > 1 {
+            format!(" (hop {}/{hops})", i + 1)
+        } else {
+            String::new()
+        };
+        events.state(ConnState::Connecting(format!(
+            "Connecting to {}:{}{hop}…",
+            cfg.host, cfg.port
+        )));
+        let limit = timeout_of(cfg);
+        let refusal = Arc::new(Mutex::new(None));
+        let handler = ClientHandler {
+            host: cfg.host.clone(),
+            port: cfg.port,
+            known_hosts: params.known_hosts.clone(),
+            policy: params.policy,
+            prompter: prompter.clone(),
+            refusal: refusal.clone(),
+        };
+        let config = client_config(cfg);
+        let connected = if let Some(prev) = handles.last() {
+            let channel = timed(
+                limit,
+                prompter,
+                prev.channel_open_direct_tcpip(cfg.host.clone(), cfg.port.into(), "127.0.0.1", 0),
+            )
+            .await?
+            .map_err(|e| {
+                anyhow!(
+                    "the jump host could not reach {}:{}: {e}",
+                    cfg.host,
+                    cfg.port
+                )
+            })?;
+            timed(
+                limit,
+                prompter,
+                client::connect_stream(config, channel.into_stream(), handler),
+            )
+            .await?
+        } else {
+            let proxy_password = proxy_password(cfg, prompter, &params.secrets).await?;
+            let reached = timed(
+                limit,
+                prompter,
+                proxy::connect(
+                    &cfg.proxy,
+                    proxy_password.as_ref().map(|(_, p, _)| p.as_str()),
+                    &cfg.host,
+                    cfg.port,
+                ),
+            )
+            .await
+            .with_context(|| format!("could not reach {}:{}", cfg.host, cfg.port))?;
+            if let Some((slot, p, remember)) = &proxy_password {
+                match &reached {
+                    Ok(_) => {
+                        slot.accepted(&params.secrets, &prompter.events, p, *remember)
+                            .await
+                    }
+                    Err(_) => slot.rejected(&params.secrets),
+                }
+            }
+            let tcp =
+                reached.with_context(|| format!("could not reach {}:{}", cfg.host, cfg.port))?;
+            timed(
+                limit,
+                prompter,
+                client::connect_stream(config, tcp, handler),
+            )
+            .await?
+        };
+        let mut handle = match connected {
+            Ok(h) => h,
+            Err(e) => {
+                let refused = refusal.lock().ok().and_then(|mut r| r.take());
+                return Err(match refused {
+                    Some(Refusal::Mismatch(m)) => {
+                        let msg = format!(
+                            "The host key of {}:{} has CHANGED ({} {}). This can mean someone is \
+                             intercepting the connection. Connection refused.",
+                            m.host, m.port, m.algorithm, m.fingerprint
+                        );
+                        events.send(ConnEvent::HostKeyMismatch(m));
+                        anyhow!(msg)
+                    }
+                    Some(Refusal::Strict { fingerprint }) => anyhow!(
+                        "{}:{} is not in known_hosts and the host key policy is strict \
+                         (offered key {fingerprint})",
+                        cfg.host,
+                        cfg.port
+                    ),
+                    Some(Refusal::Declined) => {
+                        anyhow!("host key not trusted; connection cancelled")
+                    }
+                    None => anyhow!("SSH handshake with {}:{} failed: {e}", cfg.host, cfg.port),
+                });
+            }
+        };
+        events.state(ConnState::Connecting(format!(
+            "Authenticating {endpoint}{hop}…"
+        )));
+        authenticate(&mut handle, cfg, prompter, &params.secrets).await?;
+        tracing::info!("authenticated to {endpoint}");
+        handles.push(handle);
+    }
+    Ok(handles)
+}
+
+/// The proxy password (if the proxy needs one), with what to do once the
+/// proxy has accepted it.
+async fn proxy_password(
+    cfg: &SessionConfig,
+    prompter: &Prompter,
+    secrets: &Secrets,
+) -> anyhow::Result<Option<(Slot, Zeroizing<String>, Option<bool>)>> {
+    if cfg.proxy.kind == ProxyKind::None || cfg.proxy.username.is_empty() {
+        return Ok(None);
+    }
+    let key = format!(
+        "proxy:{}@{}:{}",
+        cfg.proxy.username, cfg.proxy.host, cfg.proxy.port
+    );
+    let slot = Slot::new(key, cfg, SecretKind::ProxyPassword);
+    let (p, remember) = prompter
+        .obtain(
+            &slot,
+            secrets,
+            "Proxy password",
+            format!(
+                "Password for {} on proxy {}:{}",
+                cfg.proxy.username, cfg.proxy.host, cfg.proxy.port
+            ),
+            false,
+        )
+        .await
+        .ok_or_else(|| anyhow!("cancelled"))?;
+    Ok(Some((slot, p, remember)))
+}
+
+// ----- authentication ---------------------------------------------------------
+
+enum Outcome {
+    Success,
+    Failed(MethodSet),
+}
+
+fn method_names(m: &MethodSet) -> String {
+    let names: Vec<&str> = m.iter().map(<&'static str>::from).collect();
+    if names.is_empty() {
+        "none".into()
+    } else {
+        names.join(", ")
+    }
+}
+
+async fn authenticate(
+    h: &mut Handle<ClientHandler>,
+    cfg: &SessionConfig,
+    p: &Prompter,
+    secrets: &Secrets,
+) -> anyhow::Result<()> {
+    if cfg.username.trim().is_empty() {
+        bail!(
+            "no user name is set for {}; edit the session and enter one",
+            cfg.host
+        );
+    }
+    let first = match cfg.auth {
+        AuthMethod::Password => auth_password(h, cfg, p, secrets).await?,
+        AuthMethod::PublicKey => auth_key(h, cfg, p, secrets).await?,
+        AuthMethod::Agent => auth_agent(h, cfg).await?,
+        AuthMethod::KeyboardInteractive => auth_keyboard(h, cfg, p).await?,
+    };
+    let remaining = match first {
+        Outcome::Success => return Ok(()),
+        Outcome::Failed(r) => r,
+    };
+    // Like OpenSSH, continue with the interactive methods the server still
+    // offers (also covers two-factor setups: key first, then a code).
+    let fallback = if cfg.auth != AuthMethod::KeyboardInteractive
+        && remaining.contains(&MethodKind::KeyboardInteractive)
+    {
+        Some(auth_keyboard(h, cfg, p).await?)
+    } else if cfg.auth != AuthMethod::Password && remaining.contains(&MethodKind::Password) {
+        Some(auth_password(h, cfg, p, secrets).await?)
+    } else {
+        None
+    };
+    match fallback {
+        Some(Outcome::Success) => Ok(()),
+        Some(Outcome::Failed(r)) => bail!(
+            "permission denied for {}@{} (server accepts: {})",
+            cfg.username,
+            cfg.host,
+            method_names(&r)
+        ),
+        None => bail!(
+            "permission denied for {}@{} using {} (server accepts: {})",
+            cfg.username,
+            cfg.host,
+            cfg.auth.label().to_lowercase(),
+            method_names(&remaining)
+        ),
+    }
+}
+
+async fn auth_password(
+    h: &mut Handle<ClientHandler>,
+    cfg: &SessionConfig,
+    p: &Prompter,
+    secrets: &Secrets,
+) -> anyhow::Result<Outcome> {
+    let key = format!("pw:{}@{}:{}", cfg.username, cfg.host, cfg.port);
+    let slot = Slot::new(key, cfg, SecretKind::Password);
+    for attempt in 0..MAX_SECRET_ATTEMPTS {
+        let (password, remember) = p
+            .obtain(
+                &slot,
+                secrets,
+                "Password",
+                format!("Password for {}@{}", cfg.username, cfg.host),
+                attempt > 0,
+            )
+            .await
+            .ok_or_else(|| anyhow!("authentication cancelled"))?;
+        let result = h
+            .authenticate_password(cfg.username.clone(), password.as_str())
+            .await?;
+        match result {
+            client::AuthResult::Success => {
+                slot.accepted(secrets, &p.events, &password, remember).await;
+                return Ok(Outcome::Success);
+            }
+            client::AuthResult::Failure {
+                remaining_methods, ..
+            } => {
+                slot.rejected(secrets);
+                if !remaining_methods.contains(&MethodKind::Password) {
+                    return Ok(Outcome::Failed(remaining_methods));
+                }
+            }
+        }
+    }
+    bail!("permission denied: wrong password ({MAX_SECRET_ATTEMPTS} attempts)")
+}
+
+fn expand_home(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
+        if let Some(d) = directories::BaseDirs::new() {
+            return d.home_dir().join(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn default_key_files() -> Vec<PathBuf> {
+    let Some(d) = directories::BaseDirs::new() else {
+        return Vec::new();
+    };
+    let ssh = d.home_dir().join(".ssh");
+    ["id_ed25519", "id_ecdsa", "id_rsa"]
+        .iter()
+        .map(|n| ssh.join(n))
+        .filter(|p| p.is_file())
+        .collect()
+}
+
+/// Loads a private key, asking for its passphrase if it is encrypted (or
+/// using the one saved for the session).
+async fn load_key(
+    path: &Path,
+    cfg: &SessionConfig,
+    p: &Prompter,
+    secrets: &Secrets,
+) -> anyhow::Result<PrivateKey> {
+    match russh::keys::load_secret_key(path, None) {
+        Ok(k) => return Ok(k),
+        Err(russh::keys::Error::KeyIsEncrypted) => {}
+        Err(e) => bail!("could not read private key {}: {e}", path.display()),
+    }
+    let slot = Slot::new(
+        format!("key:{}", path.display()),
+        cfg,
+        SecretKind::Passphrase,
+    );
+    for attempt in 0..MAX_SECRET_ATTEMPTS {
+        let (pass, remember) = p
+            .obtain(
+                &slot,
+                secrets,
+                "Key passphrase",
+                format!("Passphrase for key {}", path.display()),
+                attempt > 0,
+            )
+            .await
+            .ok_or_else(|| anyhow!("authentication cancelled"))?;
+        match russh::keys::load_secret_key(path, Some(pass.as_str())) {
+            Ok(k) => {
+                slot.accepted(secrets, &p.events, &pass, remember).await;
+                return Ok(k);
+            }
+            Err(_) => slot.rejected(secrets),
+        }
+    }
+    bail!(
+        "wrong passphrase for {} ({MAX_SECRET_ATTEMPTS} attempts)",
+        path.display()
+    )
+}
+
+async fn rsa_hash(
+    h: &Handle<ClientHandler>,
+    key: &PublicKey,
+) -> anyhow::Result<Option<russh::keys::HashAlg>> {
+    if key.algorithm().is_rsa() {
+        Ok(h.best_supported_rsa_hash().await?.flatten())
+    } else {
+        Ok(None)
+    }
+}
+
+async fn auth_key(
+    h: &mut Handle<ClientHandler>,
+    cfg: &SessionConfig,
+    p: &Prompter,
+    secrets: &Secrets,
+) -> anyhow::Result<Outcome> {
+    let files = match &cfg.private_key_path {
+        Some(path) if !path.as_os_str().is_empty() => vec![expand_home(path)],
+        _ => default_key_files(),
+    };
+    if files.is_empty() {
+        bail!("no private key file is set for this session and none was found in ~/.ssh");
+    }
+    let mut remaining = MethodSet::empty();
+    for file in files {
+        let key = load_key(&file, cfg, p, secrets).await?;
+        let hash = rsa_hash(h, key.public_key()).await?;
+        let result = h
+            .authenticate_publickey(
+                cfg.username.clone(),
+                PrivateKeyWithHashAlg::new(Arc::new(key), hash),
+            )
+            .await?;
+        match result {
+            client::AuthResult::Success => return Ok(Outcome::Success),
+            client::AuthResult::Failure {
+                remaining_methods, ..
+            } => {
+                let more = remaining_methods.contains(&MethodKind::PublicKey);
+                remaining = remaining_methods;
+                if !more {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(Outcome::Failed(remaining))
+}
+
+type DynAgent = russh::keys::agent::client::AgentClient<
+    Box<dyn russh::keys::agent::client::AgentStream + Send + Unpin + 'static>,
+>;
+
+async fn connect_agent() -> anyhow::Result<DynAgent> {
+    use russh::keys::agent::client::AgentClient;
+    #[cfg(unix)]
+    {
+        Ok(AgentClient::connect_env()
+            .await
+            .context("no SSH agent found (SSH_AUTH_SOCK is not set or not reachable)")?
+            .dynamic())
+    }
+    #[cfg(windows)]
+    {
+        match AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
+            Ok(a) => Ok(a.dynamic()),
+            Err(_) => Ok(AgentClient::connect_pageant()
+                .await
+                .context(
+                    "no SSH agent found (neither the OpenSSH agent service nor Pageant is running)",
+                )?
+                .dynamic()),
+        }
+    }
+}
+
+async fn auth_agent(h: &mut Handle<ClientHandler>, cfg: &SessionConfig) -> anyhow::Result<Outcome> {
+    let mut agent = connect_agent().await?;
+    let identities = agent
+        .request_identities()
+        .await
+        .context("the SSH agent did not list its keys")?;
+    if identities.is_empty() {
+        bail!("the SSH agent holds no keys");
+    }
+    let mut remaining = MethodSet::empty();
+    for id in identities {
+        let public = id.public_key().into_owned();
+        let hash = rsa_hash(h, &public).await?;
+        match h
+            .authenticate_publickey_with(cfg.username.clone(), public, hash, &mut agent)
+            .await
+        {
+            Ok(client::AuthResult::Success) => return Ok(Outcome::Success),
+            Ok(client::AuthResult::Failure {
+                remaining_methods, ..
+            }) => {
+                let more = remaining_methods.contains(&MethodKind::PublicKey);
+                remaining = remaining_methods;
+                if !more {
+                    break;
+                }
+            }
+            Err(e) => tracing::warn!("agent key was not usable: {e}"),
+        }
+    }
+    Ok(Outcome::Failed(remaining))
+}
+
+async fn auth_keyboard(
+    h: &mut Handle<ClientHandler>,
+    cfg: &SessionConfig,
+    p: &Prompter,
+) -> anyhow::Result<Outcome> {
+    let mut response = h
+        .authenticate_keyboard_interactive_start(cfg.username.clone(), None::<String>)
+        .await?;
+    for _round in 0..16 {
+        match response {
+            KeyboardInteractiveAuthResponse::Success => return Ok(Outcome::Success),
+            KeyboardInteractiveAuthResponse::Failure {
+                remaining_methods, ..
+            } => return Ok(Outcome::Failed(remaining_methods)),
+            KeyboardInteractiveAuthResponse::InfoRequest {
+                name,
+                instructions,
+                prompts,
+            } => {
+                let answers: Vec<String> = if prompts.is_empty() {
+                    Vec::new()
+                } else {
+                    let title = if name.trim().is_empty() {
+                        format!("Login to {}@{}", cfg.username, cfg.host)
+                    } else {
+                        name
+                    };
+                    let kind = PromptKind::KeyboardInteractive {
+                        title,
+                        instructions,
+                        prompts: prompts.into_iter().map(|q| (q.prompt, q.echo)).collect(),
+                    };
+                    match p.ask(kind).await {
+                        PromptAnswer::Values(v) => v.iter().map(|s| s.to_string()).collect(),
+                        _ => bail!("authentication cancelled"),
+                    }
+                };
+                response = h.authenticate_keyboard_interactive_respond(answers).await?;
+            }
+        }
+    }
+    bail!("the server kept asking keyboard-interactive questions; giving up")
+}
+
+// ----- interactive shell -----------------------------------------------------
+
+/// Quotes `s` for a POSIX shell. A leading `~/` stays unquoted so it expands.
+pub fn shell_quote_path(s: &str) -> String {
+    let q = |t: &str| format!("'{}'", t.replace('\'', r"'\''"));
+    if s == "~" {
+        "~".into()
+    } else if let Some(rest) = s.strip_prefix("~/") {
+        format!("~/{}", q(rest))
+    } else {
+        q(s)
+    }
+}
+
+/// Commands typed into the shell right after it starts.
+pub fn startup_input(cfg: &SessionConfig) -> String {
+    let mut init = String::new();
+    let dir = cfg.remote_directory.trim();
+    if !dir.is_empty() {
+        init.push_str(&format!("cd {}\n", shell_quote_path(dir)));
+    }
+    let cmd = cfg.startup_command.trim();
+    if !cmd.is_empty() {
+        init.push_str(cmd);
+        init.push('\n');
+    }
+    init
+}
+
+/// Drains commands until the UI closes the session; remembers resizes.
+async fn wait_for_close(rx: &mut UnboundedReceiver<ConnCommand>, size: &mut GridSize) {
+    loop {
+        match rx.recv().await {
+            Some(ConnCommand::Resize(s)) => *size = s,
+            Some(ConnCommand::Input(_)) | Some(ConnCommand::OpenSftp) => {}
+            Some(ConnCommand::Close) | None => return,
+        }
+    }
+}
+
+/// Longest wait for the SFTP subsystem to start.
+const SFTP_START_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Opens the SFTP subsystem on a new channel of the existing transport.
+async fn open_sftp(handle: &Handle<ClientHandler>) -> anyhow::Result<Sftp> {
+    let start = async {
+        let channel = handle
+            .channel_open_session()
+            .await
+            .context("the server refused a channel for SFTP")?;
+        channel
+            .request_subsystem(true, "sftp")
+            .await
+            .context("the server does not offer SFTP")?;
+        let sftp = russh_sftp::client::SftpSession::new(channel.into_stream())
+            .await
+            .map_err(|e| anyhow!("SFTP did not start: {e}"))?;
+        anyhow::Ok(Arc::new(sftp))
+    };
+    tokio::time::timeout(SFTP_START_TIMEOUT, start)
+        .await
+        .map_err(|_| anyhow!("the server did not start SFTP (is the sftp subsystem enabled?)"))?
+}
+
+async fn send_sftp(handle: &Handle<ClientHandler>, events: &ConnSender) {
+    let r = open_sftp(handle).await.map_err(|e| {
+        tracing::info!("sftp: {e:#}");
+        format!("{e:#}")
+    });
+    events.send(ConnEvent::Sftp(r.map(crate::sftp::Remote::Sftp)));
+}
+
+/// A connection used only for file transfer: no shell, SFTP is required.
+async fn sftp_only(
+    handle: &Handle<ClientHandler>,
+    events: &ConnSender,
+    rx: &mut UnboundedReceiver<ConnCommand>,
+) -> anyhow::Result<()> {
+    let sftp = open_sftp(handle).await?;
+    events.send(ConnEvent::Sftp(Ok(crate::sftp::Remote::Sftp(sftp))));
+    events.state(ConnState::Connected);
+    let mut check = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        tokio::select! {
+            cmd = rx.recv() => match cmd {
+                Some(ConnCommand::OpenSftp) => send_sftp(handle, events).await,
+                Some(ConnCommand::Input(_)) | Some(ConnCommand::Resize(_)) => {}
+                Some(ConnCommand::Close) | None => {
+                    let _ = handle
+                        .disconnect(Disconnect::ByApplication, "closed by user", "en")
+                        .await;
+                    return Ok(());
+                }
+            },
+            _ = check.tick() => {
+                if handle.is_closed() {
+                    bail!("connection lost");
+                }
+            }
+        }
+    }
+}
+
+async fn session(
+    params: SshParams,
+    term: SharedTerm,
+    events: &ConnSender,
+    mut rx: UnboundedReceiver<ConnCommand>,
+) -> anyhow::Result<()> {
+    let prompter = Prompter {
+        events: events.clone(),
+        prompting: Arc::default(),
+    };
+    let mut size = params.size;
+    let handles = tokio::select! {
+        r = establish(&params, &prompter) => r?,
+        _ = wait_for_close(&mut rx, &mut size) => return Ok(()),
+    };
+    let handle = handles.last().ok_or_else(|| anyhow!("no connection"))?;
+    let target = params.chain.last().ok_or_else(|| anyhow!("no target"))?;
+
+    if !params.shell {
+        return sftp_only(handle, events, &mut rx).await;
+    }
+
+    let mut channel = handle
+        .channel_open_session()
+        .await
+        .context("the server refused to open a session channel")?;
+    let term_type = if target.terminal_type.trim().is_empty() {
+        "xterm-256color"
+    } else {
+        target.terminal_type.trim()
+    };
+    channel
+        .request_pty(
+            true,
+            term_type,
+            size.cols.into(),
+            size.rows.into(),
+            0,
+            0,
+            &[],
+        )
+        .await
+        .context("could not allocate a terminal on the server")?;
+    channel
+        .request_shell(true)
+        .await
+        .context("the server refused to start a shell")?;
+    events.state(ConnState::Connected);
+
+    let init = startup_input(target);
+    if !init.is_empty() {
+        channel.data(init.as_bytes()).await?;
+    }
+    if params.open_sftp {
+        send_sftp(handle, events).await;
+    }
+
+    let mut feeder = Feeder::default();
+    let mut closed_by_server = false;
+    let mut exit_status = None;
+    loop {
+        let sync_pending = feeder.sync_pending();
+        tokio::select! {
+            msg = channel.wait() => match msg {
+                Some(ChannelMsg::Data { data }) => {
+                    feeder.feed(&term, &data);
+                    crate::terminal::logging::log_output(&params.log, &data);
+                    events.repaint();
+                }
+                Some(ChannelMsg::ExtendedData { data, .. }) => {
+                    feeder.feed(&term, &data);
+                    crate::terminal::logging::log_output(&params.log, &data);
+                    events.repaint();
+                }
+                Some(ChannelMsg::ExitStatus { exit_status: s }) => exit_status = Some(s),
+                Some(ChannelMsg::Close) => {
+                    closed_by_server = true;
+                    break;
+                }
+                Some(_) => {}
+                None => break,
+            },
+            cmd = rx.recv() => match cmd {
+                Some(ConnCommand::Input(bytes)) => channel.data(&bytes[..]).await?,
+                Some(ConnCommand::Resize(s)) => {
+                    channel.window_change(s.cols.into(), s.rows.into(), 0, 0).await?;
+                }
+                Some(ConnCommand::OpenSftp) => send_sftp(handle, events).await,
+                Some(ConnCommand::Close) | None => {
+                    let _ = channel.close().await;
+                    let _ = handle
+                        .disconnect(Disconnect::ByApplication, "closed by user", "en")
+                        .await;
+                    return Ok(());
+                }
+            },
+            _ = tokio::time::sleep(SYNC_FLUSH), if sync_pending => {
+                feeder.flush_sync(&term);
+                events.repaint();
+            }
+        }
+    }
+    if feeder.sync_pending() {
+        feeder.flush_sync(&term);
+    }
+    let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
+    if closed_by_server || exit_status.is_some() {
+        match exit_status {
+            Some(s) if s != 0 => tracing::info!("remote shell exited with status {s}"),
+            _ => {}
+        }
+        Ok(())
+    } else {
+        bail!("connection lost")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quoting_keeps_tilde_expansion() {
+        assert_eq!(shell_quote_path("/var/www"), "'/var/www'");
+        assert_eq!(shell_quote_path("~"), "~");
+        assert_eq!(shell_quote_path("~/my dir"), "~/'my dir'");
+        assert_eq!(shell_quote_path("it's"), r"'it'\''s'");
+    }
+
+    #[test]
+    fn startup_input_combines_dir_and_command() {
+        let mut s = SessionConfig::new("x", crate::core::session::Protocol::Ssh);
+        assert_eq!(startup_input(&s), "");
+        s.remote_directory = "/srv".into();
+        s.startup_command = "uptime".into();
+        assert_eq!(startup_input(&s), "cd '/srv'\nuptime\n");
+    }
+}

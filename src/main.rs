@@ -1,0 +1,114 @@
+// Hide the console window for release builds on Windows.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use anyhow::{anyhow, Result};
+use nexterm::app::{Bootstrap, NexTermApp};
+use nexterm::utils::paths::AppPaths;
+
+fn main() -> Result<()> {
+    if let Some(code) = command_line() {
+        std::process::exit(code);
+    }
+    let _ = nexterm::STARTED.set(std::time::Instant::now());
+    init_logging();
+
+    let paths = AppPaths::discover()?;
+    tracing::info!(config = %paths.config_dir.display(), "starting NexTerm {}", nexterm::APP_VERSION);
+
+    let boot = Bootstrap::load(paths);
+    let [w, h] = boot.state.window.unwrap_or([1280.0, 800.0]);
+
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title(nexterm::APP_NAME)
+            .with_app_id("nexterm")
+            .with_inner_size([w.clamp(760.0, 7680.0), h.clamp(480.0, 4320.0)])
+            .with_min_inner_size([760.0, 480.0])
+            .with_icon(nexterm::ui::icon::app_icon()),
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        nexterm::APP_NAME,
+        options,
+        Box::new(move |cc| Ok(Box::new(NexTermApp::new(cc, boot)))),
+    )
+    .map_err(|e| anyhow!("failed to start the user interface: {e}"))
+}
+
+/// Handles the command-line options that print something and exit. Returns
+/// the exit code then, or `None` to start the user interface. Any other
+/// argument (desktop launchers may pass some) is ignored.
+fn command_line() -> Option<i32> {
+    let arg = std::env::args().nth(1)?;
+    let out = match arg.as_str() {
+        "-V" | "--version" => format!("{} {}", nexterm::APP_NAME, nexterm::APP_VERSION),
+        "-h" | "--help" => format!(
+            "{name} {ver} - SSH, SFTP and FTP client\n\n\
+             Usage: nexterm [OPTION]\n\n\
+             Options:\n  \
+             -h, --help     show this help and exit\n  \
+             -V, --version  show the version and exit\n      \
+             --paths    show where settings and data are stored\n\n\
+             Environment:\n  \
+             NEXTERM_LOG    log level: error, warn, info (default), debug, trace",
+            name = nexterm::APP_NAME,
+            ver = nexterm::APP_VERSION,
+        ),
+        "--paths" => match AppPaths::discover() {
+            Ok(p) => format!(
+                "config:   {}\ndata:     {}\nportable: {}",
+                p.config_dir.display(),
+                p.data_dir.display(),
+                p.portable
+            ),
+            Err(e) => {
+                console::attach();
+                eprintln!("nexterm: {e}");
+                return Some(1);
+            }
+        },
+        _ => return None,
+    };
+    console::attach();
+    println!("{out}");
+    Some(0)
+}
+
+#[cfg(windows)]
+mod console {
+    /// The release exe is a GUI program, which Windows starts without a
+    /// console. When it is run from a terminal and its output is not
+    /// redirected, attach to that terminal so `--version` and friends show.
+    pub fn attach() {
+        use windows_sys::Win32::System::Console::{
+            AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE,
+        };
+        // SAFETY: plain Win32 calls; no pointers are passed.
+        unsafe {
+            if GetStdHandle(STD_OUTPUT_HANDLE).is_null() {
+                AttachConsole(ATTACH_PARENT_PROCESS);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod console {
+    pub fn attach() {}
+}
+
+/// Logging goes to stderr. The level is taken from `NEXTERM_LOG`
+/// (`error`, `warn`, `info`, `debug`, `trace`), default `info`.
+/// Secrets are never passed to tracing macros anywhere in the code base.
+fn init_logging() {
+    let level = std::env::var("NEXTERM_LOG")
+        .ok()
+        .and_then(|v| v.parse::<tracing::Level>().ok())
+        .unwrap_or(tracing::Level::INFO);
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_target(false)
+        .try_init();
+}

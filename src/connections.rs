@@ -1,0 +1,581 @@
+//! Live connections of the app: starting, polling and cleaning up the
+//! terminal of each tab. Kept apart from `app.rs` so the UI shell stays
+//! readable; everything here runs on the UI thread and only hands work to
+//! the network runtime.
+
+use crate::app::NexTermApp;
+use crate::core::event::Level;
+use crate::core::session::{Protocol, SessionConfig};
+use crate::core::workspace::TabKind;
+use crate::ssh::client::{self, SshParams};
+use crate::terminal::emulator::Feeder;
+use crate::terminal::local;
+use crate::terminal::session::{ConnState, TerminalSession};
+use crate::ui::file_manager::FileManager;
+use std::collections::HashSet;
+use uuid::Uuid;
+
+/// Longest jump-host chain followed.
+const MAX_HOPS: usize = 8;
+
+/// Can a session of this protocol be connected in this build?
+pub fn can_connect(p: Protocol) -> bool {
+    matches!(
+        p,
+        Protocol::Ssh
+            | Protocol::Sftp
+            | Protocol::LocalShell
+            | Protocol::Ftp
+            | Protocol::FtpsExplicit
+            | Protocol::FtpsImplicit
+    )
+}
+
+impl NexTermApp {
+    fn new_terminal(&self) -> TerminalSession {
+        let scrollback = self.settings.terminal.scrollback_lines as usize;
+        TerminalSession::new(Some(self.egui_ctx.clone()), scrollback)
+    }
+
+    /// Number of terminals that are connecting or connected.
+    pub fn open_connection_count(&self) -> usize {
+        self.terminals
+            .values()
+            .filter(|t| t.state.is_open())
+            .count()
+    }
+
+    /// Jump hosts (outermost first) followed by the session itself.
+    pub fn resolve_chain(&self, id: Uuid) -> Result<Vec<SessionConfig>, String> {
+        let mut chain = Vec::new();
+        let mut seen = HashSet::new();
+        let mut current = Some(id);
+        while let Some(cur) = current {
+            if !seen.insert(cur) {
+                return Err("the jump-host settings form a loop".into());
+            }
+            let s = self
+                .sessions
+                .get(cur)
+                .ok_or("a jump host of this session no longer exists")?;
+            if cur != id && !s.protocol.is_ssh_based() {
+                return Err(format!("jump host “{}” is not an SSH session", s.name));
+            }
+            chain.push(s.clone());
+            if chain.len() > MAX_HOPS {
+                return Err(format!("more than {MAX_HOPS} jump hosts"));
+            }
+            current = s.jump_host;
+        }
+        chain.reverse();
+        Ok(chain)
+    }
+
+    /// Opens a new tab with a local shell.
+    pub fn open_local_shell(&mut self) {
+        let idx = self.workspace.push(TabKind::LocalShell);
+        if let Some(tab_id) = self.workspace.tabs().get(idx).map(|t| t.id) {
+            self.connect_tab(tab_id);
+        }
+    }
+
+    fn within_session_limit(&mut self, tab_id: u64) -> bool {
+        let max = self.settings.performance.max_active_sessions as usize;
+        let open = self
+            .terminals
+            .iter()
+            .filter(|(id, t)| **id != tab_id && t.state.is_open())
+            .count();
+        if max > 0 && open >= max {
+            self.toasts.push(
+                Level::Warning,
+                format!("{max} connections are already open (limit set in Settings › Performance)"),
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Connects the terminal of `tab_id`, or reconnects it (keeping the
+    /// scrollback of an SSH terminal). If the session's saved passwords are
+    /// in the locked vault, the unlock dialog comes first.
+    pub fn connect_tab(&mut self, tab_id: u64) {
+        let session = self
+            .workspace
+            .tabs()
+            .iter()
+            .find(|t| t.id == tab_id)
+            .and_then(|t| match t.kind {
+                TabKind::Session(id) => Some(id),
+                _ => None,
+            });
+        if session.is_some_and(|id| self.needs_vault_unlock(id)) {
+            self.request_unlock_for(tab_id);
+            return;
+        }
+        self.connect_tab_unchecked(tab_id);
+    }
+
+    /// [`connect_tab`](Self::connect_tab) without the vault check.
+    pub fn connect_tab_unchecked(&mut self, tab_id: u64) {
+        let Some(tab) = self
+            .workspace
+            .tabs()
+            .iter()
+            .find(|t| t.id == tab_id)
+            .cloned()
+        else {
+            return;
+        };
+        if !self.within_session_limit(tab_id) {
+            return;
+        }
+        match tab.kind {
+            TabKind::LocalShell => self.start_local(tab_id),
+            TabKind::Session(id) => {
+                let Some(cfg) = self.sessions.get(id).cloned() else {
+                    return;
+                };
+                match cfg.protocol {
+                    Protocol::Ssh => self.start_ssh(tab_id, id, true),
+                    Protocol::LocalShell => self.start_local(tab_id),
+                    Protocol::Sftp => self.start_ssh(tab_id, id, false),
+                    Protocol::Ftp | Protocol::FtpsExplicit | Protocol::FtpsImplicit => {
+                        self.start_ftp(tab_id, cfg)
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn start_local(&mut self, tab_id: u64) {
+        // A restarted shell gets a fresh terminal: the old PTY may still
+        // report its exit through the old terminal's listener.
+        let mut sess = self.new_terminal();
+        let _ = sess.begin_connection();
+        if let Err(e) = local::start(&mut sess) {
+            tracing::warn!("local shell failed to start: {e:#}");
+            sess.state = ConnState::Closed {
+                error: Some(format!("could not start the local shell: {e:#}")),
+            };
+        }
+        self.terminals.insert(tab_id, sess);
+    }
+
+    /// Credential store new connections may use (per Settings › Security).
+    fn secret_store(&self) -> Option<std::sync::Arc<dyn crate::security::SecretBackend>> {
+        self.credentials.backend(self.settings.security.credentials)
+    }
+
+    /// Remote start folder of a session's file manager.
+    fn remote_start_dir(&self, id: Uuid) -> String {
+        self.sessions
+            .get(id)
+            .map(|s| s.remote_directory.trim().to_string())
+            .filter(|d| !d.is_empty())
+            .or_else(|| {
+                let d = self.settings.sftp.default_remote_dir.trim();
+                (!d.is_empty()).then(|| d.to_string())
+            })
+            .unwrap_or_else(|| ".".into())
+    }
+
+    /// FTP / FTPS: a file-manager-only tab whose connection task logs in
+    /// and hands the file manager an FTP client.
+    fn start_ftp(&mut self, tab_id: u64, cfg: SessionConfig) {
+        let store = self.secret_store();
+        if !self.file_managers.contains_key(&tab_id) {
+            let fm = FileManager::new(
+                &self.settings.sftp,
+                self.remote_start_dir(cfg.id),
+                true,
+                self.egui_ctx.clone(),
+            );
+            self.file_managers.insert(tab_id, fm);
+        }
+        if !self.terminals.contains_key(&tab_id) {
+            let s = self.new_terminal();
+            self.terminals.insert(tab_id, s);
+        }
+        let sess = self
+            .terminals
+            .get_mut(&tab_id)
+            .expect("terminal present (inserted above)");
+        if let Ok(mut c) = sess.secrets.lock() {
+            c.store = store;
+        }
+        let events = sess.begin_connection();
+        let params = crate::ftp::session::FtpParams {
+            session: cfg.clone(),
+            secrets: sess.secrets.clone(),
+            extra_roots: Vec::new(),
+        };
+        let tx = crate::ftp::session::spawn(crate::ssh::runtime().handle(), params, events);
+        sess.attach_task(tx);
+        sess.sftp_pending = true;
+        sess.sftp_error = None;
+        self.sessions.mark_connected(cfg.id);
+        self.state.push_recent(cfg.id);
+        self.mark_state_dirty();
+    }
+
+    /// `shell`: open an interactive shell (SSH) or only SFTP (SFTP sessions).
+    fn start_ssh(&mut self, tab_id: u64, id: Uuid, shell: bool) {
+        if !self.file_managers.contains_key(&tab_id) {
+            let remote_start = self.remote_start_dir(id);
+            let fm = FileManager::new(
+                &self.settings.sftp,
+                remote_start,
+                !shell || self.settings.sftp.open_with_ssh,
+                self.egui_ctx.clone(),
+            );
+            self.file_managers.insert(tab_id, fm);
+        }
+        let open_sftp = !shell || self.settings.sftp.open_with_ssh || self.sftp_visible(tab_id);
+        let chain = match self.resolve_chain(id) {
+            Ok(c) => c,
+            Err(e) => {
+                self.toasts
+                    .push(Level::Error, format!("Cannot connect: {e}"));
+                return;
+            }
+        };
+        let params_base = (self.known_hosts.clone(), self.settings.ssh.host_key_policy);
+        let store = self.secret_store();
+        let fresh = !self.terminals.contains_key(&tab_id);
+        let sess = if fresh {
+            let s = self.new_terminal();
+            self.terminals.entry(tab_id).or_insert(s)
+        } else {
+            self.terminals
+                .get_mut(&tab_id)
+                .expect("terminal present (checked above)")
+        };
+        if !fresh {
+            let mut feeder = Feeder::default();
+            feeder.feed(&sess.term, b"\r\n\x1b[2m--- reconnecting ---\x1b[0m\r\n");
+        }
+        if let Ok(mut c) = sess.secrets.lock() {
+            c.store = store;
+        }
+        let events = sess.begin_connection();
+        let params = SshParams {
+            chain,
+            known_hosts: params_base.0,
+            policy: params_base.1,
+            size: sess.size,
+            secrets: sess.secrets.clone(),
+            shell,
+            open_sftp,
+            log: sess.log.clone(),
+        };
+        let tx = client::spawn(
+            crate::ssh::runtime().handle(),
+            params,
+            sess.term.clone(),
+            events,
+        );
+        sess.attach_ssh(tx);
+        sess.sftp_pending = open_sftp;
+        sess.focus_requested = true;
+        self.sessions.mark_connected(id);
+        self.state.push_recent(id);
+        self.mark_state_dirty();
+    }
+
+    pub fn disconnect_tab(&mut self, tab_id: u64) {
+        if let Some(t) = self.terminals.get_mut(&tab_id) {
+            t.disconnect();
+        }
+    }
+
+    /// Removes the known_hosts entry that caused a mismatch, then reconnects
+    /// so the user is shown the new key and decides again.
+    pub fn forget_host_key_and_reconnect(&mut self, tab_id: u64) {
+        let Some(m) = self.terminals.get(&tab_id).and_then(|t| t.mismatch.clone()) else {
+            return;
+        };
+        if !m.in_own_file {
+            return;
+        }
+        match self.known_hosts.forget(&m.host, m.port) {
+            Ok(n) => {
+                tracing::info!(
+                    "removed {n} known_hosts entr(y/ies) for {}:{}",
+                    m.host,
+                    m.port
+                );
+                self.connect_tab(tab_id);
+            }
+            Err(e) => self
+                .toasts
+                .push(Level::Error, format!("Could not update known_hosts: {e:#}")),
+        }
+    }
+
+    /// Drains connection and terminal events. Runs every frame.
+    pub fn poll_terminals(&mut self) {
+        let active = self.workspace.active().map(|t| t.id);
+        let mut notices = Vec::new();
+        let mut credentials = Vec::new();
+        for (tab_id, sess) in self.terminals.iter_mut() {
+            let out = sess.poll();
+            credentials.extend(out.credentials);
+            for text in out.clipboard {
+                self.egui_ctx.copy_text(text);
+            }
+            if let Some(banner) = sess.banner.take() {
+                let mut text = banner.replace("\r\n", "\n").replace('\n', "\r\n");
+                text.push_str("\r\n");
+                Feeder::default().feed(&sess.term, text.as_bytes());
+            }
+            if out.state_changed && Some(*tab_id) != active {
+                if let ConnState::Closed { error: Some(e) } = &sess.state {
+                    notices.push(format!("A background session closed: {e}"));
+                }
+            }
+        }
+        for n in notices {
+            self.toasts.push(Level::Warning, n);
+        }
+        if !credentials.is_empty() {
+            self.apply_credential_updates(credentials);
+        }
+    }
+
+    /// Drops terminals whose tab was closed (closing their connections).
+    pub fn prune_terminals(&mut self) {
+        let alive: HashSet<u64> = self.workspace.tabs().iter().map(|t| t.id).collect();
+        for (id, t) in &self.terminals {
+            if !alive.contains(id) {
+                t.stop_log();
+            }
+        }
+        self.terminals.retain(|id, _| alive.contains(id));
+        let gone: Vec<u64> = self
+            .file_managers
+            .keys()
+            .filter(|id| !alive.contains(id))
+            .copied()
+            .collect();
+        for id in gone {
+            self.file_managers.remove(&id);
+            self.transfers.cancel_tab(id);
+        }
+    }
+
+    /// Applies the scrollback setting to every open terminal (old lines beyond
+    /// a smaller limit are dropped).
+    pub fn apply_scrollback(&mut self) {
+        let lines = self.settings.terminal.scrollback_lines as usize;
+        for t in self.terminals.values() {
+            t.term.lock().set_options(alacritty_terminal::term::Config {
+                scrolling_history: lines,
+                ..Default::default()
+            });
+        }
+    }
+
+    /// Is the file manager of this tab shown?
+    pub fn sftp_visible(&self, tab_id: u64) -> bool {
+        self.file_managers.get(&tab_id).is_some_and(|f| f.visible)
+    }
+
+    /// Shows or hides the file manager of an SSH tab, opening SFTP if needed.
+    pub fn toggle_file_manager(&mut self, tab_id: u64) {
+        let Some(fm) = self.file_managers.get_mut(&tab_id) else {
+            return;
+        };
+        fm.visible = !fm.visible;
+        if fm.visible {
+            if let Some(t) = self.terminals.get_mut(&tab_id) {
+                if t.state.is_open() {
+                    t.request_sftp();
+                }
+            }
+        }
+    }
+
+    /// Collects finished transfers and starts queued ones. Runs every frame.
+    pub fn poll_transfers(&mut self) {
+        for f in self.transfers.poll() {
+            let sftp = self.terminals.get(&f.tab_id).and_then(|t| t.sftp.clone());
+            if let Some(fm) = self.file_managers.get_mut(&f.tab_id) {
+                fm.transfer_finished(f.direction, &sftp);
+            }
+            if !f.ok && !f.cancelled {
+                self.toasts.push(Level::Error, f.message);
+            }
+        }
+        let queued = self
+            .transfers
+            .jobs
+            .iter()
+            .any(|j| j.state == crate::sftp::transfer::JobState::Queued);
+        if queued {
+            let limit = self.settings.sftp.max_concurrent_transfers as usize;
+            let terminals = &self.terminals;
+            self.transfers
+                .pump(limit, crate::ssh::runtime().handle(), |tab| {
+                    terminals.get(&tab).and_then(|t| t.sftp.clone())
+                });
+        }
+    }
+}
+
+// ----- terminal tools (find, clear, save output, session log) ----------------------
+
+impl NexTermApp {
+    /// Name used in suggested file names and the log header.
+    fn terminal_label(&self, tab_id: u64) -> (String, String) {
+        let kind = self
+            .workspace
+            .tabs()
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| t.kind.clone());
+        match kind.and_then(|k| match k {
+            TabKind::Session(id) => self.sessions.get(id),
+            _ => None,
+        }) {
+            Some(s) => (s.name.clone(), format!("{} ({})", s.name, s.endpoint())),
+            None => ("local-shell".into(), "Local shell".into()),
+        }
+    }
+
+    fn suggested_file(&self, tab_id: u64, ext: &str) -> (Option<std::path::PathBuf>, String) {
+        let (name, _) = self.terminal_label(tab_id);
+        let safe: String = name
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let stamp = crate::utils::time::file_stamp();
+        (
+            self.settings.general.default_download_dir.clone(),
+            format!("{safe}-{stamp}.{ext}"),
+        )
+    }
+
+    /// Opens (or focuses) the find bar of a terminal tab.
+    pub fn open_find(&mut self, tab_id: u64) {
+        if let Some(t) = self.terminals.get_mut(&tab_id) {
+            t.search.get_or_insert_with(Default::default).focus = true;
+        }
+    }
+
+    /// Clears screen and scrollback. Inside a full-screen program (vim,
+    /// htop…) the screen belongs to the program, so only the scrollback goes.
+    pub fn clear_terminal(&mut self, tab_id: u64) {
+        let Some(t) = self.terminals.get_mut(&tab_id) else {
+            return;
+        };
+        let alt = {
+            let mut term = t.term.lock();
+            let alt = term
+                .mode()
+                .contains(alacritty_terminal::term::TermMode::ALT_SCREEN);
+            if alt {
+                crate::terminal::search::clear_scrollback(&mut term);
+            } else {
+                crate::terminal::search::clear_all(&mut term);
+            }
+            alt
+        };
+        if let Some(s) = t.search.as_mut() {
+            s.current = None;
+        }
+        // Ask the shell to redraw its prompt at the top.
+        if !alt && t.state.is_open() {
+            t.write(&b"\x0c"[..]);
+        }
+        t.focus_requested = true;
+    }
+
+    pub fn clear_scrollback(&mut self, tab_id: u64) {
+        if let Some(t) = self.terminals.get_mut(&tab_id) {
+            crate::terminal::search::clear_scrollback(&mut t.term.lock());
+            if let Some(s) = t.search.as_mut() {
+                s.current = None;
+            }
+        }
+    }
+
+    /// Saves scrollback and screen as a text file.
+    pub fn save_terminal_output(&mut self, tab_id: u64) {
+        let Some(t) = self.terminals.get(&tab_id) else {
+            return;
+        };
+        let text = crate::terminal::search::buffer_text(&t.term);
+        let (dir, file) = self.suggested_file(tab_id, "txt");
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Save terminal output")
+            .add_filter("Text", &["txt", "log"])
+            .set_file_name(file);
+        if let Some(d) = dir {
+            dialog = dialog.set_directory(d);
+        }
+        let Some(path) = dialog.save_file() else {
+            return;
+        };
+        match std::fs::write(&path, text) {
+            Ok(()) => self.notify(Level::Success, format!("Saved {}", path.display())),
+            Err(e) => self.notify(Level::Error, format!("Could not save: {e}")),
+        }
+    }
+
+    /// Starts or stops writing the session's output to a log file.
+    pub fn toggle_session_log(&mut self, tab_id: u64) {
+        let Some(t) = self.terminals.get(&tab_id) else {
+            return;
+        };
+        if t.logging() {
+            let path = t
+                .log
+                .lock()
+                .ok()
+                .and_then(|l| l.as_ref().map(|f| f.path().to_path_buf()));
+            t.stop_log();
+            if let Some(p) = path {
+                self.notify(Level::Info, format!("Session log saved to {}", p.display()));
+            }
+            return;
+        }
+        if !t.can_log() {
+            self.notify(
+                Level::Warning,
+                "Session logging is available for SSH sessions; use \"Save output\" for local shells.",
+            );
+            return;
+        }
+        let (dir, file) = self.suggested_file(tab_id, "log");
+        let (_, title) = self.terminal_label(tab_id);
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Log session output to…")
+            .add_filter("Log", &["log", "txt"])
+            .set_file_name(file);
+        if let Some(d) = dir {
+            dialog = dialog.set_directory(d);
+        }
+        let Some(path) = dialog.save_file() else {
+            return;
+        };
+        match crate::terminal::logging::LogFile::open(&path, &title) {
+            Ok(f) => {
+                if let Some(t) = self.terminals.get(&tab_id) {
+                    if let Ok(mut l) = t.log.lock() {
+                        *l = Some(f);
+                    }
+                }
+                self.notify(Level::Success, format!("Logging to {}", path.display()));
+            }
+            Err(e) => self.notify(Level::Error, format!("Could not start the log: {e}")),
+        }
+    }
+}

@@ -1,0 +1,190 @@
+# NexTerm user guide
+
+NexTerm is an SSH terminal and SFTP / FTP / FTPS file manager for Windows 10/11
+and Ubuntu. This guide covers installing it and everyday use. Keyboard
+shortcuts and more detail are in the README that comes with it.
+
+## 1. Installing
+
+### Windows 10 / 11 (64-bit)
+
+* **Installer** — `nexterm-<version>-windows-x86_64-setup.exe`. Installs for
+  your user only, without administrator rights (choose "Install for all users"
+  in the first dialog if you want it in Program Files). Adds a Start menu
+  entry and, if you tick it, a desktop shortcut. Upgrades install over the
+  previous version and keep your sessions.
+* **Portable** — `nexterm-<version>-windows-x86_64-portable.zip`. Unzip
+  anywhere (a USB stick works) and run `nexterm.exe`. Settings, sessions and
+  logs are kept in the `data` folder next to it, because of the
+  `nexterm.portable` file in the zip; delete that file to use the normal
+  per-user folders instead.
+
+The files are not code-signed yet, so Windows SmartScreen may say
+"Windows protected your PC". Check the SHA-256 checksum against
+`SHA256SUMS-windows.txt` from the release page, then choose
+**More info → Run anyway**.
+
+### Ubuntu 22.04 / 24.04 / 26.04 (x86_64)
+
+* **.deb package** (recommended):
+  ```sh
+  sudo apt install ./nexterm_<version>_amd64.deb
+  ```
+  apt installs the few libraries it needs. NexTerm then appears in the
+  application menu; remove it with `sudo apt remove nexterm`.
+* **AppImage** — `NexTerm-<version>-x86_64.AppImage`:
+  ```sh
+  chmod +x NexTerm-<version>-x86_64.AppImage
+  ./NexTerm-<version>-x86_64.AppImage
+  ```
+  On Ubuntu 22.04 and later AppImages need `libfuse2`
+  (`sudo apt install libfuse2`, or `libfuse2t64` on 24.04 and later).
+* **Tarball** — `nexterm-<version>-linux-x86_64.tar.gz` contains the binary,
+  the icons and a `.desktop` file; `./install.sh` inside it copies them into
+  `~/.local`.
+
+Saved passwords use the Secret Service (GNOME Keyring on Ubuntu desktop,
+KWallet on KDE). Without one, NexTerm asks for passwords each time or can use
+its own encrypted vault (section 7).
+
+### Where your data is
+
+| | Settings and sessions | Logs, known hosts |
+|---|---|---|
+| Windows | `%APPDATA%\NexTerm\NexTerm\config` | `%APPDATA%\NexTerm\NexTerm\data` |
+| Linux | `~/.config/nexterm` | `~/.local/share/nexterm` |
+| Portable | `data\config` beside the exe | `data\data` beside the exe |
+
+`nexterm --paths` prints the folders this copy of NexTerm uses.
+
+Uninstalling does **not** delete these folders or saved passwords, so a
+reinstall finds everything again. Delete them yourself to remove all traces;
+saved passwords are the "NexTerm" entries in Windows Credential Manager or in
+"Passwords and Keys" (Seahorse) on Ubuntu.
+
+## 2. Your first connection
+
+1. Press **Ctrl+N**, or the **＋** button at the top of the sidebar.
+2. Choose the protocol (SSH, SFTP, FTP, FTPS explicit or implicit, or a local
+   shell), enter the host, port and user name, and pick how to authenticate.
+3. Save. Double-click the session in the sidebar to connect; each connection
+   opens in its own tab.
+
+Sessions can be put in groups, tagged, given a colour, searched (**Ctrl+K**),
+duplicated and dragged between groups.
+
+### Host keys
+
+The first time you connect to an SSH server NexTerm shows its key fingerprint.
+Compare it with the one your administrator gave you (on the server:
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) and accept it only if it
+matches. Accepted keys are remembered (Settings › SSH can instead allow only
+hosts already known). If a server's key **changes**, NexTerm refuses to
+connect: this can mean someone is intercepting the connection, or that the
+server was reinstalled. Only after confirming the latter, press **Remove old
+key and reconnect** in the tab.
+
+### Authentication
+
+* **Password** — asked when you connect.
+* **Private key** — choose the key file (OpenSSH or PEM format; convert PuTTY
+  `.ppk` keys with PuTTYgen first); a passphrase is asked if the key has one.
+* **SSH agent** — Pageant / the OpenSSH agent on Windows, `ssh-agent` on Linux.
+* **Keyboard-interactive** — for one-time codes and similar prompts.
+* **Jump host and proxies** — a session can go through another SSH session
+  (jump host) or a SOCKS5 / HTTP proxy, set in the session editor.
+
+## 3. Terminal
+
+* Copy: select with the mouse, then **Ctrl+Shift+C** (or Ctrl+C while text
+  is selected). Paste: **Ctrl+Shift+V**, Ctrl+V or Shift+Insert.
+* Scroll back with the mouse wheel or **Shift+PgUp**. How many lines are kept
+  is set in Settings › Terminal; the setting shows how much memory a full
+  terminal uses at that length.
+* Find in the output: **Ctrl+Shift+F**.
+* The **…** menu in the tab header can clear the screen, save the output to
+  a text file or record a session log.
+* Font, size, cursor and the default colour theme are in Settings › Terminal. **Ctrl+=** / **Ctrl+-** change the font size.
+
+## 4. File manager (SFTP, FTP, FTPS)
+
+An SSH tab can show a dual-pane file manager (**Ctrl+Shift+E**): your computer
+on the left, the server on the right. SFTP and FTP sessions open directly as a
+file manager.
+
+* Transfer files by double-clicking, with **Ctrl+Enter**, by dragging between
+  the panes, or by dropping files from Explorer / Files onto the window.
+* The transfer queue at the bottom shows progress and speed and can cancel
+  or retry each transfer. Several run at once (Settings › SFTP › Concurrent
+  transfers). Cancelled downloads delete their partial file.
+* Right-click for rename, delete, new folder, permissions (SFTP) and copy path.
+
+**FTP is unencrypted**: the password and files travel in clear text. Prefer
+SFTP or FTPS. FTPS checks the server's certificate; turning that check off
+(per session) keeps the connection encrypted but no longer proves who the
+server is, and the tab then says "TLS (not verified)".
+
+## 5. Importing from WindTerm and other backups
+
+Sidebar → **📥 Import** reads a NexTerm backup or WindTerm's sessions file or
+folder, shows a preview where you choose what to import, and marks duplicates.
+WindTerm passwords are never imported; those sessions ask on first connect.
+
+## 6. Exporting and moving to another computer
+
+Sidebar → **Export** saves the selected sessions:
+
+* **Plain `.json`** — sessions only, never passwords. Safe to share.
+* **Encrypted `.nxbackup`** — tick "Encrypt with a passphrase and include saved
+  passwords". Import it on the other computer and enter the passphrase; the
+  passwords go into that computer's password store. Choose a passphrase of at
+  least 8 characters; it cannot be recovered.
+
+## 7. Saved passwords and the master password
+
+When NexTerm asks for a password, passphrase or proxy password, tick
+**Remember** to save it once it has worked. Settings › Security chooses where:
+
+* **OS credential store** (default) — Windows Credential Manager or the Linux
+  Secret Service.
+* **NexTerm vault** — an encrypted file protected by a master password you set
+  in Settings › Security. NexTerm asks for it once per start, before the first
+  connection that needs a saved password. You can also lock NexTerm
+  automatically after some idle minutes, or immediately with **Lock now**.
+  **If you forget the master password, the saved passwords are lost** (your
+  sessions are not); remove the vault and save them again.
+* **Don't save** — always ask.
+
+To forget a session's passwords: open the session editor → **Forget saved
+passwords**. Settings › Security › **Forget all** clears every one (needed
+before switching to another store).
+
+## 8. Settings worth knowing
+
+* **Appearance** — light / dark mode, accent colour, interface scale.
+* **Terminal** — font, scrollback length, colour theme, copy on select, what
+  Ctrl+C does.
+* **SSH** — keepalive interval, connection timeout, unknown host keys (ask, or
+  only connect to known hosts).
+* **SFTP** — default folders, concurrent transfers, overwrite and delete
+  confirmations.
+* **Security** — password storage, master password, idle lock.
+* **Diagnostics** (📊 in the toolbar) — current and peak memory, CPU,
+  open tabs, connections, transfers and background tasks. **Copy** puts the report
+  on the clipboard for a bug report; it contains no passwords or host keys.
+
+## 9. Troubleshooting
+
+* **"Connection refused" / timeouts** — check host and port, and that a
+  firewall or VPN allows it. Proxies and jump hosts are per session.
+* **"Host key changed"** — see Host keys above. Do not press "Remove old key"
+  unless you know why it changed.
+* **Authentication fails with a saved password** — NexTerm asks again with
+  Remember ticked; the new password replaces the saved one.
+* **Passive FTP hangs on listings** — the server's passive ports are probably
+  blocked; ask its administrator, or try active mode in the session.
+* **Blank or flickering window on Linux** — NexTerm needs OpenGL 2.0 or newer.
+  On a VM or remote desktop install Mesa (`sudo apt install libgl1-mesa-dri`).
+* **Detailed log** — start NexTerm from a terminal with `NEXTERM_LOG=debug`
+  (Windows PowerShell: `$env:NEXTERM_LOG="debug"; nexterm`). Logs never
+  contain passwords, passphrases, keys or tokens.
