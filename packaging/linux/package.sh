@@ -15,7 +15,9 @@
 #                       not in PATH
 #   FORMATS             space-separated subset of "tar deb appimage"
 #   DEB_MAINTAINER      "Name <email>" for the .deb Maintainer field
-set -euo pipefail
+set -Eeuo pipefail
+# Never stop without saying where.
+trap 'echo "package.sh: failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
@@ -92,10 +94,14 @@ if [[ " $formats " == *" deb "* ]]; then
     shlibs="libc6 (>= 2.35), libgcc-s1"
     if command -v dpkg-shlibdeps >/dev/null 2>&1; then
         mkdir -p "$work/shlibs/debian"
-        printf 'Source: nexterm\n\nPackage: nexterm\n' > "$work/shlibs/debian/control"
-        detected=$(cd "$work/shlibs" && dpkg-shlibdeps -O "$d/usr/bin/nexterm" 2>/dev/null |
-            sed -n 's/^shlibs:Depends=//p')
-        [ -n "$detected" ] && shlibs=$detected
+        printf 'Source: nexterm\n\nPackage: nexterm\nArchitecture: amd64\n' > "$work/shlibs/debian/control"
+        # Optional: on failure the fixed list above is used instead.
+        if out=$(cd "$work/shlibs" && dpkg-shlibdeps -O "$d/usr/bin/nexterm" 2>"$work/shlibdeps.log"); then
+            detected=$(printf '%s\n' "$out" | sed -n 's/^shlibs:Depends=//p')
+            if [ -n "$detected" ]; then shlibs=$detected; fi
+        else
+            echo "warning: dpkg-shlibdeps failed, using \"$shlibs\" (details: $work/shlibdeps.log)" >&2
+        fi
     fi
     dlopened="libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxrandr2, libxi6, libwayland-client0, libwayland-cursor0, libwayland-egl1"
     size_kb=$(du -sk "$d/usr" | cut -f1)
