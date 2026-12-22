@@ -107,6 +107,11 @@ pub const CLOSE_HOVER: Color32 = Color32::from_rgb(0xc4, 0x2b, 0x1c);
 const INK: Rgb = Rgb::from_hex(0x17181b);
 
 impl Tokens {
+    /// Background of a control while it is held down.
+    pub fn pressed(&self) -> Color32 {
+        lerp_color(self.bg_selected, self.text_primary, 0.10)
+    }
+
     /// The tokens for chrome drawn on the terminal background (the session
     /// header, the active tab): text, hover and selection colours come from
     /// the terminal theme, so a light theme in a dark interface (or the other
@@ -354,6 +359,10 @@ pub enum Status {
 /// Pixel sizes on the 4 px grid.
 pub mod size {
     pub const ROW: f32 = 26.0;
+    /// Rows of the theme and font lists.
+    pub const PICKER_ROW: f32 = 28.0;
+    /// Width of the theme and font popovers.
+    pub const PICKER_W: f32 = 320.0;
     pub const TAB: f32 = 32.0;
     pub const TOOLBAR: f32 = 36.0;
     /// The custom title bar (menus and window buttons).
@@ -392,10 +401,16 @@ pub mod text {
     pub const DATA_DELTA: f32 = -0.5;
 }
 
-/// Hover and fade transitions.
+/// Durations in seconds; all 0 when reduced motion is requested. The curves
+/// are `ease_out` and `ease_in` in [`super::motion`].
 pub mod motion {
-    /// Seconds; 0 when reduced motion is requested.
-    pub const HOVER: f32 = 0.12;
+    /// Hover, pressed, closing.
+    pub const FAST: f32 = 0.09;
+    /// Menus, popovers and dialogs opening.
+    pub const BASE: f32 = 0.14;
+    /// Panels, toasts.
+    pub const SLOW: f32 = 0.20;
+    pub const HOVER: f32 = FAST;
 }
 
 /// Linear blend of two colours (`t` = 0 gives `a`).

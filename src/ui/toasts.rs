@@ -6,7 +6,11 @@
 //! toast may carry actions, such as "Show in folder" after a download.
 
 use super::icons::{self, Icon};
-use super::tokens::Tokens;
+use super::motion;
+use super::tokens::{
+    motion::{FAST, SLOW},
+    Tokens,
+};
 use crate::core::event::Level;
 use eframe::egui::{self, Align2, CornerRadius, Id, Order, RichText, Stroke};
 use std::collections::VecDeque;
@@ -41,6 +45,11 @@ impl ToastAction {
     }
 }
 
+/// The area the toasts are drawn in (they animate themselves).
+pub fn area_id() -> Id {
+    Id::unique("nexterm_toasts")
+}
+
 struct Toast {
     id: u64,
     level: Level,
@@ -48,12 +57,25 @@ struct Toast {
     /// Shown below the text in the monospace font (a path), middle-truncated.
     detail: Option<String>,
     actions: Vec<ToastAction>,
+    /// When it appeared (for the slide-in).
+    born: Instant,
     shown: Instant,
+    /// Dismissed: fading out since then.
+    leaving: Option<Instant>,
 }
 
 impl Toast {
     fn expired(&self) -> bool {
         self.level != Level::Error && self.shown.elapsed() >= LIFETIME
+    }
+
+    /// 0 (gone) to 1 (fully shown) while leaving.
+    fn remaining(&self, fade: f32) -> f32 {
+        match self.leaving {
+            Some(t) if fade > 0.0 => 1.0 - motion::ease_in(t.elapsed().as_secs_f32() / fade),
+            Some(_) => 0.0,
+            None => 1.0,
+        }
     }
 }
 
@@ -89,7 +111,9 @@ impl Toasts {
             text,
             detail,
             actions,
+            born: Instant::now(),
             shown: Instant::now(),
+            leaving: None,
         });
         while self.items.len() > MAX_TOASTS {
             // Drop the oldest, errors last.
@@ -112,14 +136,28 @@ impl Toasts {
 
     /// Draws the toasts; returns the actions clicked this frame.
     pub fn show(&mut self, ctx: &egui::Context, chrome: &Tokens) -> Vec<ToastAction> {
-        self.items.retain(|t| !t.expired());
+        let fade = motion::time(ctx, FAST);
+        let slide = motion::time(ctx, SLOW);
+        for t in &mut self.items {
+            if t.leaving.is_none() && t.expired() {
+                t.leaving = Some(Instant::now());
+            }
+        }
+        self.items.retain(|t| t.remaining(fade) > 0.0);
+        let moving = self
+            .items
+            .iter()
+            .any(|t| t.leaving.is_some() || t.born.elapsed().as_secs_f32() < slide);
+        if moving {
+            ctx.request_repaint();
+        }
         let mut clicked = Vec::new();
         if self.items.is_empty() {
             return clicked;
         }
         let mut dismiss = None;
         let mut hovered = None;
-        egui::Area::new(Id::unique("nexterm_toasts"))
+        egui::Area::new(area_id())
             .anchor(Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -36.0))
             .order(Order::Foreground)
             .show(ctx, |ui| {
@@ -131,6 +169,14 @@ impl Toasts {
                         Level::Warning => (chrome.warn, Icon::Alert),
                         Level::Error => (chrome.err, Icon::Alert),
                     };
+                    let k = if slide > 0.0 {
+                        motion::ease_out(t.born.elapsed().as_secs_f32() / slide)
+                    } else {
+                        1.0
+                    };
+                    let layer = ui.layer_id();
+                    let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+                    ui.set_opacity(k * t.remaining(fade));
                     let frame = egui::Frame::NONE
                         .fill(chrome.bg_elevated)
                         .stroke(Stroke::new(1.0, chrome.border_subtle))
@@ -159,7 +205,9 @@ impl Toasts {
                                         ui.add_space(2.0);
                                         ui.horizontal(|ui| {
                                             for a in &t.actions {
-                                                if ui.small_button(a.label()).clicked() {
+                                                if super::widgets::small_button(ui, a.label())
+                                                    .clicked()
+                                                {
                                                     clicked.push(a.clone());
                                                 }
                                             }
@@ -172,6 +220,17 @@ impl Toasts {
                                 }
                             });
                         });
+                    if k < 1.0 {
+                        let off = egui::emath::TSTransform::from_translation(egui::vec2(
+                            24.0 * (1.0 - k),
+                            0.0,
+                        ));
+                        ui.ctx().graphics_mut(|g| {
+                            let l = g.entry(layer);
+                            let end = l.next_idx();
+                            l.transform_range(start, end, off);
+                        });
+                    }
                     if frame.response.contains_pointer() {
                         hovered = Some(t.id);
                     }
@@ -185,7 +244,10 @@ impl Toasts {
             }
         }
         if let Some(id) = dismiss {
-            self.items.retain(|t| t.id != id);
+            if let Some(t) = self.items.iter_mut().find(|t| t.id == id) {
+                t.leaving = Some(Instant::now());
+                ctx.request_repaint();
+            }
         }
         // Wake up again when the next toast expires (no busy repainting).
         if let Some(left) = self

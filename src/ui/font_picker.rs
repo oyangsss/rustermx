@@ -4,13 +4,13 @@
 //! terminals; a click picks it; Esc (closing the menu) keeps the old one.
 
 use super::fonts::{self, BUILTIN, BUNDLED};
-use super::tokens::{radius, Tokens};
-use eframe::egui::{self, Align2, CornerRadius, FontFamily, FontId, Sense, Ui};
+use super::tokens::{size, Tokens};
+use eframe::egui::{self, Align2, FontFamily, FontId, Sense, Ui};
 
 /// Shown under each bundled font, in that font.
-pub const SAMPLE: &str = "0O 1lI {}[] => != ->";
+pub const SAMPLE: &str = "0O 1lI {} => !=";
 
-const ROW_W: f32 = 300.0;
+const ROW_W: f32 = size::PICKER_W;
 
 /// The list; returns the settings value of a clicked font. While the pointer
 /// is on an entry, its value is written to `hover`.
@@ -22,25 +22,25 @@ pub fn font_list(
 ) -> Option<String> {
     let mut picked = None;
     egui::ScrollArea::vertical()
-        .max_height(420.0)
+        .max_height(360.0)
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             super::widgets::section_label(ui, "Bundled", t);
             for f in BUNDLED {
                 let size = 14.0;
                 let faces = fonts::terminal_faces(ui.ctx(), f.name, size);
-                let detail = if f.ligatures {
-                    format!("{SAMPLE}   · ligatures")
-                } else {
-                    SAMPLE.to_string()
-                };
                 let r = row(
                     ui,
                     t,
                     f.name,
-                    Some((&faces.regular, detail.as_str())),
+                    Some((&faces.regular, SAMPLE)),
                     current == f.name,
                 );
-                let r = r.on_hover_text(format!("Bundled · {}", f.license));
+                let r = r.on_hover_text(format!(
+                    "Bundled · {}{}",
+                    f.license,
+                    if f.ligatures { " · ligatures" } else { "" }
+                ));
                 track(&r, f.name, hover, &mut picked);
             }
             let r = row(
@@ -92,7 +92,10 @@ pub fn font_list(
 }
 
 fn track(r: &egui::Response, value: &str, hover: &mut Option<String>, picked: &mut Option<String>) {
-    if r.hovered() {
+    if r.gained_focus() {
+        r.scroll_to_me(None);
+    }
+    if r.hovered() || (r.has_focus() && hover.is_none()) {
         *hover = Some(value.to_string());
     }
     if r.clicked() {
@@ -108,43 +111,34 @@ fn row(
     face: Option<(&FontId, &str)>,
     checked: bool,
 ) -> egui::Response {
-    let h = if face.is_some() { 42.0 } else { 26.0 };
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(ROW_W, h), Sense::click());
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(ROW_W, size::PICKER_ROW), Sense::click());
+    // The list opens on the font in use.
+    if checked && super::motion::first_shown(ui, "font_list") {
+        r.scroll_to_me(Some(egui::Align::Center));
+    }
     if ui.is_rect_visible(rect) {
+        super::motion::row_background(ui, rect, &r, t, false);
         let p = ui.painter();
-        if r.hovered() {
-            p.rect_filled(rect, CornerRadius::same(radius::CONTROL), t.bg_hover);
-        }
         let x = rect.left() + 8.0;
-        let ui_font = FontId::new(13.0, FontFamily::Proportional);
-        match face {
-            Some((font, sample)) => {
-                let name_font = FontId::new(14.0, font.family.clone());
-                p.text(
-                    egui::pos2(x, rect.top() + 4.0),
-                    Align2::LEFT_TOP,
-                    name,
-                    name_font,
-                    t.text_primary,
-                );
-                let sample_font = FontId::new(12.0, font.family.clone());
-                p.text(
-                    egui::pos2(x, rect.bottom() - 5.0),
-                    Align2::LEFT_BOTTOM,
-                    sample,
-                    sample_font,
-                    t.text_muted,
-                );
-            }
-            None => {
-                p.text(
-                    egui::pos2(x, rect.center().y),
-                    Align2::LEFT_CENTER,
-                    name,
-                    ui_font,
-                    t.text_primary,
-                );
-            }
+        let name_font = match face {
+            Some((font, _)) => FontId::new(13.0, font.family.clone()),
+            None => FontId::new(13.0, FontFamily::Proportional),
+        };
+        p.text(
+            egui::pos2(x, rect.center().y),
+            Align2::LEFT_CENTER,
+            name,
+            name_font,
+            t.text_primary,
+        );
+        if let Some((font, sample)) = face {
+            p.text(
+                egui::pos2(rect.right() - 30.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                sample,
+                FontId::new(11.0, font.family.clone()),
+                t.text_muted,
+            );
         }
         if checked {
             let c = egui::Rect::from_center_size(

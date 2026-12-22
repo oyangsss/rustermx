@@ -107,7 +107,7 @@ impl NexTermApp {
             }
             Action::CopyConnectionDetails(id) => {
                 if let Some(text) = self.connection_details(id) {
-                    self.egui_ctx.copy_text(text);
+                    self.clipboard.write(text);
                     self.notify(Level::Info, "Connection details copied");
                 }
             }

@@ -170,6 +170,8 @@ pub enum Action {
     },
     /// Delete the saved passwords of sessions from the credential store.
     ForgetSavedSecrets(Vec<Uuid>),
+    /// "Choose…": a file dialog that fills in a path setting.
+    ChoosePath(crate::ui::background::PathTarget),
     /// Lock the window and the vault now.
     LockNow,
     // misc

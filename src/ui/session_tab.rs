@@ -6,7 +6,7 @@ use super::file_manager::FmCtx;
 use super::icons::{self, Icon};
 use super::style;
 use super::terminal_preview::{self, PreviewOptions};
-use super::tokens::{radius, size, Tokens};
+use super::tokens::{size, Tokens};
 use super::widgets::{self, card, kv, protocol_badge};
 use crate::app::NexTermApp;
 use crate::connections::can_connect;
@@ -28,7 +28,7 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
         ui.vertical_centered(|ui| {
             ui.add_space(80.0);
             ui.label(RichText::new("This session was deleted.").heading());
-            if ui.button("Close tab").clicked() {
+            if widgets::button(ui, "Close tab").clicked() {
                 app.actions.push(Action::CloseTab(tab.id));
             }
         });
@@ -54,13 +54,12 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                     ui.label(widgets::mono(s.endpoint(), &chrome));
                     protocol_badge(ui, s.protocol);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let connect = ui
-                            .add_enabled(can_connect, egui::Button::new((icons::atom_colored(Icon::Play, chrome.on_accent), RichText::new("Connect").color(chrome.on_accent))).fill(chrome.accent))
+                        let connect = widgets::add_button_enabled(ui, can_connect, egui::Button::new((icons::atom_colored(Icon::Play, chrome.on_accent), RichText::new("Connect").color(chrome.on_accent))).fill(chrome.accent))
                             .on_disabled_hover_text("FTP and FTPS connections arrive in Phase 6.");
                         if connect.clicked() {
                             app.actions.push(Action::Connect(tab.id));
                         }
-                        if ui.add(egui::Button::new((icons::atom(Icon::Pencil), "Edit"))).clicked() {
+                        if widgets::add_button(ui, egui::Button::new((icons::atom(Icon::Pencil), "Edit"))).clicked() {
                             app.actions.push(Action::EditSession(id));
                         }
                         let star = if s.favorite { Icon::StarFilled } else { Icon::Star };
@@ -228,12 +227,11 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
         if tab.kind == TabKind::LocalShell {
             ui.vertical_centered(|ui| {
                 ui.add_space(80.0);
-                if ui
-                    .add(egui::Button::new((
-                        icons::atom(Icon::Play),
-                        "Start local shell",
-                    )))
-                    .clicked()
+                if widgets::add_button(
+                    ui,
+                    egui::Button::new((icons::atom(Icon::Play), "Start local shell")),
+                )
+                .clicked()
                 {
                     app.actions.push(Action::Connect(tab.id));
                 }
@@ -436,12 +434,24 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
     let area = ui.available_rect_before_wrap().intersect(pane);
     ui.allocate_rect(area, egui::Sense::hover());
 
-    let (term_rect, fm_rect) = if !fm_visible {
+    // The panel slides in from its edge; the terminal takes the rest.
+    let slide = if files_only {
+        1.0
+    } else {
+        let k = ui.ctx().animate_bool_with_time(
+            egui::Id::unique(("fm_slide", tab.id)),
+            fm_visible,
+            super::motion::time(ui.ctx(), super::tokens::motion::BASE),
+        );
+        super::motion::ease_out(k)
+    };
+    let (term_rect, fm_rect) = if slide <= 0.0 {
         (Some(area), None)
     } else if files_only {
         (None, Some(area))
     } else {
-        let ratio = app.settings.appearance.file_panel_ratio.clamp(0.15, 0.85);
+        let ratio = app.settings.appearance.file_panel_ratio.clamp(0.15, 0.85) * slide;
+        let full = app.settings.appearance.file_panel_ratio.clamp(0.15, 0.85);
         let below = app.settings.sftp.panel_position == PanelPosition::Bottom;
         const GAP: f32 = 5.0;
         let (t, f, splitter) = if below {
@@ -499,6 +509,12 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
         if resp.drag_stopped() {
             app.mark_settings_dirty();
         }
+        // Full size while sliding, so its content does not reflow.
+        let f = if below {
+            f.with_max_y(f.top() + area.height() * full)
+        } else {
+            f.with_max_x(f.left() + area.width() * full)
+        };
         (Some(t), Some(f))
     };
 
@@ -515,19 +531,17 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                     steps: out.zoom_steps as f32,
                 });
             }
-            super::tab_dialogs::zoom_flash(ui, app, tab.id, r);
-            use super::terminal_view::TerminalRequest as R;
-            match out.request {
-                Some(R::Find) => app.actions.push(Action::Find(tab.id)),
-                Some(R::Clear) => app.actions.push(Action::ClearTerminal(tab.id)),
-                Some(R::SaveOutput) => app.actions.push(Action::SaveTerminalOutput(tab.id)),
-                Some(R::ToggleLog) => app.actions.push(Action::ToggleSessionLog(tab.id)),
-                None => {}
+            for r in out.requests {
+                app.terminal_request(tab.id, r);
             }
+            super::terminal_menu::show(app, &tab, session.as_ref(), &out.response, out.open_menu);
+            super::tab_dialogs::zoom_flash(ui, app, tab.id, r);
+            super::clipboard_ops::overlays(ui, app, tab.id, r);
         }
     }
     if let Some(r) = fm_rect {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt("fm_area"));
+        child.shrink_clip_rect(area);
         show_file_manager(&mut child, app, tab.id);
     }
 }
@@ -838,54 +852,37 @@ fn terminal_menu(
     let tab_id = tab.id;
     icons::menu(ui, Icon::More, "More", |ui| {
         if !files_only {
-            if ui
-                .add(
-                    egui::Button::new((icons::atom(Icon::Search), "Find…"))
-                        .shortcut_text("Ctrl+Shift+F"),
-                )
-                .clicked()
+            if widgets::add_button(
+                ui,
+                egui::Button::new((icons::atom(Icon::Search), "Find…"))
+                    .shortcut_text("Ctrl+Shift+F"),
+            )
+            .clicked()
             {
                 app.actions.push(Action::Find(tab_id));
                 ui.close();
             }
-            // Clicks inside (scope, size) keep these open; a pick closes them.
-            egui::containers::menu::SubMenuButton::new("Terminal theme")
-                .config(keep_open_menu())
-                .ui(ui, |ui| {
-                    tab_theme_menu(
-                        ui,
-                        app,
-                        tab_id,
-                        tab.theme_override.clone(),
-                        session.map(|s| (s.id, s.theme.clone())),
-                    );
-                });
-            egui::containers::menu::SubMenuButton::new("Font")
-                .config(keep_open_menu())
-                .ui(ui, |ui| {
-                    tab_font_menu(ui, app, tab, session.map(|s| s.id));
-                });
+            theme_submenu(ui, app, tab, session);
+            font_submenu(ui, app, tab, session);
             ui.separator();
-            if ui
-                .button("Clear terminal")
+            if widgets::button(ui, "Clear terminal")
                 .on_hover_text("Clear the screen and the scrollback")
                 .clicked()
             {
                 app.actions.push(Action::ClearTerminal(tab_id));
                 ui.close();
             }
-            if ui.button("Clear scrollback").clicked() {
+            if widgets::button(ui, "Clear scrollback").clicked() {
                 app.actions.push(Action::ClearScrollback(tab_id));
                 ui.close();
             }
             ui.separator();
-            if ui
-                .add(egui::Button::new((
-                    icons::atom(Icon::Download),
-                    "Save output…",
-                )))
-                .on_hover_text("Save the scrollback and screen as a text file")
-                .clicked()
+            if widgets::add_button(
+                ui,
+                egui::Button::new((icons::atom(Icon::Download), "Save output…")),
+            )
+            .on_hover_text("Save the scrollback and screen as a text file")
+            .clicked()
             {
                 app.actions.push(Action::SaveTerminalOutput(tab_id));
                 ui.close();
@@ -895,14 +892,14 @@ fn terminal_menu(
             } else {
                 (Icon::Record, "Start session log…")
             };
-            if ui
-                .add_enabled(
-                    can_log || logging,
-                    egui::Button::new((icons::atom(icon), label)),
-                )
-                .on_hover_text("Write everything the server sends to a text file, as it arrives")
-                .on_disabled_hover_text("Session logging is available for SSH sessions")
-                .clicked()
+            if widgets::add_button_enabled(
+                ui,
+                can_log || logging,
+                egui::Button::new((icons::atom(icon), label)),
+            )
+            .on_hover_text("Write everything the server sends to a text file, as it arrives")
+            .on_disabled_hover_text("Session logging is available for SSH sessions")
+            .clicked()
             {
                 app.actions.push(Action::ToggleSessionLog(tab_id));
                 ui.close();
@@ -920,6 +917,43 @@ fn terminal_menu(
             ui.close();
         }
     });
+}
+
+/// "Terminal theme ›" of a tab. Clicks inside (scope, search) keep it open; a
+/// pick closes it.
+pub(super) fn theme_submenu(
+    ui: &mut Ui,
+    app: &mut NexTermApp,
+    tab: &crate::core::workspace::Tab,
+    session: Option<&crate::core::session::SessionConfig>,
+) -> egui::Response {
+    egui::containers::menu::SubMenuButton::new((icons::atom(Icon::Palette), "Terminal theme"))
+        .config(keep_open_menu())
+        .ui(ui, |ui| {
+            tab_theme_menu(
+                ui,
+                app,
+                tab.id,
+                tab.theme_override.clone(),
+                session.map(|s| (s.id, s.theme.clone())),
+            );
+        })
+        .0
+}
+
+/// "Font ›" of a tab.
+pub(super) fn font_submenu(
+    ui: &mut Ui,
+    app: &mut NexTermApp,
+    tab: &crate::core::workspace::Tab,
+    session: Option<&crate::core::session::SessionConfig>,
+) -> egui::Response {
+    egui::containers::menu::SubMenuButton::new((icons::atom(Icon::Type), "Font"))
+        .config(keep_open_menu())
+        .ui(ui, |ui| {
+            tab_font_menu(ui, app, tab, session.map(|s| s.id));
+        })
+        .0
 }
 
 /// Where a pick in the tab theme menu is stored.
@@ -945,6 +979,7 @@ fn tab_theme_menu(
     tab_theme: Option<String>,
     session: Option<(uuid::Uuid, Option<String>)>,
 ) {
+    ui.set_width(size::PICKER_W);
     let chrome = app.chrome;
     let mode = app.settings.appearance.mode;
     let name_of = |app: &NexTermApp, id: &str| app.themes.get_or_default(id).name.clone();
@@ -1055,20 +1090,84 @@ fn tab_theme_menu(
         ThemeScope::Tab => app.actions.push(Action::SetTabTheme(tab_id, theme)),
     };
 
-    if theme_row(ui, &chrome, None, &inherit_label, current.is_none()).clicked() {
-        apply(app, None);
+    let search_id = egui::Id::unique(("theme_search", tab_id));
+    let mut query = ui
+        .data(|d| d.get_temp::<String>(search_id))
+        .unwrap_or_default();
+    // Stays above the list while it scrolls. Down moves into the list.
+    let search = widgets::flat_input(
+        ui,
+        &chrome,
+        &mut query,
+        "Search themes",
+        Some(Icon::Search),
+        "theme_search_input",
+    );
+    let first = super::motion::first_shown(ui, ("theme_list", tab_id));
+    if first {
+        query.clear();
+        search.request_focus();
+    }
+    ui.data_mut(|d| d.insert_temp(search_id, query.clone()));
+    let query = query.trim().to_lowercase();
+    ui.add_space(4.0);
+
+    let themes: Vec<_> = app
+        .themes
+        .all()
+        .filter(|t| t.name.to_lowercase().contains(&query))
+        .cloned()
+        .collect();
+    // Enter in the search field takes the only match.
+    if let ([only], true) = (
+        themes.as_slice(),
+        search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)),
+    ) {
+        apply(app, Some(only.id.clone()));
         ui.close();
     }
-    let themes: Vec<_> = app.themes.all().cloned().collect();
+    if query.is_empty() {
+        let r = theme_row(ui, &chrome, None, &inherit_label, current.is_none());
+        if r.clicked() {
+            apply(app, None);
+            ui.close();
+        }
+    }
     egui::ScrollArea::vertical()
-        .max_height(380.0)
+        .max_height(360.0)
+        .auto_shrink([false, true])
         .show(ui, |ui| {
-            for (title, dark) in [("Dark", true), ("Light", false)] {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let custom = |t: &crate::themes::palette::TerminalTheme, app: &NexTermApp| {
+                !app.themes.is_builtin(&t.id)
+            };
+            if themes.is_empty() {
+                ui.label(RichText::new("No theme matches.").color(chrome.text_muted));
+            }
+            for title in ["Dark", "Light", "Custom"] {
+                let group: Vec<_> = themes
+                    .iter()
+                    .filter(|t| match title {
+                        "Custom" => custom(t, app),
+                        "Dark" => !custom(t, app) && t.is_dark(),
+                        _ => !custom(t, app) && !t.is_dark(),
+                    })
+                    .collect();
+                if group.is_empty() {
+                    continue;
+                }
                 widgets::section_label(ui, title, &chrome);
-                for th in themes.iter().filter(|t| t.is_dark() == dark) {
+                for th in group {
                     let on = current.as_deref() == Some(th.id.as_str());
                     let r = theme_row(ui, &chrome, Some(th), &th.name, on);
-                    if r.hovered() {
+                    if on && first {
+                        r.scroll_to_me(Some(Align::Center));
+                    }
+                    if r.gained_focus() {
+                        r.scroll_to_me(None);
+                    }
+                    // The pointer wins over the keyboard position.
+                    if r.hovered() || (r.has_focus() && app.view.hover_theme_next.is_none()) {
                         app.view.hover_theme_next = Some(th.id.clone());
                     }
                     if r.clicked() {
@@ -1088,24 +1187,23 @@ fn theme_row(
     name: &str,
     checked: bool,
 ) -> egui::Response {
-    let w = 220.0;
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(w, size::ROW), egui::Sense::click());
+    let (rect, r) = ui.allocate_exact_size(
+        egui::vec2(size::PICKER_W, size::PICKER_ROW),
+        egui::Sense::click(),
+    );
     if ui.is_rect_visible(rect) {
+        super::motion::row_background(ui, rect, &r, t, false);
         let p = ui.painter();
-        if r.hovered() {
-            p.rect_filled(rect, radius::CONTROL, t.bg_hover);
-        }
-        let mut x = rect.left() + 6.0;
+        let x = rect.left() + 8.0;
         if let Some(th) = theme {
             let sw = egui::Rect::from_min_size(
-                egui::pos2(x, rect.center().y - 6.5),
-                egui::vec2(22.0, 13.0),
+                egui::pos2(x, rect.center().y - 8.0),
+                egui::vec2(44.0, 16.0),
             );
             widgets::paint_theme_swatch(p, sw, th);
         }
-        x += 30.0;
         p.text(
-            egui::pos2(x, rect.center().y),
+            egui::pos2(x + 56.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             name,
             egui::TextStyle::Body.resolve(ui.style()),
@@ -1113,13 +1211,42 @@ fn theme_row(
         );
         if checked {
             let c = egui::Rect::from_center_size(
-                egui::pos2(rect.right() - 12.0, rect.center().y),
+                egui::pos2(rect.right() - 16.0, rect.center().y),
                 egui::vec2(14.0, 14.0),
             );
             icons::paint(p, c, Icon::Check, t.accent);
         }
     }
     r
+}
+
+/// A row "label … − value +"; returns the step asked for (-1 or 1).
+fn stepper(ui: &mut Ui, t: &Tokens, label: &str, value: String) -> Option<f32> {
+    let mut step = None;
+    ui.allocate_ui_with_layout(
+        egui::vec2(size::PICKER_W, size::PICKER_ROW),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.add_space(8.0);
+            ui.label(label);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let name = label.to_lowercase();
+                if icons::icon_button(ui, t, Icon::Plus, &format!("Increase {name}")).clicked() {
+                    step = Some(1.0);
+                }
+                let font = style::font_data(ui);
+                ui.add_sized(
+                    [44.0, 20.0],
+                    egui::Label::new(RichText::new(value).font(font)).selectable(false),
+                );
+                if icons::icon_button(ui, t, Icon::Minus, &format!("Decrease {name}")).clicked() {
+                    step = Some(-1.0);
+                }
+            });
+        },
+    );
+    step
 }
 
 /// Body of the tab's Font submenu: where a pick is stored (every tab, or
@@ -1131,6 +1258,7 @@ fn tab_font_menu(
     tab: &crate::core::workspace::Tab,
     session: Option<uuid::Uuid>,
 ) {
+    ui.set_width(size::PICKER_W);
     let chrome = app.chrome;
     let tab_id = tab.id;
     let cfg = session.and_then(|id| app.sessions.get(id)).cloned();
@@ -1168,24 +1296,31 @@ fn tab_font_menu(
         ),
         _ => (global.clone(), app.settings.terminal.font_size),
     };
+    ui.spacing_mut().item_spacing.y = 0.0;
     // Size of the chosen scope.
-    ui.horizontal(|ui| {
-        ui.label("Size");
-        let mut set = None;
-        if icons::icon_button(ui, &chrome, Icon::Minus, "Smaller").clicked() {
-            set = Some(size - 1.0);
+    let trim = |v: f32, d: usize| format!("{v:.d$}");
+    if let Some(d) = stepper(ui, &chrome, "Size", trim(size, 1)) {
+        match (&cfg, this_session) {
+            (Some(c), true) => app
+                .actions
+                .push(Action::SetSessionFontSize(c.id, Some(size + d))),
+            _ => app.actions.push(Action::SetGlobalFontSize(size + d)),
         }
-        ui.label(RichText::new(format!("{size:.1}")).monospace());
-        if icons::icon_button(ui, &chrome, Icon::Plus, "Larger").clicked() {
-            set = Some(size + 1.0);
-        }
-        if let Some(s) = set {
-            match (&cfg, this_session) {
-                (Some(c), true) => app.actions.push(Action::SetSessionFontSize(c.id, Some(s))),
-                _ => app.actions.push(Action::SetGlobalFontSize(s)),
-            }
-        }
-    });
+    }
+    // These two are the same for every tab.
+    let ts = &mut app.settings.terminal;
+    let before = (ts.line_height, ts.letter_spacing);
+    if let Some(d) = stepper(ui, &chrome, "Line height", trim(ts.line_height, 2)) {
+        ts.line_height = ((ts.line_height + d * 0.05) * 20.0).round() / 20.0;
+        ts.line_height = ts.line_height.clamp(1.0, 1.6);
+    }
+    if let Some(d) = stepper(ui, &chrome, "Letter spacing", trim(ts.letter_spacing, 2)) {
+        ts.letter_spacing = ((ts.letter_spacing + d * 0.25) * 4.0).round() / 4.0;
+        ts.letter_spacing = ts.letter_spacing.clamp(-1.0, 2.0);
+    }
+    if before != (ts.line_height, ts.letter_spacing) {
+        app.mark_settings_dirty();
+    }
     if tab.font_size.is_some() {
         ui.label(
             RichText::new("This tab is zoomed (Ctrl+0 resets it).")

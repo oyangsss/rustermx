@@ -5,13 +5,14 @@
 //! the connection (SSH task or local shell) and frees its resources.
 
 use super::emulator::{new_term, GridSize, Listener, SharedTerm, TermEvent, Writer};
+use super::paste::{Paste, Progress};
 use alacritty_terminal::event_loop::{EventLoopSender, Msg};
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 use zeroize::Zeroizing;
 
@@ -130,6 +131,8 @@ pub enum ConnEvent {
 
 pub enum ConnCommand {
     Input(Cow<'static, [u8]>),
+    /// Pasted text, sent piece by piece as the server takes it.
+    Paste(Paste),
     Resize(GridSize),
     /// Open an SFTP channel on the existing transport.
     OpenSftp,
@@ -220,6 +223,10 @@ pub struct TerminalSession {
     pub state: ConnState,
     pub title: Option<String>,
     pub size: GridSize,
+    /// A size asked for, waiting to settle.
+    wanted_size: Option<(GridSize, Instant)>,
+    /// The widget has set a size once.
+    sized: bool,
     pub prompts: VecDeque<PendingPrompt>,
     pub mismatch: Option<HostKeyMismatch>,
     pub banner: Option<String>,
@@ -237,6 +244,10 @@ pub struct TerminalSession {
     pub search: Option<super::search::TermSearch>,
     /// Session log (SSH output), while one is being written.
     pub log: super::logging::SessionLog,
+    /// The paste being sent: its length and progress.
+    pasting: Option<(usize, Arc<Progress>)>,
+    /// Input typed while a local shell is being pasted into.
+    held_input: Mutex<Vec<u8>>,
     /// Arrival time of each line, for the timestamp gutter.
     pub line_clock: super::line_clock::LineClock,
 }
@@ -277,6 +288,8 @@ impl TerminalSession {
             state: ConnState::Connecting("Starting…".into()),
             title: None,
             size,
+            wanted_size: None,
+            sized: false,
             prompts: VecDeque::new(),
             mismatch: None,
             banner: None,
@@ -288,6 +301,8 @@ impl TerminalSession {
             sftp_pending: false,
             search: None,
             log: super::logging::new_log(),
+            pasting: None,
+            held_input: Default::default(),
             line_clock: Default::default(),
         }
     }
@@ -363,10 +378,104 @@ impl TerminalSession {
             Backend::Ssh(tx) => {
                 let _ = tx.send(ConnCommand::Input(bytes));
             }
+            // Typed during a paste: wait, so it does not land inside it.
+            Backend::Local(_) if self.pasting().is_some() => {
+                if let Ok(mut q) = self.held_input.lock() {
+                    q.extend_from_slice(&bytes);
+                }
+            }
             Backend::Local(tx) => {
                 let _ = tx.send(Msg::Input(bytes));
             }
             Backend::None => {}
+        }
+    }
+
+    /// Pastes `text` (line ends `\n`), as a bracketed paste when the program
+    /// asked for that. It is sent in the background: see [`Self::pasting`].
+    /// Refused while an earlier paste is still being sent.
+    pub fn paste(&mut self, text: &str, bracketed: bool) -> bool {
+        if !matches!(self.state, ConnState::Connected) || text.is_empty() {
+            return true;
+        }
+        if self.pasting().is_some() {
+            return false;
+        }
+        let (mut paste, progress) = Paste::new(text, bracketed);
+        let len = paste.len();
+        match &self.backend {
+            Backend::Ssh(tx) => {
+                let _ = tx.send(ConnCommand::Paste(paste));
+            }
+            Backend::Local(tx) if len <= super::paste::CHUNK => {
+                while let Some(b) = paste.next_chunk() {
+                    let _ = tx.send(Msg::Input(b.into()));
+                }
+            }
+            Backend::Local(tx) => {
+                // The PTY does not say when it has taken the input, so the
+                // pieces are paced (about 1 MB a second).
+                let tx = tx.clone();
+                let repaint = self.repaint.clone();
+                std::thread::spawn(move || {
+                    while let Some(b) = paste.next_chunk() {
+                        if tx.send(Msg::Input(b.into())).is_err() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(8));
+                    }
+                    drop(paste);
+                    if let Some(ctx) = repaint {
+                        ctx.request_repaint();
+                    }
+                });
+            }
+            Backend::None => return true,
+        }
+        self.pasting = Some((len, progress));
+        true
+    }
+
+    /// Progress (0 to 1) of the paste being sent, if any.
+    pub fn pasting(&self) -> Option<f32> {
+        self.pasting
+            .as_ref()
+            .filter(|(_, p)| !p.over())
+            .map(|(len, p)| p.sent() as f32 / (*len).max(1) as f32)
+    }
+
+    pub fn cancel_paste(&self) {
+        if let Some((_, p)) = &self.pasting {
+            p.cancel();
+        }
+    }
+
+    /// Asks for a new size. While it keeps changing (the window edge is
+    /// dragged, a panel slides) nothing happens; it is applied once it has
+    /// been the same for a moment, so the program redraws once, not for
+    /// every step.
+    pub fn request_size(&mut self, size: GridSize) {
+        const SETTLE: Duration = Duration::from_millis(50);
+        if size == self.size {
+            self.wanted_size = None;
+            return;
+        }
+        let now = Instant::now();
+        let since = match self.wanted_size {
+            Some((s, t)) if s == size => t,
+            // The first layout applies at once, as does a pause in between.
+            None if !self.sized => now - SETTLE,
+            _ => now,
+        };
+        if now - since >= SETTLE {
+            self.sized = true;
+            self.wanted_size = None;
+            self.resize(size);
+        } else {
+            self.wanted_size = Some((size, since));
+            if let Some(ctx) = &self.repaint {
+                ctx.request_repaint_after(SETTLE - (now - since));
+            }
         }
     }
 
@@ -420,6 +529,15 @@ impl TerminalSession {
     /// Processes pending events. Called once per frame by the UI.
     pub fn poll(&mut self) -> PollOutcome {
         let mut out = PollOutcome::default();
+        if self.pasting.is_some() && self.pasting().is_none() {
+            self.pasting = None;
+            let held = self
+                .held_input
+                .lock()
+                .map(|mut q| std::mem::take(&mut *q))
+                .unwrap_or_default();
+            self.write(held);
+        }
         while let Ok((generation, ev)) = self.conn_rx.try_recv() {
             if generation != self.generation {
                 continue;

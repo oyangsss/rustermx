@@ -186,6 +186,16 @@ impl SessionStore {
         Ok(())
     }
 
+    /// The file and its new content, to be written elsewhere; clears the
+    /// dirty flag. `None` for in-memory stores.
+    pub fn take_unsaved(&mut self) -> Result<Option<(std::path::PathBuf, String)>> {
+        self.dirty = false;
+        match self.path.clone() {
+            Some(path) => Ok(Some((path, self.to_json()?))),
+            None => Ok(None),
+        }
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }

@@ -35,7 +35,9 @@ pub fn can_connect(p: Protocol) -> bool {
 impl NexTermApp {
     fn new_terminal(&self) -> TerminalSession {
         let scrollback = self.settings.terminal.scrollback_lines as usize;
-        TerminalSession::new(Some(self.egui_ctx.clone()), scrollback)
+        let s = TerminalSession::new(Some(self.egui_ctx.clone()), scrollback);
+        self.settings.terminal.apply_options(&s.term);
+        s
     }
 
     /// Connection status of a tab, as the chrome shows it.
@@ -353,7 +355,7 @@ impl NexTermApp {
             let out = sess.poll();
             credentials.extend(out.credentials);
             for text in out.clipboard {
-                self.egui_ctx.copy_text(text);
+                self.clipboard.write(text);
             }
             if let Some(banner) = sess.banner.take() {
                 let mut text = banner.replace("\r\n", "\n").replace('\n', "\r\n");
@@ -395,15 +397,11 @@ impl NexTermApp {
         }
     }
 
-    /// Applies the scrollback setting to every open terminal (old lines beyond
-    /// a smaller limit are dropped).
-    pub fn apply_scrollback(&mut self) {
-        let lines = self.settings.terminal.scrollback_lines as usize;
+    /// Applies the scrollback and word-separator settings to every open
+    /// terminal (old lines beyond a smaller limit are dropped).
+    pub fn apply_term_options(&mut self) {
         for t in self.terminals.values() {
-            t.term.lock().set_options(alacritty_terminal::term::Config {
-                scrolling_history: lines,
-                ..Default::default()
-            });
+            self.settings.terminal.apply_options(&t.term);
         }
     }
 
@@ -424,6 +422,16 @@ impl NexTermApp {
                     t.request_sftp();
                 }
             }
+        }
+    }
+
+    /// Shows a path from the terminal in the tab's file panel.
+    pub fn show_in_file_panel(&mut self, tab_id: u64, path: &str) {
+        if !self.sftp_visible(tab_id) {
+            self.toggle_file_manager(tab_id);
+        }
+        if let Some(fm) = self.file_managers.get_mut(&tab_id) {
+            fm.open_remote(path);
         }
     }
 
@@ -637,20 +645,30 @@ impl NexTermApp {
         };
         let text = crate::terminal::search::buffer_text(&t.term);
         let (dir, file) = self.suggested_file(tab_id, "txt");
-        let mut dialog = rfd::FileDialog::new()
-            .set_title("Save terminal output")
-            .add_filter("Text", &["txt", "log"])
-            .set_file_name(file);
-        if let Some(d) = dir {
-            dialog = dialog.set_directory(d);
-        }
-        let Some(path) = dialog.save_file() else {
-            return;
-        };
-        match std::fs::write(&path, text) {
-            Ok(()) => self.notify(Level::Success, format!("Saved {}", path.display())),
-            Err(e) => self.notify(Level::Error, format!("Could not save: {e}")),
-        }
+        self.pick_path(
+            move |d| {
+                let d = d
+                    .set_title("Save terminal output")
+                    .add_filter("Text", &["txt", "log"])
+                    .set_file_name(file);
+                match dir {
+                    Some(dir) => d.set_directory(dir),
+                    None => d,
+                }
+                .save_file()
+            },
+            move |app, path| {
+                let shown = path.display().to_string();
+                app.in_background(
+                    move || std::fs::write(&path, text).map_err(|e| e.to_string()),
+                    move |app, r| match r {
+                        Some(Ok(())) => app.notify(Level::Success, format!("Saved {shown}")),
+                        Some(Err(e)) => app.notify(Level::Error, format!("Could not save: {e}")),
+                        None => app.notify(Level::Error, "Could not save."),
+                    },
+                );
+            },
+        );
     }
 
     /// Starts or stops writing the session's output to a log file.
@@ -679,17 +697,24 @@ impl NexTermApp {
         }
         let (dir, file) = self.suggested_file(tab_id, "log");
         let (_, title) = self.terminal_label(tab_id);
-        let mut dialog = rfd::FileDialog::new()
-            .set_title("Log session output to…")
-            .add_filter("Log", &["log", "txt"])
-            .set_file_name(file);
-        if let Some(d) = dir {
-            dialog = dialog.set_directory(d);
-        }
-        let Some(path) = dialog.save_file() else {
-            return;
-        };
-        match crate::terminal::logging::LogFile::open(&path, &title) {
+        self.pick_path(
+            move |d| {
+                let d = d
+                    .set_title("Log session output to…")
+                    .add_filter("Log", &["log", "txt"])
+                    .set_file_name(file);
+                match dir {
+                    Some(dir) => d.set_directory(dir),
+                    None => d,
+                }
+                .save_file()
+            },
+            move |app, path| app.start_session_log(tab_id, &title, &path),
+        );
+    }
+
+    fn start_session_log(&mut self, tab_id: u64, title: &str, path: &std::path::Path) {
+        match crate::terminal::logging::LogFile::open(path, title) {
             Ok(f) => {
                 if let Some(t) = self.terminals.get(&tab_id) {
                     if let Ok(mut l) = t.log.lock() {

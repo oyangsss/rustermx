@@ -76,93 +76,97 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
     }
 
     let mut reply = Reply::None;
-    let modal = egui::Modal::new(Id::unique(("conn_prompt", tab_id))).show(ctx, |ui| {
-        ui.set_width(480.0);
-        if !label.is_empty() {
-            ui.label(RichText::new(&label).small().color(chrome.text_secondary));
-        }
-        match &kind {
-            PromptKind::HostKey {
-                host,
-                port,
-                algorithm,
-                fingerprint,
-            } => reply = host_key(ui, &chrome, host, *port, algorithm, fingerprint),
-            PromptKind::Secret {
-                title,
-                message,
-                retry,
-                remember,
-            } => {
-                ui.label(RichText::new(title).heading().strong());
-                ui.add_space(6.0);
-                ui.label(message);
-                if *retry {
-                    ui.label(RichText::new("That was not accepted. Try again.").color(chrome.err));
-                }
-                ui.add_space(8.0);
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut *inputs[0])
-                        .password(true)
-                        .desired_width(f32::INFINITY),
-                );
-                // Read Enter before re-focusing: `lost_focus` is evaluated live.
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if !enter && !ui.ctx().memory(|m| m.focused().is_some()) {
-                    r.request_focus();
-                }
-                match remember {
-                    Some(default) => {
-                        let ticked = remember_state.get_or_insert(*default);
-                        ui.checkbox(ticked, format!("Remember in {store_name}"));
-                    }
-                    None => {
+    let modal = egui::Modal::new(Id::unique(("conn_prompt", tab_id)))
+        .frame(widgets::dialog_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width(480.0);
+            if !label.is_empty() {
+                ui.label(RichText::new(&label).small().color(chrome.text_secondary));
+            }
+            match &kind {
+                PromptKind::HostKey {
+                    host,
+                    port,
+                    algorithm,
+                    fingerprint,
+                } => reply = host_key(ui, &chrome, host, *port, algorithm, fingerprint),
+                PromptKind::Secret {
+                    title,
+                    message,
+                    retry,
+                    remember,
+                } => {
+                    ui.label(RichText::new(title).heading().strong());
+                    ui.add_space(6.0);
+                    ui.label(message);
+                    if *retry {
                         ui.label(
-                            RichText::new("Used for this connection only; not saved to disk.")
-                                .small()
-                                .color(chrome.text_secondary),
+                            RichText::new("That was not accepted. Try again.").color(chrome.err),
                         );
                     }
-                }
-                reply = submit_buttons(ui, &chrome, enter, inputs);
-                if remember.is_some() {
-                    if let Reply::Answer(PromptAnswer::Values(v)) = &mut reply {
-                        let value = v.pop().unwrap_or_default();
-                        reply = Reply::Answer(PromptAnswer::Secret {
-                            value,
-                            remember: remember_state.unwrap_or(false),
-                        });
-                    }
-                }
-            }
-            PromptKind::KeyboardInteractive {
-                title,
-                instructions,
-                prompts,
-            } => {
-                ui.label(RichText::new(title).heading().strong());
-                if !instructions.trim().is_empty() {
-                    ui.add_space(4.0);
-                    ui.label(instructions.trim());
-                }
-                ui.add_space(8.0);
-                let mut enter = false;
-                for (i, (question, echo)) in prompts.iter().enumerate() {
-                    ui.label(question.trim());
+                    ui.add_space(8.0);
                     let r = ui.add(
-                        egui::TextEdit::singleline(&mut *inputs[i])
-                            .password(!echo)
+                        egui::TextEdit::singleline(&mut *inputs[0])
+                            .password(true)
                             .desired_width(f32::INFINITY),
                     );
-                    enter |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if i == 0 && !enter && !ui.ctx().memory(|m| m.focused().is_some()) {
+                    // Read Enter before re-focusing: `lost_focus` is evaluated live.
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if !enter && !ui.ctx().memory(|m| m.focused().is_some()) {
                         r.request_focus();
                     }
+                    match remember {
+                        Some(default) => {
+                            let ticked = remember_state.get_or_insert(*default);
+                            ui.checkbox(ticked, format!("Remember in {store_name}"));
+                        }
+                        None => {
+                            ui.label(
+                                RichText::new("Used for this connection only; not saved to disk.")
+                                    .small()
+                                    .color(chrome.text_secondary),
+                            );
+                        }
+                    }
+                    reply = submit_buttons(ui, &chrome, enter, inputs);
+                    if remember.is_some() {
+                        if let Reply::Answer(PromptAnswer::Values(v)) = &mut reply {
+                            let value = v.pop().unwrap_or_default();
+                            reply = Reply::Answer(PromptAnswer::Secret {
+                                value,
+                                remember: remember_state.unwrap_or(false),
+                            });
+                        }
+                    }
                 }
-                reply = submit_buttons(ui, &chrome, enter, inputs);
+                PromptKind::KeyboardInteractive {
+                    title,
+                    instructions,
+                    prompts,
+                } => {
+                    ui.label(RichText::new(title).heading().strong());
+                    if !instructions.trim().is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(instructions.trim());
+                    }
+                    ui.add_space(8.0);
+                    let mut enter = false;
+                    for (i, (question, echo)) in prompts.iter().enumerate() {
+                        ui.label(question.trim());
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut *inputs[i])
+                                .password(!echo)
+                                .desired_width(f32::INFINITY),
+                        );
+                        enter |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if i == 0 && !enter && !ui.ctx().memory(|m| m.focused().is_some()) {
+                            r.request_focus();
+                        }
+                    }
+                    reply = submit_buttons(ui, &chrome, enter, inputs);
+                }
             }
-        }
-    });
+        });
     if modal.should_close() && matches!(reply, Reply::None) {
         reply = Reply::Answer(PromptAnswer::Cancel);
     }

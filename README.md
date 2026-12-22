@@ -106,9 +106,12 @@ the remote program. Terminal keys:
 
 | Keys | Action |
 |---|---|
-| Ctrl+C | Copy if text is selected, otherwise interrupt (configurable) |
-| Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste |
-| Ctrl+V, Shift+Insert | Paste (bracketed when the program asks for it) |
+| Ctrl+C | Interrupt (can also copy when text is selected: Settings › Keyboard & clipboard) |
+| Ctrl+Shift+C, Ctrl+Insert | Copy (configurable) |
+| Ctrl+Shift+V, Shift+Insert | Paste, bracketed when the program asks for it (configurable); Esc stops a large paste |
+| Right click | Menu, or paste (configurable) |
+| Ctrl+click | Open a link |
+| Alt+drag | Select a block |
 | Shift+PgUp / Shift+PgDn, Shift+Home / Shift+End | Scroll back / return |
 | Double / triple click | Select word / line (Shift overrides mouse reporting) |
 

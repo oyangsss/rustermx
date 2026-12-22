@@ -2594,6 +2594,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "arboard",
  "argon2",
  "async-trait",
  "directories",
@@ -2614,6 +2615,7 @@ dependencies = [
  "serde",
  "serde_json",
  "skrifa",
+ "smithay-clipboard",
  "suppaftp",
  "tempfile",
  "thiserror 2.0.21",

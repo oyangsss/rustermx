@@ -98,6 +98,9 @@ pub fn section_header(
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
     if ui.is_rect_visible(rect) {
+        if open.is_some() {
+            super::motion::row_background(ui, rect, &resp, t, false);
+        }
         let p = ui.painter();
         let mut x = rect.left() + 4.0;
         if let Some(open) = open {
@@ -216,33 +219,92 @@ pub fn card<R>(ui: &mut Ui, t: &Tokens, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-/// The one accent-filled button on a screen.
-pub fn primary_button(ui: &mut Ui, t: &Tokens, text: &str) -> Response {
-    ui.add(
-        egui::Button::new(RichText::new(text).color(t.on_accent))
-            .fill(t.accent)
+/// A dialog button: `fill` at rest, moving toward `hot` on hover, further
+/// while pressed.
+fn filled_button(ui: &mut Ui, text: RichText, fill: egui::Color32, hot: egui::Color32) -> Response {
+    let id = ui.next_auto_id();
+    let last = ui.ctx().read_response(id).filter(|_| ui.is_enabled());
+    let k = icons::hover_fade(ui, id, last.as_ref().is_some_and(|r| r.hovered()));
+    let down = last.is_some_and(|r| r.is_pointer_button_down_on());
+    let fill = icons::lerp(fill, hot, if down { 1.0 } else { 0.55 * k });
+    let r = ui.add(
+        egui::Button::new(text)
+            .fill(fill)
             .corner_radius(CornerRadius::same(radius::CONTROL))
             .min_size(egui::vec2(80.0, 26.0)),
-    )
+    );
+    if r.has_focus() {
+        // Outside the button: the accent button is accent-coloured itself.
+        ui.painter().rect_stroke(
+            r.rect.expand(2.0),
+            CornerRadius::same(radius::MENU),
+            Stroke::new(1.0, super::motion::accent(ui.ctx())),
+            StrokeKind::Inside,
+        );
+    }
+    r
+}
+
+/// The one accent-filled button on a screen.
+pub fn primary_button(ui: &mut Ui, t: &Tokens, text: &str) -> Response {
+    let hot = icons::lerp(t.accent, t.text_primary, 0.25);
+    filled_button(ui, RichText::new(text).color(t.on_accent), t.accent, hot)
 }
 
 /// Destructive action: error-coloured text on a quiet fill.
 pub fn danger_button(ui: &mut Ui, t: &Tokens, text: &str) -> Response {
-    ui.add(
-        egui::Button::new(RichText::new(text).color(t.err))
-            .fill(t.bg_hover)
-            .corner_radius(CornerRadius::same(radius::CONTROL))
-            .min_size(egui::vec2(80.0, 26.0)),
-    )
+    let hot = icons::lerp(t.bg_hover, t.err, 0.25);
+    filled_button(ui, RichText::new(text).color(t.err), t.bg_hover, hot)
 }
 
 pub fn secondary_button(ui: &mut Ui, text: &str) -> Response {
-    ui.add(egui::Button::new(text).min_size(egui::vec2(80.0, 26.0)))
+    let w = &ui.visuals().widgets;
+    let (fill, hot) = (w.inactive.weak_bg_fill, w.active.weak_bg_fill);
+    filled_button(ui, RichText::new(text), fill, hot)
 }
 
 /// Menu entry with a leading icon.
 pub fn menu_item(ui: &mut Ui, icon: Icon, text: &str) -> Response {
-    ui.add(egui::Button::new((icons::atom(icon), text)))
+    add_button(ui, egui::Button::new((icons::atom(icon), text)))
+}
+
+/// A button whose background fades in on hover, with the accent focus ring.
+/// (egui's own buttons switch colour at once and show focus as pressed.)
+pub fn add_button(ui: &mut Ui, b: egui::Button) -> Response {
+    let id = ui.next_auto_id();
+    let hot = ui.is_enabled() && ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let k = icons::hover_fade(ui, id, hot);
+    let saved = ui.visuals().widgets.clone();
+    let w = &mut ui.visuals_mut().widgets;
+    // Menu entries have no background at rest: fade from transparent.
+    w.hovered.weak_bg_fill = w.hovered.weak_bg_fill.gamma_multiply(0.35 + 0.65 * k);
+    let r = ui.add(b);
+    ui.visuals_mut().widgets = saved;
+    super::motion::focus_ring(ui, r.rect, &r, super::motion::accent(ui.ctx()));
+    r
+}
+
+/// [`add_button`] that may be disabled.
+pub fn add_button_enabled(ui: &mut Ui, enabled: bool, b: egui::Button<'_>) -> Response {
+    if enabled {
+        add_button(ui, b)
+    } else {
+        ui.add_enabled(false, b)
+    }
+}
+
+pub fn small_button<'a>(ui: &mut Ui, text: impl egui::IntoAtoms<'a>) -> Response {
+    add_button(ui, egui::Button::new(text).small())
+}
+
+/// The surface of a dialog.
+pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(16))
+}
+
+/// [`add_button`] with just a label (and icon).
+pub fn button<'a>(ui: &mut Ui, text: impl egui::IntoAtoms<'a>) -> Response {
+    add_button(ui, egui::Button::new(text))
 }
 
 /// Tiny theme swatch: background with foreground and a few ANSI colours.
@@ -258,9 +320,9 @@ pub fn theme_swatch(ui: &mut Ui, theme: &TerminalTheme, size: egui::Vec2) -> Res
 pub fn paint_theme_swatch(p: &egui::Painter, rect: egui::Rect, theme: &TerminalTheme) {
     {
         p.rect_filled(rect, CornerRadius::same(2), theme.background.to_color32());
-        let n = 4.0;
+        let n = 6.0;
         let w = (rect.width() - 6.0) / n;
-        for (i, idx) in [1usize, 2, 4, 5].iter().enumerate() {
+        for (i, idx) in [1usize, 2, 3, 4, 5, 6].iter().enumerate() {
             let x = rect.left() + 3.0 + i as f32 * w;
             let r = egui::Rect::from_min_size(
                 egui::pos2(x, rect.bottom() - 5.0),

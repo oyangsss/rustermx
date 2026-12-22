@@ -302,6 +302,8 @@ async fn drive(
             p.answer(a);
         }
         if done(sess) || !sess.state.is_open() {
+            // What happened before the text appeared, such as the new state.
+            sess.poll();
             return seen;
         }
         assert!(

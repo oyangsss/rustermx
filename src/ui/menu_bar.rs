@@ -156,7 +156,7 @@ fn file_menu(ui: &mut Ui, app: &mut NexTermApp) {
         ui.separator();
         item(ui, a, "Lock", "Ctrl+Shift+L", Action::LockNow);
         ui.separator();
-        if ui.button("Quit").clicked() {
+        if super::widgets::button(ui, "Quit").clicked() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             ui.close();
         }

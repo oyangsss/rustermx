@@ -6,6 +6,7 @@
 pub mod client;
 pub mod known_hosts;
 pub mod proxy;
+pub mod stream;
 
 use std::sync::OnceLock;
 

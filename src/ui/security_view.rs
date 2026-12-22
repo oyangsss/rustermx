@@ -156,158 +156,193 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
     };
     let chrome = app.chrome;
     let mut keep = true;
-    let modal = egui::Modal::new(Id::unique("vault_dialog")).show(ctx, |ui| {
-        ui.set_width(440.0);
-        match &mut dialog {
-            VaultDialog::Create {
-                new,
-                confirm,
-                error,
-            } => {
-                ui.label(RichText::new("Set master password").heading().strong());
-                ui.add_space(6.0);
-                ui.label(
+    let busy = app.view.vault_busy;
+    let modal = egui::Modal::new(Id::unique("vault_dialog"))
+        .frame(widgets::dialog_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width(440.0);
+            if busy {
+                ui.disable();
+            }
+            match &mut dialog {
+                VaultDialog::Create {
+                    new,
+                    confirm,
+                    error,
+                } => {
+                    ui.label(RichText::new("Set master password").heading().strong());
+                    ui.add_space(6.0);
+                    ui.label(
                     "The master password encrypts the NexTerm vault and unlocks the idle lock. \
                      It is not stored anywhere and cannot be recovered: if you forget it, the \
                      passwords saved in the vault are lost.",
                 );
-                ui.add_space(8.0);
-                password_field(ui, "Master password", new, true);
-                let enter = password_field(ui, "Repeat", confirm, false);
-                error_line(ui, &chrome, error);
-                match buttons(ui, &chrome, "Set password", enter, false) {
-                    Some(true) => match new_password_check(new, confirm) {
-                        Err(e) => *error = Some(e),
-                        Ok(()) => match app.credentials.vault.create(new) {
+                    ui.add_space(8.0);
+                    password_field(ui, "Master password", new, true);
+                    let enter = password_field(ui, "Repeat", confirm, false);
+                    error_line(ui, &chrome, error);
+                    match buttons(ui, &chrome, "Set password", enter, false) {
+                        Some(true) => match new_password_check(new, confirm) {
+                            Err(e) => *error = Some(e),
                             Ok(()) => {
-                                app.toasts.push(Level::Success, "Master password set");
-                                keep = false;
+                                *error = None;
+                                let new = new.clone();
+                                app.vault_work(
+                                    move |v| v.create(&new),
+                                    |app, r| app.vault_dialog_done(r, "Master password set"),
+                                );
                             }
-                            Err(e) => *error = Some(vault_error(e)),
                         },
-                    },
-                    Some(false) => keep = false,
-                    None => {}
+                        Some(false) => keep = false,
+                        None => {}
+                    }
                 }
-            }
-            VaultDialog::Change {
-                old,
-                new,
-                confirm,
-                error,
-            } => {
-                ui.label(RichText::new("Change master password").heading().strong());
-                ui.add_space(8.0);
-                password_field(ui, "Current master password", old, true);
-                password_field(ui, "New master password", new, false);
-                let enter = password_field(ui, "Repeat new password", confirm, false);
-                error_line(ui, &chrome, error);
-                match buttons(ui, &chrome, "Change", enter, false) {
-                    Some(true) => match new_password_check(new, confirm) {
-                        Err(e) => *error = Some(e),
-                        Ok(()) => match app.credentials.vault.change_password(old, new) {
+                VaultDialog::Change {
+                    old,
+                    new,
+                    confirm,
+                    error,
+                } => {
+                    ui.label(RichText::new("Change master password").heading().strong());
+                    ui.add_space(8.0);
+                    password_field(ui, "Current master password", old, true);
+                    password_field(ui, "New master password", new, false);
+                    let enter = password_field(ui, "Repeat new password", confirm, false);
+                    error_line(ui, &chrome, error);
+                    match buttons(ui, &chrome, "Change", enter, false) {
+                        Some(true) => match new_password_check(new, confirm) {
+                            Err(e) => *error = Some(e),
                             Ok(()) => {
-                                app.toasts.push(Level::Success, "Master password changed");
-                                keep = false;
+                                *error = None;
+                                let (old, new) = (old.clone(), new.clone());
+                                app.vault_work(
+                                    move |v| v.change_password(&old, &new),
+                                    |app, r| app.vault_dialog_done(r, "Master password changed"),
+                                );
                             }
-                            Err(e) => *error = Some(vault_error(e)),
                         },
-                    },
-                    Some(false) => keep = false,
-                    None => {}
+                        Some(false) => keep = false,
+                        None => {}
+                    }
                 }
-            }
-            VaultDialog::Remove { current, error } => {
-                ui.label(RichText::new("Remove master password").heading().strong());
-                ui.add_space(6.0);
-                ui.label(
+                VaultDialog::Remove { current, error } => {
+                    ui.label(RichText::new("Remove master password").heading().strong());
+                    ui.add_space(6.0);
+                    ui.label(
                     "This deletes the NexTerm vault with every password saved in it, and turns \
                      off the idle lock. Sessions will ask for their passwords again.",
                 );
-                ui.add_space(8.0);
-                let enter = password_field(ui, "Current master password", current, true);
-                error_line(ui, &chrome, error);
-                match buttons(ui, &chrome, "Remove", enter, true) {
-                    Some(true) => match app.credentials.vault.destroy(current) {
-                        Ok(()) => {
-                            app.forget_vault_marks();
-                            app.settings.security.lock_on_idle = false;
-                            if app.settings.security.credentials == CredentialStorage::Vault {
-                                app.settings.security.credentials = CredentialStorage::Never;
-                            }
-                            app.mark_settings_dirty();
-                            app.toasts.push(Level::Info, "Master password removed");
-                            keep = false;
+                    ui.add_space(8.0);
+                    let enter = password_field(ui, "Current master password", current, true);
+                    error_line(ui, &chrome, error);
+                    match buttons(ui, &chrome, "Remove", enter, true) {
+                        Some(true) => {
+                            *error = None;
+                            let current = current.clone();
+                            app.vault_work(
+                                move |v| v.destroy(&current),
+                                |app, r| {
+                                    if r.is_ok() {
+                                        app.forget_vault_marks();
+                                        let sec = &mut app.settings.security;
+                                        sec.lock_on_idle = false;
+                                        if sec.credentials == CredentialStorage::Vault {
+                                            sec.credentials = CredentialStorage::Never;
+                                        }
+                                        app.mark_settings_dirty();
+                                    }
+                                    app.vault_dialog_done(r, "Master password removed");
+                                },
+                            );
                         }
-                        Err(e) => *error = Some(vault_error(e)),
-                    },
-                    Some(false) => keep = false,
-                    None => {}
+                        Some(false) => keep = false,
+                        None => {}
+                    }
                 }
-            }
-            VaultDialog::Unlock {
-                password,
-                error,
-                connect,
-            } => {
-                ui.label(RichText::new("Unlock the vault").heading().strong());
-                ui.add_space(6.0);
-                ui.label("Enter the master password to use the passwords saved in the vault.");
-                ui.add_space(8.0);
-                let enter = password_field(ui, "Master password", password, true);
-                error_line(ui, &chrome, error);
-                match buttons(ui, &chrome, "Unlock", enter, false) {
-                    Some(true) => match app.credentials.vault.unlock(password) {
-                        Ok(()) => {
+                VaultDialog::Unlock {
+                    password,
+                    error,
+                    connect,
+                } => {
+                    ui.label(RichText::new("Unlock the vault").heading().strong());
+                    ui.add_space(6.0);
+                    ui.label("Enter the master password to use the passwords saved in the vault.");
+                    ui.add_space(8.0);
+                    let enter = password_field(ui, "Master password", password, true);
+                    error_line(ui, &chrome, error);
+                    match buttons(ui, &chrome, "Unlock", enter, false) {
+                        Some(true) => {
+                            *error = None;
+                            let password = password.clone();
+                            app.vault_work(
+                                move |v| v.unlock(&password),
+                                |app, r| {
+                                    let tabs = match (&r, &mut app.view.vault_dialog) {
+                                        (Ok(()), Some(VaultDialog::Unlock { connect, .. })) => {
+                                            std::mem::take(connect)
+                                        }
+                                        _ => Vec::new(),
+                                    };
+                                    app.vault_dialog_done(r, "");
+                                    for tab in tabs {
+                                        app.connect_tab_unchecked(tab);
+                                    }
+                                },
+                            );
+                        }
+                        Some(false) => {
+                            // Connect anyway: the user is asked for the password.
                             for tab in std::mem::take(connect) {
                                 app.connect_tab_unchecked(tab);
                             }
                             keep = false;
                         }
-                        Err(e) => *error = Some(vault_error(e)),
-                    },
-                    Some(false) => {
-                        // Connect anyway: the user is asked for the password.
-                        for tab in std::mem::take(connect) {
-                            app.connect_tab_unchecked(tab);
-                        }
-                        keep = false;
+                        None => {}
                     }
-                    None => {}
                 }
-            }
-            VaultDialog::DecryptImport {
-                data,
-                file_name,
-                passphrase,
-                error,
-            } => {
-                ui.label(RichText::new("Encrypted backup").heading().strong());
-                ui.add_space(6.0);
-                ui.label(format!(
+                VaultDialog::DecryptImport {
+                    data,
+                    file_name,
+                    passphrase,
+                    error,
+                } => {
+                    ui.label(RichText::new("Encrypted backup").heading().strong());
+                    ui.add_space(6.0);
+                    ui.label(format!(
                     "“{file_name}” is encrypted. Enter the passphrase chosen when it was exported."
                 ));
-                ui.add_space(8.0);
-                let enter = password_field(ui, "Passphrase", passphrase, true);
-                error_line(ui, &chrome, error);
-                match buttons(ui, &chrome, "Open", enter, false) {
-                    Some(true) => match exporter::open_export(data, passphrase) {
-                        Ok(bundle) => {
-                            app.open_import_preview(file_name.clone(), bundle);
-                            keep = false;
+                    ui.add_space(8.0);
+                    let enter = password_field(ui, "Passphrase", passphrase, true);
+                    error_line(ui, &chrome, error);
+                    match buttons(ui, &chrome, "Open", enter, false) {
+                        Some(true) => {
+                            *error = None;
+                            let (data, pass) = (data.clone(), passphrase.clone());
+                            let file_name = file_name.clone();
+                            app.vault_work(
+                                move |_| exporter::open_export(&data, &pass),
+                                move |app, r| match r {
+                                    Ok(bundle) => {
+                                        if app.view.vault_dialog.take().is_some() {
+                                            app.open_import_preview(file_name, bundle);
+                                        }
+                                    }
+                                    Err(exporter::ExportError::WrongPassphrase) => app
+                                        .vault_dialog_error(
+                                            "Wrong passphrase, or the file is damaged.".into(),
+                                        ),
+                                    Err(e) => app
+                                        .vault_dialog_error(format!("Cannot open the backup: {e}")),
+                                },
+                            );
                         }
-                        Err(exporter::ExportError::WrongPassphrase) => {
-                            *error = Some("Wrong passphrase, or the file is damaged.".into())
-                        }
-                        Err(e) => *error = Some(format!("Cannot open the backup: {e}")),
-                    },
-                    Some(false) => keep = false,
-                    None => {}
+                        Some(false) => keep = false,
+                        None => {}
+                    }
                 }
             }
-        }
-    });
-    if modal.should_close() {
+        });
+    if modal.should_close() && !busy {
         keep = false;
     }
     if keep && app.view.vault_dialog.is_none() {
@@ -328,6 +363,7 @@ pub fn lock_screen(ctx: &egui::Context, app: &mut NexTermApp) {
     });
     let now = Instant::now();
     let waiting = app.view.lock.retry_at.filter(|t| *t > now);
+    let checking = app.view.vault_busy;
     if let Some(t) = waiting {
         ctx.request_repaint_after((t - now).min(Duration::from_millis(250)));
     }
@@ -373,14 +409,14 @@ pub fn lock_screen(ctx: &egui::Context, app: &mut NexTermApp) {
                     );
                     ui.add_space(12.0);
                     let r = ui.add_enabled(
-                        waiting.is_none(),
+                        waiting.is_none() && !checking,
                         egui::TextEdit::singleline(&mut *lock.input)
                             .password(true)
                             .hint_text("Master password")
                             .desired_width(width),
                     );
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if !enter && waiting.is_none() {
+                    if !enter && waiting.is_none() && !checking {
                         r.request_focus();
                     }
                     let message = match waiting {
@@ -390,17 +426,24 @@ pub fn lock_screen(ctx: &egui::Context, app: &mut NexTermApp) {
                         )),
                         None => lock.error.clone(),
                     };
-                    if let Some(e) = message {
+                    if checking {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Checking…").color(chrome.text_muted));
+                    } else if let Some(e) = message {
                         ui.add_space(4.0);
                         ui.label(RichText::new(e).color(chrome.err));
                     }
                     ui.add_space(8.0);
                     let clicked = ui
-                        .add_enabled_ui(waiting.is_none(), |ui| {
+                        .add_enabled_ui(waiting.is_none() && !checking, |ui| {
                             widgets::primary_button(ui, &chrome, "Unlock").clicked()
                         })
                         .inner;
-                    if (enter || clicked) && waiting.is_none() && !lock.input.is_empty() {
+                    if (enter || clicked)
+                        && waiting.is_none()
+                        && !checking
+                        && !lock.input.is_empty()
+                    {
                         app.try_unlock();
                     }
                 });
@@ -521,37 +564,42 @@ impl NexTermApp {
         }
     }
 
-    /// Secrets read for an encrypted export: `"{id}/{kind}" → secret` for
-    /// every selected session with saved secrets. Fails if the store is not
-    /// usable (e.g. the vault is locked).
-    pub fn collect_export_secrets(
+    /// Reads the secrets for an encrypted export (`"{id}/{kind}" → secret`
+    /// for every selected session with saved secrets). The returned reader is
+    /// slow and runs off the UI thread. Fails if the store is not usable
+    /// (e.g. the vault is locked).
+    pub fn export_secret_reader(
         &self,
         ids: &[Uuid],
-    ) -> Result<std::collections::BTreeMap<String, SecretString>, String> {
-        let mut out = std::collections::BTreeMap::new();
+    ) -> Result<
+        impl FnOnce() -> Result<std::collections::BTreeMap<String, SecretString>, String> + Send,
+        String,
+    > {
         let wanted: Vec<(Uuid, SecretKind)> = ids
             .iter()
             .filter_map(|id| self.sessions.get(*id))
             .flat_map(|s| s.saved_secrets.iter().map(move |k| (s.id, *k)))
             .collect();
-        if wanted.is_empty() {
-            return Ok(out);
+        let backend = self.credentials.backend(self.settings.security.credentials);
+        if backend.is_none() && !wanted.is_empty() {
+            return Err(
+                "the credential store is not available (unlock the vault first)".to_string(),
+            );
         }
-        let backend = self
-            .credentials
-            .backend(self.settings.security.credentials)
-            .ok_or("the credential store is not available (unlock the vault first)")?;
-        for (id, kind) in wanted {
-            let acc = security::account(id, kind);
-            match backend.get(&acc) {
-                Ok(Some(v)) => {
-                    out.insert(acc, SecretString(v));
+        Ok(move || {
+            let mut out = std::collections::BTreeMap::new();
+            for (id, kind) in wanted {
+                let acc = security::account(id, kind);
+                match backend.as_ref().map(|b| b.get(&acc)) {
+                    Some(Ok(Some(v))) => {
+                        out.insert(acc, SecretString(v));
+                    }
+                    Some(Err(e)) => return Err(format!("reading saved secrets: {e}")),
+                    _ => {}
                 }
-                Ok(None) => {}
-                Err(e) => return Err(format!("reading saved secrets: {e}")),
             }
-        }
-        Ok(out)
+            Ok(out)
+        })
     }
 
     /// Moves secrets from an imported encrypted backup into the store.
@@ -573,25 +621,40 @@ impl NexTermApp {
             );
             return;
         };
-        let mut failed = 0;
-        for (id, kind, value) in secrets {
-            match backend.set(&security::account(id, kind), value.as_str()) {
-                Ok(()) => {
-                    self.sessions.set_secret_saved(id, kind, true);
+        self.in_background(
+            move || {
+                secrets
+                    .into_iter()
+                    .map(|(id, kind, value)| {
+                        let r = backend.set(&security::account(id, kind), value.as_str());
+                        if let Err(e) = &r {
+                            tracing::warn!("storing an imported secret failed: {e}");
+                        }
+                        (id, kind, r.is_ok())
+                    })
+                    .collect::<Vec<_>>()
+            },
+            move |app, stored| {
+                let mut ok = 0;
+                for (id, kind, saved) in stored.unwrap_or_default() {
+                    if saved {
+                        app.sessions.set_secret_saved(id, kind, true);
+                        ok += 1;
+                    } else {
+                        app.sessions.with_requires_input(id);
+                    }
                 }
-                Err(e) => {
-                    tracing::warn!("storing an imported secret failed: {e}");
-                    self.sessions.with_requires_input(id);
-                    failed += 1;
+                if ok < total {
+                    app.toasts.push(
+                        Level::Warning,
+                        format!(
+                            "{} of {total} saved password(s) could not be stored.",
+                            total - ok
+                        ),
+                    );
                 }
-            }
-        }
-        if failed > 0 {
-            self.toasts.push(
-                Level::Warning,
-                format!("{failed} of {total} saved password(s) could not be stored."),
-            );
-        }
+            },
+        );
     }
 
     /// Records user activity and locks after the idle timeout, when the
@@ -665,6 +728,9 @@ impl NexTermApp {
         }
         self.view.prompt_inputs.clear();
         self.view.vault_dialog = None;
+        self.view.paste_prompt = None;
+        self.view.key_capture = Default::default();
+        self.clipboard.cancel();
         self.view.hover_theme = None;
         self.view.hover_theme_next = None;
         self.view.hover_font = None;
@@ -679,16 +745,43 @@ impl NexTermApp {
         tracing::info!("window locked");
     }
 
+    /// Closes the open vault dialog after its operation, or shows the error
+    /// in it.
+    fn vault_dialog_done(&mut self, r: Result<(), VaultError>, message: &str) {
+        match r {
+            Ok(()) => {
+                self.view.vault_dialog = None;
+                if self.view.lock.locked {
+                    // Locked while the key was being derived.
+                    self.credentials.vault.lock();
+                }
+                if !message.is_empty() {
+                    self.toasts.push(Level::Success, message);
+                }
+            }
+            Err(e) => self.vault_dialog_error(vault_error(e)),
+        }
+    }
+
     /// Checks the password typed on the lock screen (it is wiped right after)
     /// and unlocks, or counts a failure and spaces out further attempts.
     pub fn try_unlock(&mut self) {
         let typed = std::mem::take(&mut self.view.lock.input);
-        let result = if self.view.lock.reopen_vault {
-            self.credentials.vault.unlock(&typed)
-        } else {
-            self.credentials.vault.verify(&typed)
-        };
-        drop(typed);
+        let reopen = self.view.lock.reopen_vault;
+        self.view.lock.error = None;
+        self.vault_work(
+            move |v| {
+                if reopen {
+                    v.unlock(&typed)
+                } else {
+                    v.verify(&typed)
+                }
+            },
+            |app, r| app.unlock_checked(r),
+        );
+    }
+
+    fn unlock_checked(&mut self, result: Result<(), VaultError>) {
         let lock = &mut self.view.lock;
         match result {
             Ok(()) => {

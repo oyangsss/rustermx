@@ -323,13 +323,15 @@ fn confirm(
     ok: &str,
 ) -> Option<bool> {
     let mut result = None;
-    let m = egui::Modal::new(Id::unique(("confirm", title))).show(ctx, |ui| {
-        ui.set_width(420.0);
-        ui.label(RichText::new(title).heading().strong());
-        ui.add_space(6.0);
-        ui.label(body);
-        result = buttons(ui, chrome, ok, true);
-    });
+    let m = egui::Modal::new(Id::unique(("confirm", title)))
+        .frame(widgets::dialog_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(RichText::new(title).heading().strong());
+            ui.add_space(6.0);
+            ui.label(body);
+            result = buttons(ui, chrome, ok, true);
+        });
     if m.should_close() && result.is_none() {
         result = Some(false);
     }
@@ -344,22 +346,24 @@ fn text_prompt(
     value: &mut String,
 ) -> Option<bool> {
     let mut result = None;
-    let m = egui::Modal::new(Id::unique(("prompt", title))).show(ctx, |ui| {
-        ui.set_width(420.0);
-        ui.label(RichText::new(title).heading().strong());
-        ui.add_space(8.0);
-        ui.label(label);
-        let r = ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
-        if !r.has_focus() && !r.lost_focus() && ui.memory(|m| m.focused().is_none()) {
-            r.request_focus();
-        }
-        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            result = Some(true);
-        }
-        if let Some(b) = buttons(ui, chrome, "OK", false) {
-            result = Some(b);
-        }
-    });
+    let m = egui::Modal::new(Id::unique(("prompt", title)))
+        .frame(widgets::dialog_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(RichText::new(title).heading().strong());
+            ui.add_space(8.0);
+            ui.label(label);
+            let r = ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
+            if !r.has_focus() && !r.lost_focus() && ui.memory(|m| m.focused().is_none()) {
+                r.request_focus();
+            }
+            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                result = Some(true);
+            }
+            if let Some(b) = buttons(ui, chrome, "OK", false) {
+                result = Some(b);
+            }
+        });
     if m.should_close() && result.is_none() {
         result = Some(false);
     }
@@ -398,43 +402,45 @@ fn export_options(
         .count();
     let custom = dc.themes.custom().len();
     let mut result = None;
-    let m = egui::Modal::new(Id::unique("export_options")).show(ctx, |ui| {
-        ui.set_width(460.0);
-        ui.label(RichText::new("Export sessions").heading().strong());
-        ui.add_space(6.0);
-        ui.label(what);
-        ui.add_space(6.0);
-        ui.add_enabled(
-            custom > 0,
-            egui::Checkbox::new(include_themes, format!("Include custom themes ({custom})")),
-        );
-        ui.checkbox(include_settings, "Include application settings");
-        ui.checkbox(
-            &mut secure.enabled,
-            format!(
+    let m = egui::Modal::new(Id::unique("export_options"))
+        .frame(widgets::dialog_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.label(RichText::new("Export sessions").heading().strong());
+            ui.add_space(6.0);
+            ui.label(what);
+            ui.add_space(6.0);
+            ui.add_enabled(
+                custom > 0,
+                egui::Checkbox::new(include_themes, format!("Include custom themes ({custom})")),
+            );
+            ui.checkbox(include_settings, "Include application settings");
+            ui.checkbox(
+                &mut secure.enabled,
+                format!(
                 "Encrypt with a passphrase and include saved passwords ({with_secrets} session(s))"
             ),
-        );
-        let mut enter = false;
-        if secure.enabled {
-            ui.add_space(4.0);
-            ui.label("Passphrase");
-            ui.add(
-                egui::TextEdit::singleline(&mut *secure.passphrase)
-                    .password(true)
-                    .desired_width(f32::INFINITY),
             );
-            ui.label("Repeat passphrase");
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut *secure.confirm)
-                    .password(true)
-                    .desired_width(f32::INFINITY),
-            );
-            enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if let Some(e) = &secure.error {
-                ui.label(RichText::new(e).color(chrome.err));
-            }
-            ui.label(
+            let mut enter = false;
+            if secure.enabled {
+                ui.add_space(4.0);
+                ui.label("Passphrase");
+                ui.add(
+                    egui::TextEdit::singleline(&mut *secure.passphrase)
+                        .password(true)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label("Repeat passphrase");
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut *secure.confirm)
+                        .password(true)
+                        .desired_width(f32::INFINITY),
+                );
+                enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if let Some(e) = &secure.error {
+                    ui.label(RichText::new(e).color(chrome.err));
+                }
+                ui.label(
                 RichText::new(
                     "The file is encrypted (Argon2id + ChaCha20-Poly1305). Without the passphrase \
                      it cannot be opened, and NexTerm cannot recover it.",
@@ -442,21 +448,21 @@ fn export_options(
                 .small()
                 .color(chrome.text_secondary),
             );
-        } else {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(
-                    "A plain export never contains passwords, passphrases or private keys.",
-                )
-                .small()
-                .color(chrome.text_secondary),
-            );
-        }
-        result = buttons(ui, &chrome, "Export…", false);
-        if enter {
-            result = Some(true);
-        }
-    });
+            } else {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "A plain export never contains passwords, passphrases or private keys.",
+                    )
+                    .small()
+                    .color(chrome.text_secondary),
+                );
+            }
+            result = buttons(ui, &chrome, "Export…", false);
+            if enter {
+                result = Some(true);
+            }
+        });
     let close = m.should_close() && result.is_none();
     match result {
         Some(true) => {
@@ -510,92 +516,94 @@ fn import_preview(ctx: &egui::Context, dc: &DialogCtx, p: &mut ImportPreview) ->
     let total = p.bundle.sessions.len();
     let dups = p.duplicates.iter().filter(|d| **d).count();
     let mut result = None;
-    let m = egui::Modal::new(Id::unique("import_preview")).show(ctx, |ui| {
-        ui.set_width(560.0);
-        ui.label(RichText::new("Import NexTerm backup").heading().strong());
-        ui.label(RichText::new(&p.file_name).color(chrome.text_secondary));
-        ui.add_space(8.0);
-        egui::Grid::new("import_summary")
-            .num_columns(2)
-            .spacing([16.0, 4.0])
-            .show(ui, |ui| {
-                widgets::kv(ui, &chrome, "Sessions in file", total.to_string());
-                widgets::kv(ui, &chrome, "Already present", dups.to_string());
-                widgets::kv(ui, &chrome, "Groups", p.bundle.groups.len().to_string());
-                widgets::kv(
-                    ui,
-                    &chrome,
-                    "Custom themes",
-                    p.bundle.themes.len().to_string(),
-                );
-                if !p.bundle.secrets.is_empty() {
+    let m = egui::Modal::new(Id::unique("import_preview"))
+        .frame(widgets::dialog_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.label(RichText::new("Import NexTerm backup").heading().strong());
+            ui.label(RichText::new(&p.file_name).color(chrome.text_secondary));
+            ui.add_space(8.0);
+            egui::Grid::new("import_summary")
+                .num_columns(2)
+                .spacing([16.0, 4.0])
+                .show(ui, |ui| {
+                    widgets::kv(ui, &chrome, "Sessions in file", total.to_string());
+                    widgets::kv(ui, &chrome, "Already present", dups.to_string());
+                    widgets::kv(ui, &chrome, "Groups", p.bundle.groups.len().to_string());
                     widgets::kv(
                         ui,
                         &chrome,
-                        "Saved passwords",
-                        p.bundle.secrets.len().to_string(),
+                        "Custom themes",
+                        p.bundle.themes.len().to_string(),
                     );
-                }
-                widgets::kv(
-                    ui,
-                    &chrome,
-                    "Settings included",
-                    if p.bundle.settings.is_some() {
-                        "Yes"
-                    } else {
-                        "No"
-                    },
-                );
-                if !p.bundle.app_version.is_empty() {
-                    widgets::kv(
-                        ui,
-                        &chrome,
-                        "Created by",
-                        format!("NexTerm {}", p.bundle.app_version),
-                    );
-                }
-            });
-        for w in &p.bundle.warnings {
-            ui.label(RichText::new(w.to_string()).color(chrome.warn));
-        }
-        ui.add_space(8.0);
-        egui::ScrollArea::vertical()
-            .id_salt("import_list")
-            .max_height(220.0)
-            .show(ui, |ui| {
-                for (s, dup) in p.bundle.sessions.iter().zip(&p.duplicates) {
-                    ui.horizontal(|ui| {
-                        widgets::protocol_badge(ui, s.protocol);
-                        ui.label(&s.name);
-                        ui.label(
-                            RichText::new(s.endpoint())
-                                .color(chrome.text_secondary)
-                                .small(),
+                    if !p.bundle.secrets.is_empty() {
+                        widgets::kv(
+                            ui,
+                            &chrome,
+                            "Saved passwords",
+                            p.bundle.secrets.len().to_string(),
                         );
-                        if *dup {
-                            ui.label(RichText::new("duplicate").small().color(chrome.warn));
-                        }
-                    });
-                }
-            });
-        ui.add_space(8.0);
-        ui.checkbox(
-            &mut p.opts.skip_duplicates,
-            "Skip sessions that already exist",
-        );
-        ui.add_enabled(
-            !p.bundle.themes.is_empty(),
-            egui::Checkbox::new(&mut p.opts.import_themes, "Import custom themes"),
-        );
-        ui.add_enabled(
-            p.bundle.settings.is_some(),
-            egui::Checkbox::new(
-                &mut p.opts.import_settings,
-                "Replace my settings with the ones in the file",
-            ),
-        );
-        result = buttons(ui, &chrome, "Import", false);
-    });
+                    }
+                    widgets::kv(
+                        ui,
+                        &chrome,
+                        "Settings included",
+                        if p.bundle.settings.is_some() {
+                            "Yes"
+                        } else {
+                            "No"
+                        },
+                    );
+                    if !p.bundle.app_version.is_empty() {
+                        widgets::kv(
+                            ui,
+                            &chrome,
+                            "Created by",
+                            format!("NexTerm {}", p.bundle.app_version),
+                        );
+                    }
+                });
+            for w in &p.bundle.warnings {
+                ui.label(RichText::new(w.to_string()).color(chrome.warn));
+            }
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical()
+                .id_salt("import_list")
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    for (s, dup) in p.bundle.sessions.iter().zip(&p.duplicates) {
+                        ui.horizontal(|ui| {
+                            widgets::protocol_badge(ui, s.protocol);
+                            ui.label(&s.name);
+                            ui.label(
+                                RichText::new(s.endpoint())
+                                    .color(chrome.text_secondary)
+                                    .small(),
+                            );
+                            if *dup {
+                                ui.label(RichText::new("duplicate").small().color(chrome.warn));
+                            }
+                        });
+                    }
+                });
+            ui.add_space(8.0);
+            ui.checkbox(
+                &mut p.opts.skip_duplicates,
+                "Skip sessions that already exist",
+            );
+            ui.add_enabled(
+                !p.bundle.themes.is_empty(),
+                egui::Checkbox::new(&mut p.opts.import_themes, "Import custom themes"),
+            );
+            ui.add_enabled(
+                p.bundle.settings.is_some(),
+                egui::Checkbox::new(
+                    &mut p.opts.import_settings,
+                    "Replace my settings with the ones in the file",
+                ),
+            );
+            result = buttons(ui, &chrome, "Import", false);
+        });
     match result {
         Some(true) => Outcome::ConfirmImport,
         Some(false) => Outcome::Close,
@@ -606,24 +614,26 @@ fn import_preview(ctx: &egui::Context, dc: &DialogCtx, p: &mut ImportPreview) ->
 
 fn about(ctx: &egui::Context, chrome: &Tokens) -> Outcome {
     let mut close = false;
-    let m = egui::Modal::new(Id::unique("about")).show(ctx, |ui| {
-        ui.set_width(400.0);
-        ui.horizontal(|ui| {
-            widgets::logo(ui, 44.0, chrome);
-            ui.vertical(|ui| {
-                ui.label(RichText::new("NexTerm").heading().strong());
-                ui.label(
-                    RichText::new(format!("Version {}", crate::APP_VERSION))
-                        .color(chrome.text_secondary),
-                );
+    let m = egui::Modal::new(Id::unique("about"))
+        .frame(widgets::dialog_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.horizontal(|ui| {
+                widgets::logo(ui, 44.0, chrome);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("NexTerm").heading().strong());
+                    ui.label(
+                        RichText::new(format!("Version {}", crate::APP_VERSION))
+                            .color(chrome.text_secondary),
+                    );
+                });
             });
+            ui.add_space(8.0);
+            ui.label("A lightweight, native SSH, SFTP and FTP client written in Rust.");
+            ui.label(RichText::new(crate::BUILD_MILESTONE).color(chrome.text_secondary));
+            ui.add_space(8.0);
+            close = widgets::primary_button(ui, chrome, "Close").clicked();
         });
-        ui.add_space(8.0);
-        ui.label("A lightweight, native SSH, SFTP and FTP client written in Rust.");
-        ui.label(RichText::new(crate::BUILD_MILESTONE).color(chrome.text_secondary));
-        ui.add_space(8.0);
-        close = widgets::primary_button(ui, chrome, "Close").clicked();
-    });
     if close || m.should_close() {
         Outcome::Close
     } else {

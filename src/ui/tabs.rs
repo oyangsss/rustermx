@@ -6,7 +6,9 @@
 
 use super::actions::Action;
 use super::icons::{self, Icon};
+use super::motion;
 use super::style;
+use super::tokens::motion as dur;
 use super::tokens::{radius, size, Status, Tokens};
 use super::widgets;
 use super::{session_tab, settings_view, tab_dialogs, theme_view};
@@ -88,10 +90,10 @@ fn work_area(ui: &mut Ui, app: &mut NexTermApp, area: Rect) {
                         .small()
                         .color(app.chrome.text_secondary),
                 );
-                if ui.small_button("Show all").clicked() {
+                if widgets::small_button(ui, "Show all").clicked() {
                     app.actions.push(Action::ShowAllTabs);
                 }
-                if ui.small_button("Manage…").clicked() {
+                if widgets::small_button(ui, "Manage…").clicked() {
                     app.actions.push(Action::ManageHiddenTabs);
                 }
             });
@@ -479,6 +481,7 @@ fn tab_strip(ui: &mut Ui, app: &mut NexTermApp, switched: bool) {
                             }
                             rects.push((it.index, resp.rect));
                         }
+                        closing_tabs(ui, &t, &items);
                         ui.add_space(2.0);
                         ui.allocate_ui_with_layout(
                             egui::vec2(size::ICON_BUTTON, size::TAB),
@@ -531,6 +534,40 @@ fn tab_strip(ui: &mut Ui, app: &mut NexTermApp, switched: bool) {
             }
         }
     }
+}
+
+/// A tab that was just closed or hidden fades and shrinks at the end of the
+/// strip's row, so the remaining tabs do not jump.
+fn closing_tabs(ui: &mut Ui, t: &Tokens, items: &[TabItem]) {
+    #[derive(Clone, Default)]
+    struct Seen {
+        tabs: Vec<(u64, String)>,
+        gone: Vec<(String, f64)>,
+    }
+    let id = Id::unique("tabs_seen");
+    let now = ui.input(|i| i.time);
+    let mut seen: Seen = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let fade = f64::from(motion::time(ui.ctx(), dur::FAST));
+    for (tab, title) in std::mem::take(&mut seen.tabs) {
+        if !items.iter().any(|i| i.id == tab) {
+            seen.gone.push((title, now));
+        }
+    }
+    seen.tabs = items.iter().map(|i| (i.id, i.title.clone())).collect();
+    seen.gone.retain(|(_, at)| now - at < fade);
+    for (title, at) in &seen.gone {
+        let k = 1.0 - motion::ease_in(((now - at) / fade) as f32);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(120.0 * k, size::TAB), Sense::hover());
+        ui.painter_at(rect).text(
+            rect.left_center() + egui::vec2(12.0, 0.0),
+            Align2::LEFT_CENTER,
+            title,
+            style::font_body(ui),
+            t.text_secondary.gamma_multiply(k),
+        );
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|d| d.insert_temp(id, seen));
 }
 
 struct TabState {
@@ -590,23 +627,44 @@ fn tab_button(
     let close_hovered = close.as_ref().is_some_and(|c| c.hovered());
 
     if ui.is_rect_visible(rect) {
-        let p = ui.painter();
+        let mut painter = ui.painter().clone();
+        painter.multiply_opacity(motion::ease_out(motion::appear(
+            ui.ctx(),
+            Id::unique(("tab", it.id)),
+            dur::BASE,
+        )));
+        let p = &painter;
         let hot = icons::hover_fade(ui, resp.id, resp.hovered() || resp.dragged());
         let bg = if s.active {
             p.rect_filled(rect, CornerRadius::ZERO, t.bg_editor);
             t.bg_editor
         } else {
-            if hot > 0.0 {
+            if resp.is_pointer_button_down_on() {
+                p.rect_filled(rect, CornerRadius::ZERO, t.pressed());
+            } else if hot > 0.0 {
                 p.rect_filled(rect, CornerRadius::ZERO, t.bg_hover.gamma_multiply(hot));
             }
             t.bg_app
         };
-        if s.active || s.secondary {
+        // The indicator grows from the middle when a tab becomes active.
+        let k = ui.ctx().animate_bool_with_time(
+            Id::unique(("tab_indicator", it.id)),
+            s.active || s.secondary,
+            motion::time(ui.ctx(), dur::BASE),
+        );
+        if k > 0.0 {
+            let w = rect.width() * motion::ease_out(k);
             p.rect_filled(
-                Rect::from_min_size(rect.min, egui::vec2(rect.width(), size::INDICATOR)),
+                Rect::from_center_size(
+                    egui::pos2(rect.center().x, rect.top() + size::INDICATOR / 2.0),
+                    egui::vec2(w, size::INDICATOR),
+                ),
                 CornerRadius::ZERO,
                 if s.active { t.accent } else { t.text_muted },
             );
+        }
+        if resp.has_focus() {
+            motion::focus_ring(ui, rect, &resp, t.accent);
         }
         let mut x = rect.left() + 12.0;
         let cy = rect.center().y;
@@ -641,17 +699,19 @@ fn tab_button(
             icons::paint(p, r, Icon::Record, t.err);
         }
         if close.is_some() && (resp.hovered() || close_hovered || s.active) {
-            if close_hovered {
-                p.rect_filled(
-                    close_rect,
-                    CornerRadius::same(radius::CONTROL),
-                    t.bg_selected,
-                );
-            }
-            let color = if close_hovered {
-                t.text_primary
-            } else {
-                t.text_secondary
+            let color = match &close {
+                Some(c) => {
+                    let k = icons::hover_fade(ui, c.id, close_hovered);
+                    let fill = if c.is_pointer_button_down_on() {
+                        t.pressed()
+                    } else {
+                        t.bg_selected.gamma_multiply(k)
+                    };
+                    p.rect_filled(close_rect, CornerRadius::same(radius::CONTROL), fill);
+                    motion::focus_ring(ui, close_rect, c, t.accent);
+                    icons::lerp(t.text_secondary, t.text_primary, k)
+                }
+                None => t.text_secondary,
             };
             icons::paint(p, close_rect.shrink(4.0), Icon::Close, color);
         }
@@ -675,21 +735,20 @@ fn context_menu(ui: &mut Ui, actions: &mut Vec<Action>, t: &TabItem, s: &TabStat
     ui.separator();
     if t.connection {
         let text = if t.live { "Reconnect" } else { "Connect" };
-        if ui.button(text).clicked() {
+        if widgets::button(ui, text).clicked() {
             {
                 actions.push(Action::RequestReconnect(t.id));
                 ui.close();
             }
         }
     }
-    if ui.button("Rename tab…").clicked() {
+    if widgets::button(ui, "Rename tab…").clicked() {
         {
             actions.push(Action::RequestRenameTab(t.id));
             ui.close();
         }
     }
-    if ui
-        .add_enabled(t.connection, egui::Button::new("Duplicate tab"))
+    if widgets::add_button_enabled(ui, t.connection, egui::Button::new("Duplicate tab"))
         .on_hover_text("A new tab with its own, new connection")
         .clicked()
     {
@@ -699,14 +758,13 @@ fn context_menu(ui: &mut Ui, actions: &mut Vec<Action>, t: &TabItem, s: &TabStat
         }
     }
     let pin = if t.pinned { "Unpin tab" } else { "Pin tab" };
-    if ui.button(pin).clicked() {
+    if widgets::button(ui, pin).clicked() {
         {
             actions.push(Action::SetPinned(t.id, !t.pinned));
             ui.close();
         }
     }
-    if ui
-        .button("Hide tab")
+    if widgets::button(ui, "Hide tab")
         .on_hover_text("Keeps the tab and its connection open; View › Tabs shows it again")
         .clicked()
     {
@@ -718,17 +776,12 @@ fn context_menu(ui: &mut Ui, actions: &mut Vec<Action>, t: &TabItem, s: &TabStat
     if s.split_ok {
         ui.menu_button("Move to split view", |ui| {
             let enabled = !s.active;
-            if ui
-                .add_enabled(enabled, egui::Button::new("Side by side"))
-                .clicked()
+            if widgets::add_button_enabled(ui, enabled, egui::Button::new("Side by side")).clicked()
             {
                 actions.push(Action::OpenInSplit(t.id, SplitDir::Vertical));
                 ui.close();
             }
-            if ui
-                .add_enabled(enabled, egui::Button::new("Stacked"))
-                .clicked()
-            {
+            if widgets::add_button_enabled(ui, enabled, egui::Button::new("Stacked")).clicked() {
                 actions.push(Action::OpenInSplit(t.id, SplitDir::Horizontal));
                 ui.close();
             }
@@ -737,24 +790,20 @@ fn context_menu(ui: &mut Ui, actions: &mut Vec<Action>, t: &TabItem, s: &TabStat
             }
         });
     }
-    if t.connection && ui.button("Copy connection details").clicked() {
+    if t.connection && widgets::button(ui, "Copy connection details").clicked() {
         actions.push(Action::CopyConnectionDetails(t.id));
         ui.close();
     }
     ui.separator();
-    if ui.button("Close tab").clicked() {
+    if widgets::button(ui, "Close tab").clicked() {
         actions.push(Action::CloseTab(t.id));
         ui.close();
     }
-    if ui
-        .add_enabled(s.others, egui::Button::new("Close other tabs"))
-        .clicked()
-    {
+    if widgets::add_button_enabled(ui, s.others, egui::Button::new("Close other tabs")).clicked() {
         actions.push(Action::RequestCloseOthers(t.id));
         ui.close();
     }
-    if ui
-        .add_enabled(s.right, egui::Button::new("Close tabs to the right"))
+    if widgets::add_button_enabled(ui, s.right, egui::Button::new("Close tabs to the right"))
         .clicked()
     {
         actions.push(Action::RequestCloseRight(t.id));

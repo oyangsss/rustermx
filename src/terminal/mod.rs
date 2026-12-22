@@ -4,7 +4,9 @@
 pub mod emulator;
 pub mod input;
 pub mod line_clock;
+pub mod links;
 pub mod local;
 pub mod logging;
+pub mod paste;
 pub mod search;
 pub mod session;

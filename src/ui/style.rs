@@ -4,7 +4,7 @@
 //! terminal theme every frame (cheap), and pushed into egui only when they
 //! change, so steady-state frames do no style work.
 
-use super::tokens::{radius, text, Tokens};
+use super::tokens::{motion, radius, text, Tokens};
 use crate::core::settings::AppearanceSettings;
 use eframe::egui::{
     self, epaint::Shadow, style::ScrollStyle, Color32, CornerRadius, FontFamily, FontId, Stroke,
@@ -21,20 +21,26 @@ pub struct StyleKey {
     reduce_motion: bool,
 }
 
+/// The user's setting, or the system's.
+fn reduce_motion(appearance: &AppearanceSettings) -> bool {
+    let by_system = !appearance.animate_anyway && crate::utils::system_motion::reduced();
+    appearance.reduce_motion || by_system
+}
+
 pub fn style_key(tokens: Tokens, appearance: &AppearanceSettings) -> StyleKey {
     StyleKey {
         tokens,
         font_size: appearance.ui_font_size,
         scale: appearance.ui_scale,
         compact_mono: appearance.compact_mono_ui,
-        reduce_motion: appearance.reduce_motion,
+        reduce_motion: reduce_motion(appearance),
     }
 }
 
 pub fn apply(ctx: &egui::Context, t: &Tokens, appearance: &AppearanceSettings) {
     let t = *t;
     let base = appearance.ui_font_size;
-    let reduce_motion = appearance.reduce_motion;
+    let reduce_motion = reduce_motion(appearance);
     super::fonts::set_compact_mono(ctx, appearance.compact_mono_ui);
     ctx.set_theme(if t.dark {
         egui::Theme::Dark
@@ -99,8 +105,8 @@ pub fn apply(ctx: &egui::Context, t: &Tokens, appearance: &AppearanceSettings) {
         w.hovered.corner_radius = r;
         w.hovered.expansion = 0.0;
 
-        w.active.bg_fill = t.bg_selected;
-        w.active.weak_bg_fill = t.bg_selected;
+        w.active.bg_fill = t.pressed();
+        w.active.weak_bg_fill = t.pressed();
         w.active.bg_stroke = Stroke::NONE;
         w.active.fg_stroke = Stroke::new(1.5, t.text_primary);
         w.active.corner_radius = r;
@@ -113,7 +119,8 @@ pub fn apply(ctx: &egui::Context, t: &Tokens, appearance: &AppearanceSettings) {
         w.open.corner_radius = r;
 
         style.visuals = v;
-        style.animation_time = if reduce_motion { 0.0 } else { 0.12 };
+        style.animation_time = if reduce_motion { 0.0 } else { motion::BASE };
+        style.interaction.tooltip_delay = 0.5;
         style.spacing.item_spacing = egui::vec2(8.0, 4.0);
         style.spacing.button_padding = egui::vec2(8.0, 3.0);
         style.spacing.interact_size.y = 24.0;
@@ -149,12 +156,16 @@ pub fn apply(ctx: &egui::Context, t: &Tokens, appearance: &AppearanceSettings) {
         ]
         .into();
     });
+    super::motion::set_accent(ctx, t.accent);
     ctx.set_zoom_factor(appearance.ui_scale);
 }
 
 /// The three UI text sizes as fonts, for code that paints text itself.
 pub fn font_body(ui: &egui::Ui) -> FontId {
-    TextStyle::Body.resolve(ui.style())
+    font_body_of(ui.style())
+}
+pub fn font_body_of(style: &egui::Style) -> FontId {
+    TextStyle::Body.resolve(style)
 }
 pub fn font_meta(ui: &egui::Ui) -> FontId {
     TextStyle::Small.resolve(ui.style())

@@ -75,6 +75,13 @@ pub enum Icon {
     Menu,
     Filter,
     Command,
+    Clipboard,
+    TextCursor,
+    SelectAll,
+    Link,
+    ExternalLink,
+    Eraser,
+    Type,
 }
 
 /// Scales the 24-unit design grid into `rect`.
@@ -164,6 +171,73 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
     };
     use Icon::*;
     match icon {
+        Clipboard => {
+            pen.rect(5.0, 4.0, 14.0, 17.0, 2.0);
+            pen.rect(9.0, 2.0, 6.0, 4.0, 1.0);
+        }
+        TextCursor => {
+            pen.line((12.0, 4.0), (12.0, 20.0));
+            pen.line((9.0, 4.0), (15.0, 4.0));
+            pen.line((9.0, 20.0), (15.0, 20.0));
+        }
+        SelectAll => {
+            for (x, y, dx, dy) in [
+                (4.0, 4.0, 1.0, 1.0),
+                (20.0, 4.0, -1.0, 1.0),
+                (4.0, 20.0, 1.0, -1.0),
+                (20.0, 20.0, -1.0, -1.0),
+            ] {
+                pen.poly(&[(x + 4.0 * dx, y), (x, y), (x, y + 4.0 * dy)]);
+            }
+            pen.line((8.0, 10.0), (16.0, 10.0));
+            pen.line((8.0, 14.0), (14.0, 14.0));
+        }
+        Link => {
+            pen.poly(&[
+                (10.0, 7.0),
+                (7.0, 7.0),
+                (4.0, 9.5),
+                (4.0, 14.5),
+                (7.0, 17.0),
+                (10.0, 17.0),
+            ]);
+            pen.poly(&[
+                (14.0, 7.0),
+                (17.0, 7.0),
+                (20.0, 9.5),
+                (20.0, 14.5),
+                (17.0, 17.0),
+                (14.0, 17.0),
+            ]);
+            pen.line((8.5, 12.0), (15.5, 12.0));
+        }
+        ExternalLink => {
+            pen.poly(&[
+                (11.0, 5.0),
+                (5.0, 5.0),
+                (5.0, 19.0),
+                (19.0, 19.0),
+                (19.0, 13.0),
+            ]);
+            pen.poly(&[(14.0, 4.0), (20.0, 4.0), (20.0, 10.0)]);
+            pen.line((20.0, 4.0), (11.0, 13.0));
+        }
+        Eraser => {
+            pen.closed(&[
+                (9.0, 19.0),
+                (4.0, 14.0),
+                (13.5, 4.5),
+                (19.5, 10.5),
+                (11.0, 19.0),
+            ]);
+            pen.line((8.5, 9.5), (14.5, 15.5));
+            pen.line((9.0, 20.0), (20.0, 20.0));
+        }
+        Type => {
+            pen.poly(&[(5.0, 7.0), (5.0, 5.0), (19.0, 5.0), (19.0, 7.0)]);
+            pen.line((12.0, 5.0), (12.0, 19.0));
+            pen.line((9.0, 19.0), (15.0, 19.0));
+        }
         Plus => {
             pen.line((5.0, 12.0), (19.0, 12.0));
             pen.line((12.0, 5.0), (12.0, 19.0));
@@ -535,12 +609,14 @@ pub fn icon_button_tinted(
         let k = hover_fade(ui, resp.id, hot);
         let p = ui.painter();
         let radius = CornerRadius::same(tokens::radius::CONTROL);
-        if on {
+        if enabled && resp.is_pointer_button_down_on() {
+            p.rect_filled(rect, radius, t.pressed());
+        } else if on {
             p.rect_filled(rect, radius, t.bg_selected);
         } else if k > 0.0 {
             p.rect_filled(rect, radius, t.bg_hover.gamma_multiply(k));
         }
-        if resp.has_focus() && !resp.hovered() {
+        if resp.has_focus() {
             p.rect_stroke(rect, radius, Stroke::new(1.0, t.accent), StrokeKind::Inside);
         }
         let rest = if on { t.text_primary } else { t.text_secondary };
@@ -728,5 +804,12 @@ mod tests {
         Icon::Terminal,
         Icon::WindowMaximize,
         Icon::WindowRestore,
+        Icon::Clipboard,
+        Icon::TextCursor,
+        Icon::SelectAll,
+        Icon::Link,
+        Icon::ExternalLink,
+        Icon::Eraser,
+        Icon::Type,
     ];
 }

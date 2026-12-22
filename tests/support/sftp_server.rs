@@ -257,8 +257,13 @@ impl russh_sftp::server::Handler for FsSftp {
     ) -> Result<Name, Self::Error> {
         let key = String::from_utf8_lossy(handle.as_ref()).into_owned();
         match self.handles.get_mut(&key) {
-            Some(Open::Dir(files)) => match files.take() {
-                Some(files) if !files.is_empty() => Ok(Name { id, files }),
+            Some(Open::Dir(files)) => match files {
+                Some(left) if !left.is_empty() => {
+                    // A piece at a time, as OpenSSH does: a reply has a size limit.
+                    let n = left.len().min(100);
+                    let files = left.drain(..n).collect();
+                    Ok(Name { id, files })
+                }
                 _ => Err(StatusCode::Eof),
             },
             _ => Err(StatusCode::Failure),

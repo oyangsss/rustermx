@@ -21,6 +21,8 @@ fn main() -> Result<()> {
     let general = &boot.settings.general;
     #[allow(unused_mut)]
     let mut options = eframe::NativeOptions {
+        // Clipboard reads must not run on the UI thread; see NexTermApp::clipboard_keys.
+        clipboard_shortcuts: false,
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(nexterm::APP_NAME)
             .with_app_id("nexterm")

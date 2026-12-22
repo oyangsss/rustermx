@@ -159,9 +159,19 @@ pub struct TerminalSettings {
     pub default_terminal_type: String,
     pub scrollback_lines: u32,
     pub copy_on_select: bool,
-    pub paste_on_right_click: bool,
+    pub right_click: RightClick,
     /// Ctrl+C copies when text is selected, otherwise it is sent as SIGINT.
-    pub smart_ctrl_c: bool,
+    pub ctrl_c_copies: bool,
+    /// Ctrl+V pastes instead of sending ^V.
+    pub ctrl_v_pastes: bool,
+    /// Middle click pastes the primary selection (Linux).
+    pub middle_click_paste: bool,
+    /// Characters that end a word when double-clicking.
+    pub word_separators: String,
+    pub paste: PasteSettings,
+    /// Shortcuts such as "Ctrl+Shift+C".
+    pub copy_keys: Vec<String>,
+    pub paste_keys: Vec<String>,
     /// Theme of tabs that inherit, in a dark interface (and "Match terminal").
     pub default_theme: String,
     /// Theme of tabs that inherit, in a light interface.
@@ -215,6 +225,17 @@ impl TerminalSettings {
     }
 }
 
+impl TerminalSettings {
+    /// Scrollback length and word separators, applied to a terminal.
+    pub fn apply_options(&self, term: &crate::terminal::emulator::SharedTerm) {
+        term.lock().set_options(alacritty_terminal::term::Config {
+            scrolling_history: self.scrollback_lines as usize,
+            semantic_escape_chars: self.word_separators.clone(),
+            ..Default::default()
+        });
+    }
+}
+
 impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
@@ -229,8 +250,14 @@ impl Default for TerminalSettings {
             default_terminal_type: "xterm-256color".into(),
             scrollback_lines: 10_000,
             copy_on_select: false,
-            paste_on_right_click: true,
-            smart_ctrl_c: true,
+            right_click: RightClick::default(),
+            ctrl_c_copies: false,
+            ctrl_v_pastes: false,
+            middle_click_paste: true,
+            word_separators: DEFAULT_WORD_SEPARATORS.into(),
+            paste: PasteSettings::default(),
+            copy_keys: DEFAULT_COPY_KEYS.map(String::from).to_vec(),
+            paste_keys: DEFAULT_PASTE_KEYS.map(String::from).to_vec(),
             default_theme: DEFAULT_THEME_ID.into(),
             default_light_theme: DEFAULT_LIGHT_THEME_ID.into(),
             background_opacity: 1.0,
@@ -238,6 +265,44 @@ impl Default for TerminalSettings {
             zoom: ZoomSettings::default(),
             gutter_timestamps: false,
             gutter_line_numbers: false,
+        }
+    }
+}
+
+simple_enum!(RightClick {
+    #[default]
+    Menu => "Context menu",
+    Paste => "Paste",
+    CopyOrPaste => "Copy if text is selected, else paste",
+});
+
+pub const DEFAULT_COPY_KEYS: [&str; 2] = ["Ctrl+Shift+C", "Ctrl+Insert"];
+pub const DEFAULT_PASTE_KEYS: [&str; 2] = ["Ctrl+Shift+V", "Shift+Insert"];
+/// Paths, host names and IP addresses contain none of these, so a double
+/// click selects them whole.
+pub const DEFAULT_WORD_SEPARATORS: &str = ",│`|:\"' ()[]{}<>\t";
+
+/// Checks before text is pasted into a terminal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PasteSettings {
+    /// Ask before pasting several lines into a program without bracketed
+    /// paste, which would run each line as it arrives.
+    pub confirm_multiline: bool,
+    pub confirm_large: bool,
+    /// "Large" is more than this many KB.
+    pub large_kb: u32,
+    /// Drop the line end at the end, so a pasted command does not run.
+    pub trim_trailing_newline: bool,
+}
+
+impl Default for PasteSettings {
+    fn default() -> Self {
+        Self {
+            confirm_multiline: true,
+            confirm_large: true,
+            large_kb: 5,
+            trim_trailing_newline: false,
         }
     }
 }
@@ -396,6 +461,8 @@ pub struct AppearanceSettings {
     pub file_panel_ratio: f32,
     /// Turn hover fades off.
     pub reduce_motion: bool,
+    /// Animate although the system asks applications not to.
+    pub animate_anyway: bool,
     pub show_sidebar: bool,
     pub show_toolbar: bool,
     pub show_status_bar: bool,
@@ -423,6 +490,7 @@ impl Default for AppearanceSettings {
             file_panel_dual_pane: false,
             file_panel_ratio: 0.45,
             reduce_motion: false,
+            animate_anyway: false,
             show_sidebar: true,
             show_toolbar: true,
             show_status_bar: true,
@@ -544,8 +612,12 @@ impl AppSettings {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let text = toml::to_string_pretty(self)?;
-        write_atomic(path, text.as_bytes())
+        write_atomic(path, self.to_text()?.as_bytes())
+    }
+
+    /// The content of the settings file.
+    pub fn to_text(&self) -> Result<String> {
+        Ok(toml::to_string_pretty(self)?)
     }
 
     pub fn defaults() -> Self {

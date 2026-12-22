@@ -156,12 +156,11 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
                 });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui
-                    .add(egui::Button::new((
-                        super::icons::atom(super::icons::Icon::Copy),
-                        "Copy",
-                    )))
-                    .clicked()
+                if super::widgets::add_button(
+                    ui,
+                    egui::Button::new((super::icons::atom(super::icons::Icon::Copy), "Copy")),
+                )
+                .clicked()
                 {
                     let text: String = rows.iter().map(|(k, v)| format!("{k}: {v}\n")).collect();
                     ui.ctx().copy_text(format!(

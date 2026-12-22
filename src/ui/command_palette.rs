@@ -317,9 +317,9 @@ fn row(ui: &mut egui::Ui, t: &Tokens, e: &Entry, selected: bool) -> egui::Respon
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), size::ROW), Sense::click());
     if ui.is_rect_visible(rect) {
+        super::motion::row_background(ui, rect, &resp, t, selected);
         let p = ui.painter();
         let bg = if selected || resp.hovered() {
-            p.rect_filled(rect, CornerRadius::same(radius::CONTROL), t.bg_selected);
             t.bg_selected
         } else {
             t.bg_elevated

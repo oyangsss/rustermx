@@ -41,9 +41,14 @@ impl PersistedState {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
+        write_atomic(path, self.to_text()?.as_bytes())
+    }
+
+    /// The content of the state file.
+    pub fn to_text(&self) -> Result<String> {
         let mut this = self.clone();
         this.version = STATE_VERSION;
-        write_atomic(path, serde_json::to_string_pretty(&this)?.as_bytes())
+        Ok(serde_json::to_string_pretty(&this)?)
     }
 
     pub fn push_recent(&mut self, id: Uuid) {

@@ -25,6 +25,13 @@
 //! drop C:\a.txt           drop files (separate several with |)
 //! theme github-light      the default terminal theme
 //! mode light              interface mode: dark, light or match
+//! clip a\nb               put text on the (private) clipboard
+//! bigclip 1024            put that many KB of lines on it
+//! ask on                  the questions before pasting: on or off
+//! sessions 500            add saved sessions
+//! animate on              animate even if the system says not to: on or off
+//! nexttab / panel         next tab / show or hide the sidebar
+//! stats name              print the time between frames since the last stats
 //! shot name               save out-dir/name.png
 //! ```
 
@@ -34,6 +41,7 @@ use nexterm::core::session::{AuthMethod, Protocol, SessionConfig};
 use nexterm::core::settings::{CredentialStorage, StartupBehavior, UiMode};
 use nexterm::terminal::session::{ConnState, PromptAnswer, PromptKind};
 use nexterm::ui::actions::Action;
+use nexterm::utils::clipboard::Clipboard;
 use nexterm::utils::paths::AppPaths;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -56,6 +64,9 @@ struct Driver {
     hover: Vec<egui::HoveredFile>,
     drop: Vec<egui::DroppedFileHandle>,
     pointer: egui::Pos2,
+    /// Time between frames since the last `stats` (they are continuous).
+    gaps: Vec<f32>,
+    last_frame: Option<std::time::Instant>,
 }
 
 fn parse_key(s: &str) -> (egui::Key, egui::Modifiers) {
@@ -230,6 +241,60 @@ impl Driver {
                 };
                 10
             }
+            "clip" => {
+                self.app.clipboard.write(rest.replace("\\n", "\n"));
+                5
+            }
+            "bigclip" => {
+                let kb = nums.first().copied().unwrap_or(1024.0) as usize;
+                self.app
+                    .clipboard
+                    .write("0123456789abcde\n".repeat(kb * 64));
+                5
+            }
+            "sessions" => {
+                for i in 0..nums.first().copied().unwrap_or(100.0) as usize {
+                    let mut s = SessionConfig::new(format!("server-{i:04}"), Protocol::Ssh);
+                    s.host = format!("10.0.{}.{}", i / 250, i % 250);
+                    s.group = format!("Group {:02}", i % 12);
+                    self.app.sessions.add(s);
+                }
+                5
+            }
+            "nexttab" => {
+                self.app.actions.push(Action::NextTab);
+                1
+            }
+            "animate" => {
+                self.app.settings.appearance.animate_anyway = rest == "on";
+                2
+            }
+            "panel" => {
+                let a = &mut self.app.settings.appearance;
+                a.show_sidebar = !a.show_sidebar;
+                1
+            }
+            "ask" => {
+                let p = &mut self.app.settings.terminal.paste;
+                (p.confirm_multiline, p.confirm_large) = (rest == "on", rest == "on");
+                1
+            }
+            "stats" => {
+                self.gaps.sort_by(f32::total_cmp);
+                let n = self.gaps.len().max(1);
+                let at = |q: f32| {
+                    let i = ((n as f32 * q) as usize).min(n - 1);
+                    self.gaps.get(i).copied().unwrap_or(0.0)
+                };
+                println!(
+                    "frames {rest}: {n}, median {:.1} ms, p99 {:.1} ms, longest {:.1} ms",
+                    at(0.5),
+                    at(0.99),
+                    at(1.0)
+                );
+                self.gaps.clear();
+                0
+            }
             "shot" => {
                 let path = self.out.join(format!("{}.png", rest.trim()));
                 self.shot_pending = true;
@@ -249,13 +314,18 @@ impl Driver {
 }
 
 impl eframe::App for Driver {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         raw.events.append(&mut self.inject);
+        self.app.clipboard_keys(ctx, raw);
         raw.hovered_files.clone_from(&self.hover);
         raw.dropped_files.append(&mut self.drop);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let now = std::time::Instant::now();
+        if let Some(t) = self.last_frame.replace(now) {
+            self.gaps.push((now - t).as_secs_f32() * 1000.0);
+        }
         self.answer_prompts();
         self.app.run_frame(ui);
         let ctx = ui.ctx().clone();
@@ -326,6 +396,7 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) {
 }
 
 fn main() -> eframe::Result {
+    let _ = tracing_subscriber::fmt().with_target(false).try_init();
     let mut args = std::env::args().skip(1);
     let script_path = PathBuf::from(args.next().expect("script file"));
     let out = PathBuf::from(args.next().unwrap_or_else(|| "screenshots".into()));
@@ -357,6 +428,7 @@ fn main() -> eframe::Result {
     let master = std::env::var("UI_SCRIPT_MASTER").ok();
 
     let options = eframe::NativeOptions {
+        clipboard_shortcuts: false,
         viewport: egui::ViewportBuilder::default()
             .with_title("NexTerm — ui script")
             .with_inner_size([1280.0, 768.0])
@@ -369,6 +441,10 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let mut app = NexTermApp::new(cc, boot);
+            // The user's clipboard is left alone unless the test is about it.
+            if std::env::var_os("UI_SCRIPT_SYSTEM_CLIPBOARD").is_none() {
+                app.clipboard = Clipboard::in_memory(cc.egui_ctx.clone());
+            }
             let mut s = SessionConfig::new("Dev server", Protocol::Ssh);
             s.host = "127.0.0.1".into();
             s.port = port;
@@ -401,6 +477,8 @@ fn main() -> eframe::Result {
                 hover: Vec::new(),
                 drop: Vec::new(),
                 pointer: egui::Pos2::ZERO,
+                gaps: Vec::new(),
+                last_frame: None,
             }))
         }),
     )

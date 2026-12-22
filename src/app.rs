@@ -19,7 +19,9 @@ use crate::ui::style::{self, StyleKey};
 use crate::ui::toasts::Toasts;
 use crate::ui::tokens::Tokens;
 use crate::ui::{conn_prompt, diagnostics, sidebar, statusbar, tabs, toolbar, ViewState};
+use crate::utils::clipboard::{Clipboard, Display};
 use crate::utils::paths::AppPaths;
+use crate::utils::perf;
 use crate::utils::process_stats::ProcessStats;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use std::collections::HashMap;
@@ -84,6 +86,10 @@ pub struct NexTermApp {
     /// Saved-password storage (OS store and master-password vault).
     pub credentials: crate::security::Credentials,
     pub egui_ctx: egui::Context,
+    /// The system clipboard (worker thread).
+    pub clipboard: Clipboard,
+    /// Writes settings, sessions and state (worker thread).
+    saver: crate::utils::saver::Saver,
     settings_dirty_at: Option<Instant>,
     state_dirty_at: Option<Instant>,
     style_key: Option<StyleKey>,
@@ -94,7 +100,9 @@ pub struct NexTermApp {
 
 impl NexTermApp {
     pub fn new(cc: &eframe::CreationContext<'_>, boot: Bootstrap) -> Self {
-        Self::with_context(cc.egui_ctx.clone(), boot)
+        let mut app = Self::with_context(cc.egui_ctx.clone(), boot);
+        app.clipboard = Clipboard::system(cc.egui_ctx.clone(), Display::of(cc));
+        app
     }
 
     /// Builds the app on an egui context; used by [`new`](Self::new) and by
@@ -140,6 +148,8 @@ impl NexTermApp {
             known_hosts: KnownHosts::with_user_file(paths_known_hosts),
             credentials,
             egui_ctx: egui_ctx.clone(),
+            clipboard: Clipboard::in_memory(egui_ctx.clone()),
+            saver: Default::default(),
             settings_dirty_at: None,
             state_dirty_at: None,
             style_key: None,
@@ -369,24 +379,30 @@ impl NexTermApp {
     }
 
     fn persist(&mut self, ctx: &egui::Context, force: bool) {
+        // Files are written on a background thread; see `utils::saver`.
+        for e in self.saver.errors() {
+            self.notify(Level::Error, format!("Could not save: {e}"));
+        }
         if self.sessions.is_dirty() {
-            if let Err(e) = self.sessions.save() {
-                self.notify(Level::Error, format!("Could not save sessions: {e:#}"));
-                // Avoid retrying every frame.
-                let _ = self.sessions.to_json();
+            match self.sessions.take_unsaved() {
+                Ok(Some((path, text))) => self.saver.save(path, text),
+                Ok(None) => {}
+                Err(e) => self.notify(Level::Error, format!("Could not save sessions: {e:#}")),
             }
         }
         let due = |t: Option<Instant>| t.is_some_and(|t| force || t.elapsed() >= SAVE_DEBOUNCE);
         if due(self.settings_dirty_at) {
             self.settings_dirty_at = None;
-            if let Err(e) = self.settings.save(&self.paths.settings_file()) {
-                self.notify(Level::Error, format!("Could not save settings: {e:#}"));
+            match self.settings.to_text() {
+                Ok(text) => self.saver.save(self.paths.settings_file(), text),
+                Err(e) => self.notify(Level::Error, format!("Could not save settings: {e:#}")),
             }
         }
         if due(self.state_dirty_at) {
             self.state_dirty_at = None;
-            if let Err(e) = self.state.save(&self.paths.state_file()) {
-                tracing::warn!("could not save UI state: {e:#}");
+            match self.state.to_text() {
+                Ok(text) => self.saver.save(self.paths.state_file(), text),
+                Err(e) => tracing::warn!("could not save UI state: {e:#}"),
             }
         }
         if self.settings_dirty_at.is_some() || self.state_dirty_at.is_some() {
@@ -405,6 +421,7 @@ impl NexTermApp {
         }
         self.sync_workspace_state();
         self.persist(ctx, true);
+        self.saver.finish();
         self.shutdown_connections();
         tracing::info!("shutdown complete");
     }
@@ -723,21 +740,22 @@ impl NexTermApp {
                 Err(e) => self.notify(Level::Error, format!("Could not delete theme: {e}")),
             },
             Action::ImportThemeFile => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_title("Import terminal theme")
-                    .add_filter("Theme JSON", &["json"])
-                    .pick_file()
-                {
-                    match self.themes.import_file(&path) {
+                self.pick_path(
+                    |d| {
+                        d.set_title("Import terminal theme")
+                            .add_filter("Theme JSON", &["json"])
+                            .pick_file()
+                    },
+                    |app, path| match app.themes.import_file(&path) {
                         Ok(id) => {
-                            self.view.gallery_selected = Some(id.clone());
-                            self.view.theme_draft = None;
-                            self.workspace.open(TabKind::Themes);
-                            self.notify(Level::Success, "Theme imported");
+                            app.view.gallery_selected = Some(id.clone());
+                            app.view.theme_draft = None;
+                            app.workspace.open(TabKind::Themes);
+                            app.notify(Level::Success, "Theme imported");
                         }
-                        Err(e) => self.notify(Level::Error, format!("Theme import failed: {e}")),
-                    }
-                }
+                        Err(e) => app.notify(Level::Error, format!("Theme import failed: {e}")),
+                    },
+                );
             }
             Action::ExportTheme(id) => {
                 let name = self
@@ -745,19 +763,23 @@ impl NexTermApp {
                     .get(&id)
                     .map(|t| t.name.clone())
                     .unwrap_or_default();
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_title("Export terminal theme")
-                    .add_filter("Theme JSON", &["json"])
-                    .set_file_name(format!("{}.json", crate::themes::palette::slugify(&name)))
-                    .save_file()
-                {
-                    match self.themes.export_to(&id, &path) {
+                self.pick_path(
+                    move |d| {
+                        d.set_title("Export terminal theme")
+                            .add_filter("Theme JSON", &["json"])
+                            .set_file_name(format!(
+                                "{}.json",
+                                crate::themes::palette::slugify(&name)
+                            ))
+                            .save_file()
+                    },
+                    move |app, path| match app.themes.export_to(&id, &path) {
                         Ok(()) => {
-                            self.notify(Level::Success, format!("Exported to {}", path.display()))
+                            app.notify(Level::Success, format!("Exported to {}", path.display()))
                         }
-                        Err(e) => self.notify(Level::Error, format!("Theme export failed: {e}")),
-                    }
-                }
+                        Err(e) => app.notify(Level::Error, format!("Theme export failed: {e}")),
+                    },
+                );
             }
             Action::ImportBackup => self.import_backup(),
             Action::ImportWindTermFolder => self.import_windterm_folder(),
@@ -786,6 +808,7 @@ impl NexTermApp {
                 passphrase,
             } => self.export(selection, include_themes, include_settings, passphrase),
             Action::LockNow => self.lock_now(),
+            Action::ChoosePath(target) => self.choose_path(target),
             Action::ForgetSavedSecrets(ids) => {
                 for id in &ids {
                     self.forget_session_secrets(*id);
@@ -808,17 +831,21 @@ impl NexTermApp {
     /// Imports a NexTerm backup (plain or encrypted) or a WindTerm session
     /// file; the format is detected from the content, not the file name.
     fn import_backup(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("Import sessions")
-            .add_filter(
-                "NexTerm backup or WindTerm sessions",
-                &["json", "nxbackup", "sessions"],
-            )
-            .add_filter("All files", &["*"])
-            .pick_file()
-        else {
-            return;
-        };
+        self.pick_path(
+            |d| {
+                d.set_title("Import sessions")
+                    .add_filter(
+                        "NexTerm backup or WindTerm sessions",
+                        &["json", "nxbackup", "sessions"],
+                    )
+                    .add_filter("All files", &["*"])
+                    .pick_file()
+            },
+            |app, path| app.import_backup_file(path),
+        );
+    }
+
+    fn import_backup_file(&mut self, path: std::path::PathBuf) {
         let file_name = path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -881,12 +908,13 @@ impl NexTermApp {
     }
 
     fn import_windterm_folder(&mut self) {
-        if let Some(dir) = rfd::FileDialog::new()
-            .set_title("Import WindTerm sessions: choose the WindTerm or profile folder")
-            .pick_folder()
-        {
-            self.import_windterm(&dir);
-        }
+        self.pick_path(
+            |d| {
+                d.set_title("Import WindTerm sessions: choose the WindTerm or profile folder")
+                    .pick_folder()
+            },
+            |app, dir| app.import_windterm(&dir),
+        );
     }
 
     /// Reads WindTerm sessions from a file or folder and opens the preview.
@@ -922,28 +950,19 @@ impl NexTermApp {
             ),
             _ => format!("nexterm-backup.{ext}"),
         };
-        // Read the secrets before asking for a file, so a locked store is
-        // reported straight away.
-        let secrets = match &passphrase {
+        // A locked store is reported before asking for a file.
+        let read_secrets = match &passphrase {
             Some(_) => {
                 let ids = dialogs::selection_ids(&self.sessions, &selection);
-                match self.collect_export_secrets(&ids) {
-                    Ok(s) => s,
+                match self.export_secret_reader(&ids) {
+                    Ok(r) => Some(r),
                     Err(e) => {
                         self.notify(Level::Error, format!("Export failed: {e}"));
                         return;
                     }
                 }
             }
-            None => Default::default(),
-        };
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("Export sessions")
-            .add_filter(filter, &[ext])
-            .set_file_name(default_name)
-            .save_file()
-        else {
-            return;
+            None => None,
         };
         let themes: Vec<TerminalTheme> = if include_themes {
             self.themes.custom().to_vec()
@@ -953,24 +972,52 @@ impl NexTermApp {
         let settings = include_settings.then_some(&self.settings);
         let mut bundle = exporter::build_export(&self.sessions, &selection, &themes, settings);
         let n = bundle.sessions.len();
-        let result = match passphrase {
-            Some(pass) => {
-                let saved = secrets.len();
-                bundle.secrets = secrets;
-                exporter::seal_export(&bundle, &pass, Default::default())
-                    .and_then(|data| {
-                        crate::utils::fs::write_atomic(&path, &data).map_err(Into::into)
-                    })
-                    .map(|()| format!(" (encrypted, {saved} saved password(s) included)"))
+        // Reading secrets, deriving the key and writing happen off the UI thread.
+        let write = move |path: &std::path::Path| -> Result<String, String> {
+            match (passphrase, read_secrets) {
+                (Some(pass), Some(read)) => {
+                    let secrets = read()?;
+                    let saved = secrets.len();
+                    bundle.secrets = secrets;
+                    let data = exporter::seal_export(&bundle, &pass, Default::default())
+                        .map_err(|e| e.to_string())?;
+                    crate::utils::fs::write_atomic(path, &data).map_err(|e| format!("{e:#}"))?;
+                    Ok(format!(" (encrypted, {saved} saved password(s) included)"))
+                }
+                _ => exporter::write_export(&bundle, path)
+                    .map(|()| String::new())
+                    .map_err(|e| e.to_string()),
             }
-            None => exporter::write_export(&bundle, &path).map(|()| String::new()),
         };
-        match result {
-            Ok(extra) => self.notify(
-                Level::Success,
-                format!("Exported {n} session(s) to {}{extra}", path.display()),
-            ),
-            Err(e) => self.notify(Level::Error, format!("Export failed: {e}")),
+        self.pick_path(
+            move |d| {
+                d.set_title("Export sessions")
+                    .add_filter(filter, &[ext])
+                    .set_file_name(default_name)
+                    .save_file()
+            },
+            move |app, path| {
+                let shown = path.display().to_string();
+                app.in_background(
+                    move || write(&path),
+                    move |app, r| match r {
+                        Some(Ok(extra)) => app.notify(
+                            Level::Success,
+                            format!("Exported {n} session(s) to {shown}{extra}"),
+                        ),
+                        Some(Err(e)) => app.notify(Level::Error, format!("Export failed: {e}")),
+                        None => app.notify(Level::Error, "Export failed."),
+                    },
+                );
+            },
+        );
+    }
+
+    /// The session being edited in the session editor, if it is open.
+    pub(crate) fn edited_session(&mut self) -> Option<&mut SessionConfig> {
+        match &mut self.view.dialog {
+            Some(Dialog::SessionEditor(ed)) => Some(&mut ed.draft),
+            _ => None,
         }
     }
 }
@@ -986,8 +1033,17 @@ impl NexTermApp {
                 tracing::info!("first frame after {} ms", t.as_millis());
             }
         }
+        let _frame = perf::span("frame");
         self.drain_events();
-        self.poll_terminals();
+        {
+            let _s = perf::span("terminal events");
+            self.poll_terminals();
+        }
+        self.poll_vault_work();
+        if !self.view.lock.locked {
+            self.poll_background();
+        }
+        self.poll_clipboard();
         self.poll_transfers();
         self.check_idle_lock(&ctx);
         let native = self.settings.general.native_decorations;
@@ -1008,6 +1064,8 @@ impl NexTermApp {
         if locked {
             // Nothing of the workspace is drawn (no terminal can take the
             // keyboard); connections keep running.
+            self.view.terminal_focused = false;
+            self.view.popups.clear();
             crate::ui::security_view::lock_screen(&ctx, self);
         } else {
             self.handle_shortcuts(&ctx);
@@ -1031,7 +1089,8 @@ impl NexTermApp {
                 || self.view.vault_dialog.is_some()
                 || self.prompt_pending()
                 || self.view.hidden_tabs.is_some()
-                || self.view.tab_switcher.is_some();
+                || self.view.tab_switcher.is_some()
+                || self.view.paste_prompt.is_some();
             crate::ui::menu_bar::show(ui, self, modal);
             if self.settings.appearance.show_toolbar {
                 toolbar::show(ui, self, modal);
@@ -1039,13 +1098,12 @@ impl NexTermApp {
             if self.settings.appearance.show_status_bar {
                 statusbar::show(ui, self, modal);
             }
-            if self.settings.appearance.show_sidebar {
-                sidebar::show(ui, self, modal);
-            }
+            sidebar::show(ui, self, modal);
             tabs::show(ui, self, modal);
 
             dialogs::show(&ctx, self);
             crate::ui::tab_dialogs::show(&ctx, self);
+            crate::ui::clipboard_ops::paste_dialog(&ctx, self);
             crate::ui::security_view::show(&ctx, self);
             if self.view.vault_dialog.is_none() {
                 conn_prompt::show(&ctx, self);
@@ -1060,12 +1118,20 @@ impl NexTermApp {
                     self.toasts.push(Level::Error, e);
                 }
             }
+            self.view.popups.run(&ctx, &[crate::ui::toasts::area_id()]);
         }
 
-        self.process_actions();
+        {
+            let _s = perf::span("actions");
+            self.process_actions();
+        }
         self.prune_terminals();
         self.sync_workspace_state();
-        self.persist(&ctx, false);
+        {
+            let _s = perf::span("saving");
+            self.persist(&ctx, false);
+        }
+        self.collect_copies(&ctx);
 
         if ctx.input(|i| i.viewport().close_requested()) {
             let open = self.open_connection_count();
@@ -1086,6 +1152,10 @@ impl NexTermApp {
 }
 
 impl eframe::App for NexTermApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.clipboard_keys(ctx, raw);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.view.frame_cpu_ms = frame.info().cpu_usage.map(|s| s * 1000.0);
         let hide = self.settings.general.hide_from_capture;
@@ -1104,6 +1174,7 @@ impl eframe::App for NexTermApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Last-chance save in case the close request was not observed.
         if !self.closing {
+            self.saver.finish();
             if self.sessions.is_dirty() {
                 let _ = self.sessions.save();
             }

@@ -73,6 +73,8 @@ Commands:\r
   unicode   wide characters, emoji, combining marks, box drawing\r
   seq N     print N numbered lines (scrollback test)\r
   tick N    print a line every second, N times (output while away)\r
+  flood S   print lines as fast as possible for S seconds (like `yes`)\r
+  bracketed on|off  bracketed paste mode (as bash and zsh turn it on)\r
   size      show the terminal size\r
   top       full-screen demo (alternate screen, resize, mouse); q to quit\r
   exit      end the session (Ctrl+D works too)\r
@@ -188,6 +190,43 @@ impl DevServer {
                     format!("printing {n} lines, one a second\r\n").into_bytes(),
                 )?;
                 return Ok(());
+            }
+            Some("flood") => {
+                let secs: u64 = parts
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(10)
+                    .min(600);
+                let handle = session.handle();
+                tokio::spawn(async move {
+                    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+                    let mut i: u64 = 0;
+                    while std::time::Instant::now() < end {
+                        let mut chunk = String::with_capacity(16 * 1024);
+                        while chunk.len() < 16 * 1024 {
+                            i += 1;
+                            chunk.push_str(&format!(
+                                "y \x1b[3{}m{i:>10}\x1b[0m yes yes yes yes yes yes yes yes\r\n",
+                                i % 8
+                            ));
+                        }
+                        if handle.data(channel, chunk.into_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                    let _ = handle
+                        .data(channel, format!("\r\n{i} lines\r\n{PROMPT}").into_bytes())
+                        .await;
+                });
+                return Ok(());
+            }
+            Some("bracketed") => {
+                let on = parts.next() != Some("off");
+                let mode = if on { "\x1b[?2004h" } else { "\x1b[?2004l" };
+                format!(
+                    "{mode}bracketed paste {}\r\n",
+                    if on { "on" } else { "off" }
+                )
             }
             Some("top") => {
                 sh.fullscreen = true;
@@ -316,6 +355,9 @@ impl server::Handler for DevServer {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        // Input arrives in `data`. A channel that is kept but not read would
+        // stop the connection after 100 packets.
+        self.channels.remove(&channel);
         session.channel_success(channel)?;
         self.shells.entry(channel).or_default();
         let hello = format!(

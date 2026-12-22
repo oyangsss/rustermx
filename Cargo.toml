@@ -48,6 +48,12 @@ uuid = { version = "1", features = ["v4", "serde"] }
 rfd = "0.18"
 # Reads names and pitch of installed fonts (same version egui uses).
 skrifa = "0.49"
+# System clipboard, used from a worker thread (utils::clipboard). Same version
+# and features as egui uses.
+arboard = { version = "3.7", default-features = false }
+# Window handle for screen-capture protection and the Wayland clipboard (same
+# version eframe uses).
+raw-window-handle = "0.6"
 # Async runtime for network connections (created lazily on first connect).
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "fs"] }
 # SSH protocol. The `ring` crypto backend needs no C toolchain beyond cc.
@@ -101,8 +107,6 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
-# Window handle for screen-capture protection (same version eframe uses).
-raw-window-handle = "0.6"
 # Windows Credential Manager.
 windows-native-keyring-store = { version = "1.1", default-features = false }
 
@@ -113,6 +117,8 @@ zbus-secret-service-keyring-store = { version = "1.0", features = ["crypto-rust"
 # Only to choose the X11 backend (XWayland) at start-up; the version eframe
 # already uses.
 winit = { version = "0.30", default-features = false, features = ["x11"] }
+# Clipboard of a native Wayland window (what egui uses there).
+smithay-clipboard = "0.7"
 
 [build-dependencies]
 # Icon and version information in nexterm.exe (Windows targets only; does

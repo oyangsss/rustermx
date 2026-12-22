@@ -10,6 +10,7 @@ use nexterm::core::settings::{CredentialStorage, HostKeyPolicy, StartupBehavior}
 use nexterm::core::workspace::{SplitDir, TabKind};
 use nexterm::terminal::session::{ConnState, PromptAnswer, PromptKind};
 use nexterm::ui::actions::Action;
+use nexterm::utils::clipboard::{Answer, Target};
 use nexterm::utils::paths::AppPaths;
 use russh::server::{self, Auth, Msg, Server as _, Session};
 use russh::{Channel, ChannelId};
@@ -166,6 +167,9 @@ fn boot(root: &Path) -> Bootstrap {
 
 /// One frame of `app` without a window.
 fn run_frame(ctx: &egui::Context, app: &mut NexTermApp, input: egui::RawInput) {
+    let mut input = input;
+    // What eframe calls before each frame.
+    app.clipboard_keys(ctx, &mut input);
     let mut out = ctx.run_ui(input, |ui| app.run_frame(ui));
     // No renderer: the texture updates are dropped on purpose.
     out.textures_delta.clear();
@@ -220,10 +224,20 @@ impl Harness {
         run_frame(&self.ctx, &mut self.app, input);
     }
 
+    /// Lets a changed terminal size take effect (it waits until it is stable).
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.frame();
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        self.frame();
+    }
+
     fn act(&mut self, a: Action) {
         self.app.actions.push(a);
         self.frame();
         self.frame();
+        self.settle();
     }
 
     /// Runs frames until `done` holds (fails after 20 s).
@@ -253,9 +267,7 @@ impl Harness {
         let id = self.app.workspace.active_id().expect("a tab opened");
         self.until("the connection", |app| connected(app, id));
         // Let the first layout settle (the terminal sends its real size).
-        for _ in 0..4 {
-            self.frame();
-        }
+        self.settle();
         id
     }
 
@@ -452,9 +464,7 @@ fn zoom_resizes_the_pty_without_reconnecting() {
         h.events.push(ctrl_wheel(1.0, egui::Modifiers::COMMAND));
         h.frame();
     }
-    for _ in 0..4 {
-        h.frame();
-    }
+    h.settle();
     let size = h.app.workspace.get(id).unwrap().font_size;
     assert_eq!(size, Some(17.0), "four notches of 1 px from 13.5 px");
     let after = h.app.terminals[&id].size;
@@ -571,4 +581,314 @@ fn workspace_survives_a_restart_without_reconnecting() {
     );
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(counters.connections.load(Ordering::SeqCst), connections);
+}
+
+// ----- clipboard, paste and the context menu ----------------------------------------------
+
+const CTRL: egui::Modifiers = egui::Modifiers {
+    ctrl: true,
+    command: true,
+    ..egui::Modifiers::NONE
+};
+const CTRL_SHIFT: egui::Modifiers = egui::Modifiers {
+    shift: true,
+    ..CTRL
+};
+
+fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+fn screen(app: &NexTermApp, tab: u64) -> String {
+    nexterm::terminal::emulator::screen_text(&app.terminals[&tab].term)
+}
+
+impl Harness {
+    fn press(&mut self, k: egui::Key, m: egui::Modifiers) {
+        self.events.push(key(k, m));
+        self.frame();
+        self.frame();
+    }
+
+    fn click(&mut self, pos: egui::Pos2, button: egui::PointerButton) {
+        for pressed in [true, false] {
+            self.events.push(egui::Event::PointerMoved(pos));
+            self.events.push(egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            self.frame();
+        }
+        self.frame();
+    }
+
+    /// What is on the clipboard.
+    fn clipboard(&mut self) -> String {
+        self.app.clipboard.read(Target::Terminal(0)).unwrap();
+        loop {
+            if let Some(a) = self.app.clipboard.poll().pop() {
+                match a {
+                    Answer::Text(_, t) => return t,
+                    other => panic!("{other:?}"),
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn open_terminal(&mut self, addr: SocketAddr) -> u64 {
+        let session = self.add_session(addr, "server");
+        let tab = self.open_connected(session);
+        self.until("the prompt", |app| screen(app, tab).contains("WELCOME"));
+        // The harness answers prompts without their dialog, which would
+        // hand the keyboard back.
+        self.app.terminals.get_mut(&tab).unwrap().focus_requested = true;
+        self.until("terminal focus", |app| app.view.terminal_focused);
+        tab
+    }
+}
+
+#[test]
+fn copy_and_paste_shortcuts_work_in_a_terminal() {
+    let (addr, _counters, _rt) = start_server();
+    let mut h = Harness::new();
+    let tab = h.open_terminal(addr);
+    for (n, (paste, m)) in [
+        (egui::Key::Insert, egui::Modifiers::SHIFT),
+        (egui::Key::V, CTRL_SHIFT),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("pasted-{n}");
+        h.app.clipboard.write(text.clone());
+        h.press(paste, m);
+        h.until("the pasted text", |app| screen(app, tab).contains(&text));
+    }
+    for (copy, m) in [(egui::Key::Insert, CTRL), (egui::Key::C, CTRL_SHIFT)] {
+        h.app.clipboard.write("before".into());
+        nexterm::ui::terminal_view::select_all(&h.app.terminals[&tab]);
+        h.press(copy, m);
+        assert!(h.clipboard().contains("$ pasted-0pasted-1"));
+    }
+}
+
+#[test]
+fn ctrl_c_and_ctrl_v_belong_to_the_shell_unless_chosen() {
+    let (addr, _counters, _rt) = start_server();
+    let mut h = Harness::new();
+    let tab = h.open_terminal(addr);
+    h.app.clipboard.write("from-clipboard".into());
+    h.press(egui::Key::V, CTRL);
+    for _ in 0..20 {
+        h.frame();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!screen(&h.app, tab).contains("from-clipboard"));
+    h.app.settings.terminal.ctrl_v_pastes = true;
+    h.press(egui::Key::V, CTRL);
+    h.until("the pasted text", |app| {
+        screen(app, tab).contains("from-clipboard")
+    });
+    // With the option, Ctrl+C copies a selection and clears it.
+    h.app.settings.terminal.ctrl_c_copies = true;
+    nexterm::ui::terminal_view::select_all(&h.app.terminals[&tab]);
+    h.press(egui::Key::C, CTRL);
+    assert!(!nexterm::ui::terminal_view::has_selection(
+        &h.app.terminals[&tab]
+    ));
+}
+
+#[test]
+fn several_lines_are_confirmed_without_bracketed_paste() {
+    let (addr, _counters, _rt) = start_server();
+    let mut h = Harness::new();
+    let tab = h.open_terminal(addr);
+    h.app.clipboard.write("first\r\nsecond\r\n".into());
+    h.press(egui::Key::Insert, egui::Modifiers::SHIFT);
+    h.until("the question", |app| app.view.paste_prompt.is_some());
+    h.frame();
+    h.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(h.app.view.paste_prompt.is_none());
+    assert!(!screen(&h.app, tab).contains("first"), "cancelled");
+
+    h.until("terminal focus", |app| app.view.terminal_focused);
+    h.press(egui::Key::Insert, egui::Modifiers::SHIFT);
+    h.until("the question", |app| app.view.paste_prompt.is_some());
+    h.frame();
+    h.frame();
+    // The Paste button has the keyboard focus.
+    h.press(egui::Key::Enter, egui::Modifiers::NONE);
+    h.until("the pasted text", |app| screen(app, tab).contains("second"));
+
+    // A program with bracketed paste is not asked about.
+    let mut feeder = nexterm::terminal::emulator::Feeder::default();
+    feeder.feed(&h.app.terminals[&tab].term, b"\x1b[?2004h");
+    h.app.clipboard.write("third\nfourth".into());
+    h.until("terminal focus", |app| app.view.terminal_focused);
+    h.press(egui::Key::Insert, egui::Modifiers::SHIFT);
+    h.until("the pasted text", |app| screen(app, tab).contains("fourth"));
+    assert!(h.app.view.paste_prompt.is_none());
+}
+
+#[test]
+fn a_megabyte_is_pasted_without_stalling_and_can_be_cancelled() {
+    let (addr, _counters, _rt) = start_server();
+    let mut h = Harness::new();
+    let tab = h.open_terminal(addr);
+    h.app.settings.terminal.paste.confirm_large = false;
+    h.app.settings.terminal.paste.confirm_multiline = false;
+    let mut text = "x".repeat(1024 * 1024);
+    // On a line of its own, so it is not split at the edge.
+    text.push_str("\nTHE-END");
+    // The server echoes everything, so both directions are busy at once.
+    h.app.request_paste(tab, &text);
+    assert!(h.app.terminals[&tab].pasting().is_some());
+    let mut slowest = Duration::ZERO;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !screen(&h.app, tab).contains("THE-END") {
+        assert!(
+            Instant::now() < deadline,
+            "the paste did not arrive: {:?}\n{}",
+            h.app.terminals[&tab].pasting(),
+            screen(&h.app, tab)
+        );
+        let t = Instant::now();
+        h.frame();
+        slowest = slowest.max(t.elapsed());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    println!("slowest frame during a 1 MB paste: {slowest:?}");
+    assert!(slowest < Duration::from_millis(500), "{slowest:?}");
+    h.until("the end of the paste", |app| {
+        app.terminals[&tab].pasting().is_none()
+    });
+
+    h.app
+        .request_paste(tab, &text.replace("THE-END", "NOT-SENT").repeat(20));
+    h.press(egui::Key::Escape, egui::Modifiers::NONE);
+    // At once, whatever the server is doing.
+    assert!(h.app.terminals[&tab].pasting().is_none());
+    // The terminal still works.
+    h.app.request_paste(tab, "still-alive");
+    h.until("text after the cancel", |app| {
+        // It follows the cancelled text and may wrap at the edge.
+        screen(app, tab).replace('\n', "").contains("still-alive")
+    });
+    assert!(!screen(&h.app, tab).contains("NOT-SENT"));
+}
+
+#[test]
+fn right_click_follows_the_setting_and_the_menu_uses_the_keyboard() {
+    use nexterm::core::settings::RightClick;
+    let (addr, _counters, _rt) = start_server();
+    let mut h = Harness::new();
+    let tab = h.open_terminal(addr);
+    let middle = egui::pos2(800.0, 500.0);
+    let menu_open = |h: &Harness| egui::Popup::is_any_open(&h.ctx);
+
+    h.click(middle, egui::PointerButton::Secondary);
+    assert!(menu_open(&h));
+    // Esc closes it and gives the keyboard back to the terminal.
+    h.press(egui::Key::Escape, egui::Modifiers::NONE);
+    h.frame();
+    assert!(!menu_open(&h));
+    h.until("terminal focus", |app| app.view.terminal_focused);
+
+    // "s" goes to Select all, Enter runs it.
+    h.click(middle, egui::PointerButton::Secondary);
+    h.events.push(egui::Event::Text("s".into()));
+    h.frame();
+    h.frame();
+    h.press(egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(nexterm::ui::terminal_view::has_selection(
+        &h.app.terminals[&tab]
+    ));
+    h.frame();
+    assert!(!menu_open(&h));
+
+    h.app.settings.terminal.right_click = RightClick::Paste;
+    h.app.clipboard.write("by-right-click".into());
+    h.click(middle, egui::PointerButton::Secondary);
+    assert!(!menu_open(&h));
+    h.until("the pasted text", |app| {
+        screen(app, tab).contains("by-right-click")
+    });
+}
+
+#[test]
+fn a_resize_reaches_the_server_once_it_settles() {
+    let (addr, counters, _rt) = start_server();
+    let mut h = Harness::new();
+    let tab = h.open_terminal(addr);
+    std::thread::sleep(Duration::from_millis(100));
+    h.frame();
+    let before = counters.resizes.load(Ordering::SeqCst);
+    let size = h.app.terminals[&tab].size;
+    // The sidebar slides out: the terminal gets wider in every frame.
+    h.app.settings.appearance.show_sidebar = false;
+    for _ in 0..12 {
+        h.frame();
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    h.until("the new size", |app| {
+        app.terminals[&tab].size.cols > size.cols
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    h.frame();
+    std::thread::sleep(Duration::from_millis(200));
+    let steps = counters.resizes.load(Ordering::SeqCst) - before;
+    assert!(steps <= 2, "{steps} resizes for one change");
+}
+
+#[test]
+fn copy_and_paste_work_in_a_local_shell() {
+    let mut h = Harness::new();
+    h.act(Action::OpenLocalShell);
+    let tab = h.app.workspace.active_id().unwrap();
+    h.until("the local shell", |app| {
+        connected(app, tab) && !screen(app, tab).trim().is_empty()
+    });
+    h.app.terminals.get_mut(&tab).unwrap().focus_requested = true;
+    h.until("terminal focus", |app| app.view.terminal_focused);
+    h.app.clipboard.write("echo local-0".into());
+    h.press(egui::Key::Insert, egui::Modifiers::SHIFT);
+    h.until("the pasted text", |app| {
+        screen(app, tab).contains("echo local-0")
+    });
+    h.app.clipboard.write("local-1".into());
+    h.press(egui::Key::V, CTRL_SHIFT);
+    h.until("the pasted text", |app| {
+        screen(app, tab).contains("local-1")
+    });
+    for (copy, m) in [(egui::Key::Insert, CTRL), (egui::Key::C, CTRL_SHIFT)] {
+        h.app.clipboard.write("before".into());
+        nexterm::ui::terminal_view::select_all(&h.app.terminals[&tab]);
+        h.press(copy, m);
+        assert!(h.clipboard().contains("local-1"));
+    }
+
+    // A large paste is paced, keeps the window going and stops with Esc.
+    h.app.settings.terminal.paste.confirm_large = false;
+    h.app.request_paste(tab, &"x".repeat(1024 * 1024));
+    let mut slowest = Duration::ZERO;
+    for _ in 0..20 {
+        let t = Instant::now();
+        h.frame();
+        slowest = slowest.max(t.elapsed());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let sent = h.app.terminals[&tab].pasting().expect("still pasting");
+    println!("local: {sent:.2} sent, slowest frame {slowest:?}");
+    assert!(slowest < Duration::from_millis(500), "{slowest:?}");
+    h.press(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(h.app.terminals[&tab].pasting().is_none());
 }

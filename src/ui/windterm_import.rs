@@ -38,99 +38,103 @@ pub fn show(
 ) -> PreviewResult {
     let mut result = PreviewResult::Open;
     let mut changed = false;
-    let modal = egui::Modal::new(Id::unique("windterm_import")).show(ctx, |ui| {
-        ui.set_width(720.0);
-        ui.label(RichText::new("WindTerm Import Preview").heading().strong());
-        for f in &p.import.files {
-            ui.label(
-                RichText::new(f.display().to_string())
-                    .color(chrome.text_secondary)
-                    .small(),
-            );
-        }
-        ui.add_space(8.0);
+    let modal = egui::Modal::new(Id::unique("windterm_import"))
+        .frame(widgets::dialog_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width(720.0);
+            ui.label(RichText::new("WindTerm Import Preview").heading().strong());
+            for f in &p.import.files {
+                ui.label(
+                    RichText::new(f.display().to_string())
+                        .color(chrome.text_secondary)
+                        .small(),
+                );
+            }
+            ui.add_space(8.0);
 
-        let s = p.import.summary();
-        egui::Grid::new("windterm_summary")
-            .num_columns(2)
-            .spacing([16.0, 3.0])
-            .show(ui, |ui| {
-                widgets::kv(ui, chrome, "Total sessions detected", s.total.to_string());
-                widgets::kv(ui, chrome, "Supported sessions", s.supported.to_string());
-                widgets::kv(
-                    ui,
-                    chrome,
-                    "Sessions requiring review",
-                    s.review.to_string(),
-                );
-                widgets::kv(ui, chrome, "Duplicate sessions", s.duplicates.to_string());
-                widgets::kv(ui, chrome, "Unsupported records", s.unsupported.to_string());
-                widgets::kv(
-                    ui,
-                    chrome,
-                    "Saved logins not migrated",
-                    s.need_credentials.to_string(),
-                );
-            });
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(
-                "Passwords and WindTerm saved logins are never imported. Those sessions are \
+            let s = p.import.summary();
+            egui::Grid::new("windterm_summary")
+                .num_columns(2)
+                .spacing([16.0, 3.0])
+                .show(ui, |ui| {
+                    widgets::kv(ui, chrome, "Total sessions detected", s.total.to_string());
+                    widgets::kv(ui, chrome, "Supported sessions", s.supported.to_string());
+                    widgets::kv(
+                        ui,
+                        chrome,
+                        "Sessions requiring review",
+                        s.review.to_string(),
+                    );
+                    widgets::kv(ui, chrome, "Duplicate sessions", s.duplicates.to_string());
+                    widgets::kv(ui, chrome, "Unsupported records", s.unsupported.to_string());
+                    widgets::kv(
+                        ui,
+                        chrome,
+                        "Saved logins not migrated",
+                        s.need_credentials.to_string(),
+                    );
+                });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Passwords and WindTerm saved logins are never imported. Those sessions are \
                  marked \"credentials required\" and ask for them on first connect.",
-            )
-            .color(chrome.text_secondary)
-            .small(),
-        );
-        for w in &p.import.warnings {
-            ui.label(RichText::new(w.to_string()).color(chrome.warn));
-        }
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if ui.small_button("Select all").clicked() {
-                for it in &mut p.import.items {
-                    it.selected = it.importable() && !it.is_duplicate();
-                }
-            }
-            if ui.small_button("Select none").clicked() {
-                for it in &mut p.import.items {
-                    it.selected = false;
-                }
-            }
-            ui.label(
-                RichText::new("Duplicates are not selected; tick one to import a copy.")
-                    .color(chrome.text_secondary)
-                    .small(),
+                )
+                .color(chrome.text_secondary)
+                .small(),
             );
-        });
-        ui.separator();
+            for w in &p.import.warnings {
+                ui.label(RichText::new(w.to_string()).color(chrome.warn));
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if widgets::small_button(ui, "Select all").clicked() {
+                    for it in &mut p.import.items {
+                        it.selected = it.importable() && !it.is_duplicate();
+                    }
+                }
+                if widgets::small_button(ui, "Select none").clicked() {
+                    for it in &mut p.import.items {
+                        it.selected = false;
+                    }
+                }
+                ui.label(
+                    RichText::new("Duplicates are not selected; tick one to import a copy.")
+                        .color(chrome.text_secondary)
+                        .small(),
+                );
+            });
+            ui.separator();
 
-        egui::ScrollArea::vertical()
-            .id_salt("windterm_list")
-            .max_height(360.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for group in p.import.groups() {
-                    changed |= group_block(ui, chrome, p, &group);
+            egui::ScrollArea::vertical()
+                .id_salt("windterm_list")
+                .max_height(360.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for group in p.import.groups() {
+                        changed |= group_block(ui, chrome, p, &group);
+                    }
+                });
+            ui.separator();
+
+            let selected = p.import.summary().selected;
+            ui.add_space(6.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = format!("Import {selected} session(s)");
+                let ok = widgets::add_button_enabled(
+                    ui,
+                    selected > 0,
+                    egui::Button::new(RichText::new(label).color(chrome.on_accent))
+                        .fill(chrome.accent),
+                );
+                if ok.clicked() {
+                    result = PreviewResult::Import;
+                }
+                if widgets::secondary_button(ui, "Cancel").clicked() {
+                    result = PreviewResult::Cancel;
                 }
             });
-        ui.separator();
-
-        let selected = p.import.summary().selected;
-        ui.add_space(6.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let label = format!("Import {selected} session(s)");
-            let ok = ui.add_enabled(
-                selected > 0,
-                egui::Button::new(RichText::new(label).color(chrome.on_accent)).fill(chrome.accent),
-            );
-            if ok.clicked() {
-                result = PreviewResult::Import;
-            }
-            if widgets::secondary_button(ui, "Cancel").clicked() {
-                result = PreviewResult::Cancel;
-            }
         });
-    });
     if changed {
         p.import.refresh_duplicates(store);
     }
@@ -301,7 +305,7 @@ fn edit_fields(ui: &mut Ui, it: &mut ImportItem) -> bool {
                     it.set_protocol(proto);
                     changed = true;
                 }
-                if it.unsupported.is_some() && ui.small_button("Use SSH").clicked() {
+                if it.unsupported.is_some() && widgets::small_button(ui, "Use SSH").clicked() {
                     it.set_protocol(Protocol::Ssh);
                     changed = true;
                 }

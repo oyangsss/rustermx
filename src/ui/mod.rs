@@ -2,6 +2,8 @@
 //! [`actions::Action`]s; the app applies them at the end of the frame.
 
 pub mod actions;
+pub mod background;
+pub mod clipboard_ops;
 pub mod command_palette;
 pub mod conn_prompt;
 pub mod diagnostics;
@@ -11,7 +13,9 @@ pub mod font_picker;
 pub mod fonts;
 pub mod icon;
 pub mod icons;
+pub mod keys;
 pub mod menu_bar;
+pub mod motion;
 pub mod security_view;
 pub mod session_editor;
 pub mod session_tab;
@@ -22,6 +26,7 @@ pub mod style;
 pub mod tab_dialogs;
 pub mod tabs;
 pub mod term_glyphs;
+pub mod terminal_menu;
 pub mod terminal_preview;
 pub mod terminal_view;
 pub mod theme_view;
@@ -73,6 +78,11 @@ pub struct ViewState {
     pub prompt_remember: Option<bool>,
     /// Master-password / unlock / encrypted-import dialog.
     pub vault_dialog: Option<security_view::VaultDialog>,
+    /// A master password is being checked (off the UI thread).
+    pub vault_busy: bool,
+    pub vault_jobs: background::Background,
+    /// File dialogs, exports and other work running off the UI thread.
+    pub background: background::Background,
     /// Time from process start to the first frame.
     pub startup_time: Option<std::time::Duration>,
     /// Idle lock screen.
@@ -88,6 +98,14 @@ pub struct ViewState {
     /// "Terminal zoom: 16 px" shown briefly over a terminal (tab, size, when).
     pub zoom_flash: Option<(u64, f32, std::time::Instant)>,
     pub fullscreen: bool,
+    /// "Copied" shown briefly over a terminal (tab, when).
+    pub copied_flash: Option<(u64, std::time::Instant)>,
+    /// A paste waiting for confirmation.
+    pub paste_prompt: Option<clipboard_ops::PastePrompt>,
+    /// Recording a shortcut in Settings › Keyboard.
+    pub key_capture: clipboard_ops::KeyCapture,
+    /// Opening and closing animations.
+    pub popups: motion::Popups,
     /// Landing page: quick-connect text and session filter.
     pub landing: tab_dialogs::Landing,
 }

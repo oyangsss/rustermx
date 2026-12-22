@@ -6,6 +6,67 @@ All notable changes to NexTerm are listed here. The format follows
 
 ## [Unreleased]
 
+### Phase 8 (continued): Clipboard, stability, motion
+
+Screenshots and a recording are in `docs/screenshots/clipboard-motion/`.
+
+#### Fixed
+- **"Not Responding" on paste.** The clipboard was read on the window's own
+  thread. When the application that owns the clipboard is slow to answer
+  (Excel, a browser, remote desktop), the whole window waited for it: with an
+  owner that takes 6 s, one frame took 6,011 ms and Windows reported the
+  window as hung. The clipboard now has its own thread and a 2 s limit, after
+  which a short message appears; in the same test the longest frame is 32 ms.
+- **A large paste could hang an SSH connection for good.** When both sides
+  were sending at once, each waited for the other to read. Reading no longer
+  waits for writing.
+- These no longer run on the window's thread either: saving settings,
+  sessions and state, master password checks, encrypted export and import,
+  the credential store, and the system's file dialogs.
+- A terminal that changes size step by step (dragging the window edge, a
+  sliding panel) tells the server its new size once, not at every step.
+
+#### Added
+- **Copy and paste keys**: Ctrl+Shift+C or Ctrl+Insert copies, Ctrl+Shift+V or
+  Shift+Insert pastes, in SSH and local tabs. All can be changed in the new
+  Settings › Keyboard & clipboard page. Options: Ctrl+C copies when text is
+  selected, Ctrl+V pastes, copy on select, paste with the middle button
+  (Linux).
+- Copied text has no trailing spaces, and lines the terminal wrapped are
+  joined again. *Copy as rich text* keeps the colours. "Copied" shows briefly.
+- **Questions before pasting** several lines into a program without bracketed
+  paste (Paste, Paste as single line, Cancel, *Don't ask again*), and before
+  pasting more than 5 KB (adjustable). *Remove the line end at the end* is an
+  option.
+- A large paste is sent in pieces, shows its progress, and stops with Esc.
+- **Right-click menu in the terminal**: copy, paste, select all, find, clear,
+  save output, session log, split, theme and font; on a link, a path or an IP
+  address also open or copy it, and *Open in file panel* for a path. Arrow
+  keys, Enter, Esc and first letters work. Right-click can paste instead
+  (*Right-click action*).
+- Alt+drag selects a block, triple click a line, double click a whole path or
+  address (the separators can be changed), Ctrl+click opens a link.
+- **Theme and font menus**: search, groups, colour swatches, fonts in their
+  own face, preview on hover or with the arrow keys, Esc to go back; size,
+  line height and letter spacing in the font menu.
+- Short animations for menus, dialogs, tabs, panels and messages, and hover,
+  pressed and focus states on buttons, rows and tabs. *Reduce animations* in
+  Settings › Appearance turns motion off, and so does the system's own
+  setting (*Animate anyway* overrides that).
+
+#### Changed
+- **In a terminal, Ctrl+C always interrupts and Ctrl+V goes to the program**
+  unless the two options above are on. Before, both copied and pasted.
+- Right-click in a terminal opens the menu by default.
+- The session list draws only the rows that are visible.
+
+#### Known limits
+- Submenus open at once on hover, without a delay.
+- On Linux, the middle button still reads the selection on the window's
+  thread (this is inside the windowing library).
+- Hidden links (OSC 8) are not recognised; visible addresses are.
+- Fonts installed on the computer are listed in the interface font.
+
 ### Phase 8 (continued): Appearance persistence, manual lock, terminal fonts
 
 Screenshots are in `docs/screenshots/appearance-lock/`.

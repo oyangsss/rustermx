@@ -397,6 +397,10 @@ pub struct FileManager {
     remote: Pane,
     remote_start: String,
     remote_started: bool,
+    /// Folder asked for from the terminal, opened once SFTP is ready.
+    go_to: Option<String>,
+    /// The next remote listing may fall back to the parent folder.
+    try_parent: bool,
     local_started: bool,
     active: Side,
     tx: Sender<FmEvent>,
@@ -435,6 +439,8 @@ impl FileManager {
             remote: Pane::new(Side::Remote, String::new(), settings.show_hidden),
             remote_start,
             remote_started: false,
+            go_to: None,
+            try_parent: false,
             local_started: false,
             active: Side::Remote,
             tx,
@@ -490,13 +496,21 @@ impl FileManager {
                     pane.loading = false;
                     return;
                 };
+                let try_parent = std::mem::take(&mut self.try_parent);
                 rt.spawn(async move {
-                    let r = async {
-                        let p = sftp::remote_canonical(&s, &path).await?;
+                    let list = async |path: &str| {
+                        let p = sftp::remote_canonical(&s, path).await?;
                         let list = sftp::list_remote(&s, &p).await?;
                         anyhow::Ok((p, list))
+                    };
+                    let mut r = list(&path).await;
+                    if let (Err(_), true, Some((dir, _))) = (&r, try_parent, path.rsplit_once('/'))
+                    {
+                        let dir = if dir.is_empty() { "/" } else { dir };
+                        if let Ok(ok) = list(dir).await {
+                            r = Ok(ok);
+                        }
                     }
-                    .await;
                     let (path, result) = match r {
                         Ok((p, l)) => (p, Ok(l)),
                         Err(e) => (path, Err(format!("{e:#}"))),
@@ -811,6 +825,15 @@ impl FileManager {
         &self.remote.path
     }
 
+    /// Opens the panel on `path` of the server (a file opens its folder).
+    pub fn open_remote(&mut self, path: &str) {
+        self.visible = true;
+        self.active = Side::Remote;
+        // "~/x" is relative to the login folder, which is where SFTP starts.
+        self.go_to = Some(path.strip_prefix("~/").unwrap_or(path).to_string());
+        self.repaint.request_repaint();
+    }
+
     pub fn show(&mut self, ui: &mut Ui, fc: &mut FmCtx) -> FmOutput {
         let mut out = FmOutput::default();
         self.poll(fc);
@@ -832,6 +855,12 @@ impl FileManager {
             // Connection gone: list again once a new session arrives.
             (None, true) => self.remote_started = false,
             _ => {}
+        }
+        if fc.sftp.is_some() {
+            if let Some(p) = self.go_to.take() {
+                self.try_parent = true;
+                self.navigate(Side::Remote, p, &fc.sftp);
+            }
         }
 
         let rect = ui.available_rect_before_wrap();
@@ -1254,7 +1283,7 @@ impl FileManager {
         let chrome = fc.chrome;
         let sftp = fc.sftp.clone();
         let mut keep = true;
-        let modal = egui::Modal::new(Id::unique(("fm_dialog", fc.tab_id))).show(ctx, |ui| {
+        let modal = egui::Modal::new(Id::unique(("fm_dialog", fc.tab_id))).frame(widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(400.0);
             match &mut dialog {
                 FmDialog::NewFolder { side, name, error } => {
@@ -1698,7 +1727,7 @@ fn pane_ui(
                 }));
                 if error {
                     ui.add_space(8.0);
-                    if ui.button("Try again").clicked() {
+                    if widgets::button(ui, "Try again").clicked() {
                         out.request_sftp = true;
                     }
                 }
@@ -1757,12 +1786,13 @@ fn pane_ui(
             align,
             text,
             super::style::font_meta(ui),
-            if resp.hovered() {
-                chrome.text_primary
-            } else {
-                chrome.text_muted
-            },
+            super::icons::lerp(
+                chrome.text_muted,
+                chrome.text_primary,
+                super::icons::hover_fade(ui, resp.id, resp.hovered() || resp.has_focus()),
+            ),
         );
+        super::motion::focus_ring(ui, r, &resp, chrome.accent);
         if let (true, Some(k)) = (resp.clicked(), key) {
             cmds.push(Cmd::Sort(side, k));
         }
@@ -1887,9 +1917,21 @@ fn pane_ui(
                         .bg_selected
                         .gamma_multiply(if focused { 1.0 } else { 0.6 }),
                 );
-            } else if resp.hovered() {
+            } else {
+                // By name, not by row: scrolling must not carry the fade along.
+                let id = Id::unique(("fm_row", tab_id, side as u8, &e.name));
+                let k = super::icons::hover_fade(ui, id, resp.hovered());
+                if k > 0.0 {
+                    ui.painter().rect_filled(
+                        r,
+                        CornerRadius::ZERO,
+                        chrome.bg_hover.gamma_multiply(k),
+                    );
+                }
+            }
+            if resp.is_pointer_button_down_on() {
                 ui.painter()
-                    .rect_filled(r, CornerRadius::ZERO, chrome.bg_hover);
+                    .rect_filled(r, CornerRadius::ZERO, chrome.pressed());
             }
             // A folder row under rows dragged from the other pane: drop into it.
             if e.is_dir
@@ -2046,7 +2088,7 @@ fn pane_ui(
             resp.context_menu(|ui| {
                 let names = pane.selection();
                 let one = names.len() == 1;
-                if e.is_dir && one && ui.button("Open").clicked() {
+                if e.is_dir && one && widgets::button(ui, "Open").clicked() {
                     cmds.push(Cmd::Open(side, vi));
                     ui.close();
                 }
@@ -2054,67 +2096,69 @@ fn pane_ui(
                     Side::Local => ("Upload", Icon::Upload),
                     Side::Remote => ("Download", Icon::Download),
                 };
-                if ui
-                    .add(egui::Button::new((icons::atom(icon), verb)).shortcut_text("Ctrl+Enter"))
-                    .clicked()
+                if widgets::add_button(
+                    ui,
+                    egui::Button::new((icons::atom(icon), verb)).shortcut_text("Ctrl+Enter"),
+                )
+                .clicked()
                 {
                     cmds.push(Cmd::Transfer(side, names.clone()));
                     ui.close();
                 }
-                if side == Side::Remote && ui.button("Download to…").clicked() {
+                if side == Side::Remote && widgets::button(ui, "Download to…").clicked() {
                     cmds.push(Cmd::DownloadTo(names.clone()));
                     ui.close();
                 }
                 if side == Side::Remote && e.is_dir && one {
-                    if ui.button("Upload files here…").clicked() {
+                    if widgets::button(ui, "Upload files here…").clicked() {
                         cmds.push(Cmd::PickUpload {
                             folder: false,
                             remote_dir: pane.full_path(&e.name),
                         });
                         ui.close();
                     }
-                    if has_terminal && ui.button("Open in terminal").clicked() {
+                    if has_terminal && widgets::button(ui, "Open in terminal").clicked() {
                         cmds.push(Cmd::CdInTerminal(pane.full_path(&e.name)));
                         ui.close();
                     }
                 }
-                if side == Side::Local && one && ui.button("Show in folder").clicked() {
+                if side == Side::Local && one && widgets::button(ui, "Show in folder").clicked() {
                     cmds.push(Cmd::ShowInFolder(pane.full_path(&e.name)));
                     ui.close();
                 }
                 ui.separator();
-                if ui
-                    .add_enabled(one, egui::Button::new("Rename").shortcut_text("F2"))
-                    .clicked()
+                if widgets::add_button_enabled(
+                    ui,
+                    one,
+                    egui::Button::new("Rename").shortcut_text("F2"),
+                )
+                .clicked()
                 {
                     cmds.push(Cmd::Rename(side, e.name.clone()));
                     ui.close();
                 }
-                if side == Side::Remote && ui.button("Permissions…").clicked() {
+                if side == Side::Remote && widgets::button(ui, "Permissions…").clicked() {
                     cmds.push(Cmd::Chmod(names.clone()));
                     ui.close();
                 }
-                if ui
-                    .add(egui::Button::new("Delete").shortcut_text("Del"))
+                if widgets::add_button(ui, egui::Button::new("Delete").shortcut_text("Del"))
                     .clicked()
                 {
                     cmds.push(Cmd::Delete(side, names.clone()));
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Copy path").clicked() {
+                if widgets::button(ui, "Copy path").clicked() {
                     cmds.push(Cmd::CopyPath(pane.full_path(&e.name)));
                     ui.close();
                 }
-                if ui
-                    .add(egui::Button::new("New folder").shortcut_text("F7"))
+                if widgets::add_button(ui, egui::Button::new("New folder").shortcut_text("F7"))
                     .clicked()
                 {
                     cmds.push(Cmd::NewFolder(side));
                     ui.close();
                 }
-                if ui
-                    .add(egui::Button::new("Refresh").shortcut_text("F5"))
+                if widgets::add_button(ui, egui::Button::new("Refresh").shortcut_text("F5"))
                     .clicked()
                 {
                     cmds.push(Cmd::Refresh(side));
@@ -2145,30 +2189,24 @@ fn pane_ui(
                 });
                 ui.close();
             }
-            if has_terminal && ui.button("Open in terminal").clicked() {
+            if has_terminal && widgets::button(ui, "Open in terminal").clicked() {
                 cmds.push(Cmd::CdInTerminal(pane.path.clone()));
                 ui.close();
             }
             ui.separator();
-        } else if pane.path != sftp::DRIVES && ui.button("Show in folder").clicked() {
+        } else if pane.path != sftp::DRIVES && widgets::button(ui, "Show in folder").clicked() {
             cmds.push(Cmd::ShowInFolder(pane.path.clone()));
             ui.close();
         }
-        if ui
-            .add(egui::Button::new("New folder").shortcut_text("F7"))
-            .clicked()
-        {
+        if widgets::add_button(ui, egui::Button::new("New folder").shortcut_text("F7")).clicked() {
             cmds.push(Cmd::NewFolder(side));
             ui.close();
         }
-        if ui
-            .add(egui::Button::new("Refresh").shortcut_text("F5"))
-            .clicked()
-        {
+        if widgets::add_button(ui, egui::Button::new("Refresh").shortcut_text("F5")).clicked() {
             cmds.push(Cmd::Refresh(side));
             ui.close();
         }
-        if ui.button("Copy path").clicked() {
+        if widgets::button(ui, "Copy path").clicked() {
             cmds.push(Cmd::CopyPath(pane.path.clone()));
             ui.close();
         }
@@ -2357,13 +2395,13 @@ fn path_bar(ui: &mut Ui, pane: &mut Pane, tab_id: u64, chrome: &Tokens, cmds: &m
             } else {
                 chrome.text_secondary
             };
-            let b = ui
-                .add(
-                    egui::Button::new(RichText::new(label).font(font.clone()).color(color))
-                        .frame_when_inactive(false)
-                        .min_size(Vec2::new(0.0, size::ICON_BUTTON - 4.0)),
-                )
-                .on_hover_text(target.as_str());
+            let b = widgets::add_button(
+                ui,
+                egui::Button::new(RichText::new(label).font(font.clone()).color(color))
+                    .frame_when_inactive(false)
+                    .min_size(Vec2::new(0.0, size::ICON_BUTTON - 4.0)),
+            )
+            .on_hover_text(target.as_str());
             if b.clicked() && i != last {
                 cmds.push(Cmd::Navigate(side, target.clone()));
             }

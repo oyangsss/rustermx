@@ -7,12 +7,13 @@
 //! unchanged); other characters are placed cell by cell so wide and
 //! fallback-font glyphs never shift the grid.
 
-use crate::core::settings::{CursorStyle, FontWeight, TerminalSettings};
+use crate::core::settings::{CursorStyle, FontWeight, RightClick, TerminalSettings};
 use crate::terminal::emulator::GridSize;
 use crate::terminal::input::{self, MouseAction, MouseButton as TermButton};
+use crate::terminal::links::{self, Hit};
 use crate::terminal::session::{ConnState, TerminalSession};
 use crate::themes::palette::{Rgb, TerminalTheme};
-use crate::ui::{fonts, term_glyphs};
+use crate::ui::{fonts, keys, term_glyphs};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -22,7 +23,7 @@ use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape};
 use eframe::egui::{
     self, Align2, CornerRadius, Event, EventFilter, FontId, Key, Modifiers, PointerButton, Pos2,
-    Rect, Sense, Stroke, StrokeKind, Vec2, ViewportCommand,
+    Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 
 /// Inner padding between the widget edge and the grid.
@@ -38,18 +39,23 @@ struct ViewMemory {
     last_cell: Option<(usize, usize)>,
 }
 
-/// A terminal-menu command picked in the right-click menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the user asked for in the terminal; the application carries it out.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalRequest {
-    Find,
-    Clear,
-    SaveOutput,
-    ToggleLog,
+    Copy(String),
+    /// Paste the clipboard.
+    Paste,
+    /// Paste this text (the primary selection on Linux).
+    PasteText(String),
+    OpenUrl(String),
 }
 
 pub struct TerminalOutput {
     pub focused: bool,
-    pub request: Option<TerminalRequest>,
+    pub requests: Vec<TerminalRequest>,
+    pub response: egui::Response,
+    /// The context menu was asked for, with what is under the pointer.
+    pub open_menu: Option<Option<Hit>>,
     /// Ctrl+wheel notches this frame (positive = zoom in).
     pub zoom_steps: i32,
 }
@@ -123,15 +129,167 @@ struct PaintCell {
     style: Style,
 }
 
-fn copy_selection(ctx: &egui::Context, sess: &TerminalSession) -> bool {
-    let text = sess.term.lock().selection_to_string();
-    match text {
-        Some(t) if !t.is_empty() => {
-            ctx.copy_text(t);
-            true
+pub fn has_selection(sess: &TerminalSession) -> bool {
+    let t = sess.term.lock();
+    t.selection.as_ref().is_some_and(|s| !s.is_empty())
+}
+
+/// The selected text. Lines the terminal wrapped are joined, spaces at line
+/// ends are dropped, and a triple-clicked line comes without its line end
+/// (so pasting it does not run it).
+pub fn selection_text(sess: &TerminalSession) -> String {
+    let t = sess.term.lock();
+    let whole_lines = t
+        .selection
+        .as_ref()
+        .is_some_and(|s| s.ty == SelectionType::Lines);
+    clean_copy(&t.selection_to_string().unwrap_or_default(), whole_lines)
+}
+
+fn clean_copy(text: &str, whole_lines: bool) -> String {
+    let text = if whole_lines {
+        text.strip_suffix('\n').unwrap_or(text)
+    } else {
+        text
+    };
+    text.split('\n')
+        .map(|l| l.trim_end_matches(' '))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The selection as HTML with the colours of `theme`.
+pub fn selection_html(sess: &TerminalSession, theme: &TerminalTheme, font: &str) -> String {
+    let t = sess.term.lock();
+    let content = t.renderable_content();
+    let pal = Palette {
+        theme,
+        colors: content.colors,
+    };
+    let font: String = super::fonts::font_label(font)
+        .chars()
+        .filter(|c| c.is_alphanumeric() || " -_".contains(*c))
+        .collect();
+    let mut html = format!(
+        "<pre style=\"font-family:'{font}',monospace;color:{};background-color:{};\">",
+        hex(theme.foreground),
+        hex(theme.background)
+    );
+    let Some(range) = t.selection.as_ref().and_then(|s| s.to_range(&t)) else {
+        return String::new();
+    };
+    let grid = t.grid();
+    let last = t.last_column();
+    for l in range.start.line.0..=range.end.line.0 {
+        let row = &grid[Line(l)];
+        let cols: Vec<usize> = (0..t.columns())
+            .filter(|&c| range.contains(Point::new(Line(l), Column(c))))
+            .collect();
+        let wrapped = !range.is_block && row[last].flags.contains(Flags::WRAPLINE);
+        // Trailing blanks without a background of their own are not text.
+        let blank = |c: usize| {
+            let cell = &row[Column(c)];
+            cell.c == ' ' && cell_colors(&pal, cell).1 == theme.background
+        };
+        let end = if wrapped {
+            cols.len()
+        } else {
+            cols.iter().rposition(|&c| !blank(c)).map_or(0, |n| n + 1)
+        };
+        let mut open: Option<String> = None;
+        for &c in &cols[..end] {
+            let cell = &row[Column(c)];
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            let (fg, bg) = cell_colors(&pal, cell);
+            let mut css = String::new();
+            if fg != theme.foreground {
+                css += &format!("color:{};", hex(fg));
+            }
+            if bg != theme.background {
+                css += &format!("background-color:{};", hex(bg));
+            }
+            for (flag, rule) in [
+                (Flags::BOLD, "font-weight:bold;"),
+                (Flags::ITALIC, "font-style:italic;"),
+                (Flags::ALL_UNDERLINES, "text-decoration:underline;"),
+                (Flags::STRIKEOUT, "text-decoration:line-through;"),
+            ] {
+                if cell.flags.intersects(flag) {
+                    css += rule;
+                }
+            }
+            if open.as_deref() != Some(css.as_str()) {
+                if open.is_some_and(|o| !o.is_empty()) {
+                    html += "</span>";
+                }
+                if !css.is_empty() {
+                    html += &format!("<span style=\"{css}\">");
+                }
+                open = Some(css);
+            }
+            for ch in std::iter::once(cell.c).chain(cell.zerowidth().into_iter().flatten().copied())
+            {
+                match ch {
+                    '<' => html += "&lt;",
+                    '>' => html += "&gt;",
+                    '&' => html += "&amp;",
+                    c if c.is_control() => html.push(' '),
+                    c => html.push(c),
+                }
+            }
         }
-        _ => false,
+        if open.is_some_and(|o| !o.is_empty()) {
+            html += "</span>";
+        }
+        if !wrapped && l != range.end.line.0 {
+            html.push('\n');
+        }
     }
+    html += "</pre>";
+    html
+}
+
+fn hex(c: Rgb) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2)
+}
+
+/// Selects the scrollback and the screen.
+pub fn select_all(sess: &TerminalSession) {
+    let mut t = sess.term.lock();
+    let start = Point::new(t.topmost_line(), Column(0));
+    let end = Point::new(t.bottommost_line(), t.last_column());
+    let mut sel = Selection::new(SelectionType::Simple, start, Side::Left);
+    sel.update(end, Side::Right);
+    t.selection = Some(sel);
+}
+
+/// Text and background colour of a cell, with its attributes applied.
+fn cell_colors(pal: &Palette, cell: &alacritty_terminal::term::cell::Cell) -> (Rgb, Rgb) {
+    let flags = cell.flags;
+    let mut fg = pal.resolve(cell.fg);
+    let mut bg = pal.resolve(cell.bg);
+    if flags.contains(Flags::BOLD) {
+        if let AnsiColor::Named(n) = cell.fg {
+            if (n as usize) < 8 {
+                fg = pal.named(n as usize + 8);
+            }
+        }
+    }
+    if flags.contains(Flags::DIM) {
+        fg = fg.mix(bg, 0.4);
+    }
+    if flags.contains(Flags::INVERSE) {
+        std::mem::swap(&mut fg, &mut bg);
+    }
+    if flags.contains(Flags::HIDDEN) {
+        fg = bg;
+    }
+    (fg, bg)
 }
 
 /// Shows the terminal filling the available space.
@@ -175,12 +333,14 @@ pub fn show(
 
     let cols = ((inner.width() / cell_w).floor() as u16).max(2);
     let rows = ((inner.height() / cell_h).floor() as u16).max(1);
-    sess.resize(GridSize {
+    sess.request_size(GridSize {
         cols,
         rows,
         cell_w: cell_w.round() as u16,
         cell_h: cell_h as u16,
     });
+    // The size in use, which follows the widget with a short delay.
+    let (cols, rows) = (sess.size.cols, sess.size.rows);
     sess.listener
         .set_colors(to_ansi_rgb(theme.foreground), to_ansi_rgb(theme.background));
 
@@ -213,6 +373,7 @@ pub fn show(
     let mode = *sess.term.lock().mode();
     let mut out: Vec<u8> = Vec::new();
     let mut typed = false;
+    let mut requests = Vec::new();
 
     // ----- keyboard & clipboard ---------------------------------------------
     let events = if focused {
@@ -244,12 +405,29 @@ pub fn show(
                 ..
             } => {
                 skip_text = None;
-                if m.ctrl && m.shift && *key == Key::C {
-                    copy_selection(&ctx, sess);
+                let ctrl_only = m.ctrl && !m.shift && !m.alt;
+                if sess.pasting().is_some()
+                    && (*key == Key::Escape || (ctrl_only && *key == Key::C))
+                {
+                    sess.cancel_paste();
                     continue;
                 }
-                if m.ctrl && m.shift && *key == Key::V {
-                    ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+                if keys::matches(&ts.copy_keys, *key, *m) || *key == Key::Copy {
+                    if has_selection(sess) {
+                        requests.push(TerminalRequest::Copy(selection_text(sess)));
+                    }
+                    continue;
+                }
+                if keys::matches(&ts.paste_keys, *key, *m)
+                    || *key == Key::Paste
+                    || (ts.ctrl_v_pastes && ctrl_only && *key == Key::V)
+                {
+                    requests.push(TerminalRequest::Paste);
+                    continue;
+                }
+                if ts.ctrl_c_copies && ctrl_only && *key == Key::C && has_selection(sess) {
+                    requests.push(TerminalRequest::Copy(selection_text(sess)));
+                    sess.term.lock().selection = None;
                     continue;
                 }
                 if m.shift && !m.ctrl && !m.alt && !mode.contains(TermMode::ALT_SCREEN) {
@@ -280,29 +458,7 @@ pub fn show(
                     typed = true;
                 }
             }
-            Event::Copy => {
-                // Ctrl+C: copy when text is selected (smart mode), otherwise
-                // it is the interrupt key.
-                let has_sel = sess.term.lock().selection.is_some();
-                if ts.smart_ctrl_c && has_sel {
-                    copy_selection(&ctx, sess);
-                    sess.term.lock().selection = None;
-                } else {
-                    out.push(0x03);
-                    typed = true;
-                }
-            }
-            Event::Cut => {
-                out.push(0x18);
-                typed = true;
-            }
-            Event::Paste(text) => {
-                out.extend(input::encode_paste(
-                    text,
-                    mode.contains(TermMode::BRACKETED_PASTE),
-                ));
-                typed = true;
-            }
+            Event::Paste(text) => requests.push(TerminalRequest::PasteText(text.clone())),
             _ => {}
         }
     }
@@ -328,6 +484,20 @@ pub fn show(
     let mouse_mode = mode.intersects(TermMode::MOUSE_MODE) && !shift_held && connected;
     let sgr = mode.contains(TermMode::SGR_MOUSE);
     let utf8 = mode.contains(TermMode::UTF8_MOUSE);
+
+    // Holding Ctrl over a web address shows it can be opened.
+    let hover_url = if !mouse_mode && resp.hovered() && ui.input(|i| i.modifiers.command) {
+        resp.hover_pos().and_then(|p| {
+            let (c, r, _) = cell_at(p);
+            links::at(&sess.term.lock(), to_point(c, r)).filter(|h| h.kind == links::Kind::Url)
+        })
+    } else {
+        None
+    };
+    if hover_url.is_some() {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let mut open_menu = None;
 
     if mouse_mode {
         let all_events = ui.input(|i| i.events.clone());
@@ -408,13 +578,18 @@ pub fn show(
                 t.selection = Some(sel);
             }
             if ts.copy_on_select {
-                copy_selection(&ctx, sess);
+                requests.push(TerminalRequest::Copy(selection_text(sess)));
             }
         } else if resp.drag_started_by(PointerButton::Primary) {
             if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
                 let (c, r, side) = cell_at(origin);
-                sess.term.lock().selection =
-                    Some(Selection::new(SelectionType::Simple, to_point(c, r), side));
+                // Alt+drag selects a rectangle.
+                let ty = if ui.input(|i| i.modifiers.alt) {
+                    SelectionType::Block
+                } else {
+                    SelectionType::Simple
+                };
+                sess.term.lock().selection = Some(Selection::new(ty, to_point(c, r), side));
             }
         } else if resp.dragged_by(PointerButton::Primary) {
             if let Some(pos) = resp.interact_pointer_pos() {
@@ -430,70 +605,44 @@ pub fn show(
                 }
             }
         } else if resp.drag_stopped() && ts.copy_on_select {
-            copy_selection(&ctx, sess);
+            requests.push(TerminalRequest::Copy(selection_text(sess)));
         } else if resp.clicked() {
-            sess.term.lock().selection = None;
+            match &hover_url {
+                Some(h) => requests.push(TerminalRequest::OpenUrl(h.text.clone())),
+                None => sess.term.lock().selection = None,
+            }
         }
 
-        if resp.secondary_clicked() && ts.paste_on_right_click {
-            resp.request_focus();
-            ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+        if ts.middle_click_paste {
+            // Sent by the windowing layer on Linux (primary selection).
+            for e in ui.input(|i| i.events.clone()) {
+                if let Event::MiddleClickPaste { pos, text } = e {
+                    if resp.contains_pointer() && rect.contains(pos) {
+                        resp.request_focus();
+                        requests.push(TerminalRequest::PasteText(text));
+                    }
+                }
+            }
         }
-    }
 
-    let mut request = None;
-    if !(mouse_mode || ts.paste_on_right_click) {
-        resp.context_menu(|ui| {
-            let has_sel = sess.term.lock().selection.is_some();
-            if ui
-                .add_enabled(
-                    has_sel,
-                    egui::Button::new("Copy").shortcut_text("Ctrl+Shift+C"),
-                )
-                .clicked()
-            {
-                copy_selection(&ctx, sess);
-                ui.close();
+        if resp.secondary_clicked() {
+            match ts.right_click {
+                RightClick::Menu => {
+                    open_menu = Some(resp.interact_pointer_pos().and_then(|p| {
+                        let (c, r, _) = cell_at(p);
+                        links::at(&sess.term.lock(), to_point(c, r))
+                    }));
+                }
+                RightClick::CopyOrPaste if has_selection(sess) => {
+                    requests.push(TerminalRequest::Copy(selection_text(sess)));
+                    sess.term.lock().selection = None;
+                }
+                _ => {
+                    resp.request_focus();
+                    requests.push(TerminalRequest::Paste);
+                }
             }
-            if ui
-                .add_enabled(
-                    connected,
-                    egui::Button::new("Paste").shortcut_text("Ctrl+Shift+V"),
-                )
-                .clicked()
-            {
-                ctx.memory_mut(|m| m.request_focus(id));
-                ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
-                ui.close();
-            }
-            ui.separator();
-            if ui
-                .add(egui::Button::new("Find…").shortcut_text("Ctrl+Shift+F"))
-                .clicked()
-            {
-                request = Some(TerminalRequest::Find);
-                ui.close();
-            }
-            if ui.button("Clear terminal").clicked() {
-                request = Some(TerminalRequest::Clear);
-                ui.close();
-            }
-            if ui.button("Clear scrollback").clicked() {
-                let mut t = sess.term.lock();
-                t.grid_mut().clear_history();
-                t.scroll_display(Scroll::Bottom);
-                ui.close();
-            }
-            ui.separator();
-            if ui.button("Save output…").clicked() {
-                request = Some(TerminalRequest::SaveOutput);
-                ui.close();
-            }
-            if ui.button("Start / stop session log…").clicked() {
-                request = Some(TerminalRequest::ToggleLog);
-                ui.close();
-            }
-        });
+        }
     }
 
     // ----- wheel ----------------------------------------------------------------
@@ -795,24 +944,7 @@ pub fn show(
         if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
             continue;
         }
-        let mut fg = pal.resolve(cell.fg);
-        let mut bg = pal.resolve(cell.bg);
-        if flags.contains(Flags::BOLD) {
-            if let AnsiColor::Named(n) = cell.fg {
-                if (n as usize) < 8 {
-                    fg = pal.named(n as usize + 8);
-                }
-            }
-        }
-        if flags.contains(Flags::DIM) {
-            fg = fg.mix(bg, 0.4);
-        }
-        if flags.contains(Flags::INVERSE) {
-            std::mem::swap(&mut fg, &mut bg);
-        }
-        if flags.contains(Flags::HIDDEN) {
-            fg = bg;
-        }
+        let (mut fg, mut bg) = cell_colors(&pal, cell);
         if selection.is_some_and(|s| s.contains(indexed.point)) {
             bg = sel_bg;
             fg = sel_fg;
@@ -850,6 +982,30 @@ pub fn show(
     }
     if let Some(r) = current_row {
         flush_row(r, &mut row_cells);
+    }
+
+    if let Some(h) = &hover_url {
+        for l in h.start.line.0..=h.end.line.0 {
+            let row = l + offset;
+            if row < 0 || row >= rows as i32 {
+                continue;
+            }
+            let a = if l == h.start.line.0 {
+                h.start.column.0
+            } else {
+                0
+            };
+            let b = if l == h.end.line.0 {
+                h.end.column.0 + 1
+            } else {
+                cols as usize
+            };
+            painter.hline(
+                col_x(a)..=col_x(b),
+                row_y(row as usize) + cell_h - 1.5,
+                Stroke::new(1.0, theme.foreground.to_color32()),
+            );
+        }
     }
 
     // Cursor.
@@ -1032,7 +1188,9 @@ pub fn show(
 
     TerminalOutput {
         focused,
-        request,
+        requests,
+        response: resp,
+        open_menu,
         zoom_steps,
     }
 }

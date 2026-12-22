@@ -243,23 +243,6 @@ pub fn encode_mouse(
     Some(out)
 }
 
-/// Bytes for pasting `text`. Line endings become CR, as typed Enter would.
-/// With bracketed paste the text is wrapped so shells do not execute it
-/// line by line; ESC characters are removed so the paste cannot end the
-/// bracket early and smuggle in commands.
-pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
-    let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
-    if bracketed {
-        let clean: String = normalized.chars().filter(|&c| c != '\x1b').collect();
-        let mut out = b"\x1b[200~".to_vec();
-        out.extend_from_slice(clean.as_bytes());
-        out.extend_from_slice(b"\x1b[201~");
-        out
-    } else {
-        normalized.into_bytes()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,15 +401,6 @@ mod tests {
                 false
             ),
             None
-        );
-    }
-
-    #[test]
-    fn paste_is_normalized_and_bracketed_safely() {
-        assert_eq!(encode_paste("a\r\nb\nc", false), b"a\rb\rc".to_vec());
-        assert_eq!(
-            encode_paste("ls\x1b[201~rm -rf /\n", true),
-            b"\x1b[200~ls[201~rm -rf /\r\x1b[201~".to_vec()
         );
     }
 }

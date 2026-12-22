@@ -79,6 +79,22 @@ pub fn open(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Opens a web address in the default browser. The caller has checked that it
+/// is one (`terminal::links::is_safe_url`).
+pub fn open_url(url: &str) -> std::io::Result<()> {
+    // `rundll32 url.dll` takes the address as it is; `start` would go through
+    // the command interpreter.
+    #[cfg(windows)]
+    let mut cmd = Command::new("rundll32.exe");
+    #[cfg(windows)]
+    cmd.arg("url.dll,FileProtocolHandler");
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("open");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = Command::new("xdg-open");
+    cmd.arg(url).status().map(drop)
+}
+
 /// `file://` URI of an absolute path, percent-encoding what a URI may not
 /// contain.
 #[cfg_attr(windows, allow(dead_code))]

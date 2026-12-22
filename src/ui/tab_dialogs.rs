@@ -5,12 +5,12 @@ use super::actions::Action;
 use super::icons::{self, Icon};
 use super::session_tab::state_style;
 use super::style;
-use super::tokens::{radius, size, Tokens};
+use super::tokens::{size, Tokens};
 use super::widgets;
 use crate::app::NexTermApp;
 use crate::core::session::{OsKind, Protocol, SessionConfig};
 use crate::core::workspace::{Tab, TabKind};
-use eframe::egui::{self, Align, Align2, CornerRadius, Key, Layout, RichText, Sense, Ui};
+use eframe::egui::{self, Align, Align2, Key, Layout, RichText, Sense, Ui};
 use std::collections::HashSet;
 use std::time::SystemTime;
 use uuid::Uuid;
@@ -96,102 +96,113 @@ fn hidden_manager(ctx: &egui::Context, app: &mut NexTermApp) {
     state.selected.retain(|id| rows.iter().any(|r| r.id == *id));
     let mut actions = Vec::new();
     let mut close = false;
-    let modal = egui::Modal::new(egui::Id::unique("hidden_tabs")).show(ctx, |ui| {
-        ui.set_width(720.0);
-        ui.heading("Hidden tabs");
-        ui.label(
-            RichText::new(
-                "Hidden tabs stay open: connections, programs and scrollback keep running.",
-            )
-            .color(chrome.text_secondary),
-        );
-        ui.add_space(8.0);
-        if rows.is_empty() {
-            ui.label("No hidden tabs. Right-click a tab and choose Hide tab (Ctrl+Shift+H).");
-        } else {
-            egui::ScrollArea::vertical()
-                .max_height(360.0)
-                .show(ui, |ui| {
-                    egui::Grid::new("hidden_grid")
-                        .num_columns(9)
-                        .spacing([12.0, 6.0])
-                        .show(ui, |ui| {
-                            let all = rows.iter().all(|r| state.selected.contains(&r.id));
-                            let mut all_t = all;
-                            if ui.checkbox(&mut all_t, "").changed() {
-                                state.selected = if all_t {
-                                    rows.iter().map(|r| r.id).collect()
-                                } else {
-                                    HashSet::new()
-                                };
-                            }
-                            for h in ["Tab", "Host", "User", "Protocol", "Status", "Hidden"] {
-                                ui.label(RichText::new(h).strong());
-                            }
-                            ui.label("");
-                            ui.label("");
-                            ui.end_row();
-                            for r in &rows {
-                                let mut on = state.selected.contains(&r.id);
-                                if ui.checkbox(&mut on, "").changed() {
-                                    if on {
-                                        state.selected.insert(r.id);
+    let modal = egui::Modal::new(egui::Id::unique("hidden_tabs"))
+        .frame(widgets::dialog_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width(720.0);
+            ui.heading("Hidden tabs");
+            ui.label(
+                RichText::new(
+                    "Hidden tabs stay open: connections, programs and scrollback keep running.",
+                )
+                .color(chrome.text_secondary),
+            );
+            ui.add_space(8.0);
+            if rows.is_empty() {
+                ui.label("No hidden tabs. Right-click a tab and choose Hide tab (Ctrl+Shift+H).");
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(360.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("hidden_grid")
+                            .num_columns(9)
+                            .spacing([12.0, 6.0])
+                            .show(ui, |ui| {
+                                let all = rows.iter().all(|r| state.selected.contains(&r.id));
+                                let mut all_t = all;
+                                if ui.checkbox(&mut all_t, "").changed() {
+                                    state.selected = if all_t {
+                                        rows.iter().map(|r| r.id).collect()
                                     } else {
-                                        state.selected.remove(&r.id);
-                                    }
+                                        HashSet::new()
+                                    };
                                 }
-                                ui.label(&r.name);
-                                ui.label(&r.host);
-                                ui.label(&r.user);
-                                match r.protocol {
-                                    Some(p) => ui.label(widgets::mono(p.short(), &chrome)),
-                                    None => ui.label(""),
-                                };
-                                ui.label(RichText::new(&r.status.1).color(r.status.0));
-                                ui.label(r.hidden_at.map(ago).unwrap_or_default());
-                                if ui.small_button("Restore").clicked() {
-                                    actions.push(Action::ShowTabs(vec![r.id]));
+                                for h in ["Tab", "Host", "User", "Protocol", "Status", "Hidden"] {
+                                    ui.label(RichText::new(h).strong());
                                 }
-                                if ui.small_button("Close").clicked() {
-                                    actions.push(Action::RequestCloseTabs(vec![r.id]));
-                                }
+                                ui.label("");
+                                ui.label("");
                                 ui.end_row();
-                            }
-                        });
-                });
-        }
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            let sel: Vec<u64> = rows
-                .iter()
-                .filter(|r| state.selected.contains(&r.id))
-                .map(|r| r.id)
-                .collect();
-            if ui
-                .add_enabled(!sel.is_empty(), egui::Button::new("Restore selected"))
-                .clicked()
-            {
-                actions.push(Action::ShowTabs(sel.clone()));
+                                for r in &rows {
+                                    let mut on = state.selected.contains(&r.id);
+                                    if ui.checkbox(&mut on, "").changed() {
+                                        if on {
+                                            state.selected.insert(r.id);
+                                        } else {
+                                            state.selected.remove(&r.id);
+                                        }
+                                    }
+                                    ui.label(&r.name);
+                                    ui.label(&r.host);
+                                    ui.label(&r.user);
+                                    match r.protocol {
+                                        Some(p) => ui.label(widgets::mono(p.short(), &chrome)),
+                                        None => ui.label(""),
+                                    };
+                                    ui.label(RichText::new(&r.status.1).color(r.status.0));
+                                    ui.label(r.hidden_at.map(ago).unwrap_or_default());
+                                    if widgets::small_button(ui, "Restore").clicked() {
+                                        actions.push(Action::ShowTabs(vec![r.id]));
+                                    }
+                                    if widgets::small_button(ui, "Close").clicked() {
+                                        actions.push(Action::RequestCloseTabs(vec![r.id]));
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
             }
-            if ui
-                .add_enabled(!rows.is_empty(), egui::Button::new("Restore all"))
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let sel: Vec<u64> = rows
+                    .iter()
+                    .filter(|r| state.selected.contains(&r.id))
+                    .map(|r| r.id)
+                    .collect();
+                if widgets::add_button_enabled(
+                    ui,
+                    !sel.is_empty(),
+                    egui::Button::new("Restore selected"),
+                )
                 .clicked()
-            {
-                actions.push(Action::ShowAllTabs);
-            }
-            if ui
-                .add_enabled(!sel.is_empty(), egui::Button::new("Close selected"))
-                .clicked()
-            {
-                actions.push(Action::RequestCloseTabs(sel));
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::primary_button(ui, &chrome, "Done").clicked() {
-                    close = true;
+                {
+                    actions.push(Action::ShowTabs(sel.clone()));
                 }
+                if widgets::add_button_enabled(
+                    ui,
+                    !rows.is_empty(),
+                    egui::Button::new("Restore all"),
+                )
+                .clicked()
+                {
+                    actions.push(Action::ShowAllTabs);
+                }
+                if widgets::add_button_enabled(
+                    ui,
+                    !sel.is_empty(),
+                    egui::Button::new("Close selected"),
+                )
+                .clicked()
+                {
+                    actions.push(Action::RequestCloseTabs(sel));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::primary_button(ui, &chrome, "Done").clicked() {
+                        close = true;
+                    }
+                });
             });
         });
-    });
     if modal.should_close() {
         close = true;
     }
@@ -420,15 +431,10 @@ fn landing_row(ui: &mut Ui, t: &Tokens, r: &LandingRow, selected: bool) -> egui:
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let hot = icons::hover_fade(ui, resp.id, resp.hovered());
+        super::motion::row_background(ui, rect, &resp, t, selected);
         let bg = if selected {
-            p.rect_filled(rect, CornerRadius::same(radius::CONTROL), t.bg_selected);
             t.bg_selected
         } else if hot > 0.0 {
-            p.rect_filled(
-                rect,
-                CornerRadius::same(radius::CONTROL),
-                t.bg_hover.gamma_multiply(hot),
-            );
             t.bg_hover
         } else {
             t.bg_app
@@ -466,42 +472,18 @@ fn landing_row(ui: &mut Ui, t: &Tokens, r: &LandingRow, selected: bool) -> egui:
 /// after a zoom. Repaints only while shown.
 pub fn zoom_flash(ui: &Ui, app: &mut NexTermApp, tab: u64, rect: egui::Rect) {
     const SHOW: f32 = 1.2;
-    let Some((id, px, at)) = app.view.zoom_flash else {
-        return;
-    };
-    if id != tab {
-        return;
+    let mut text = None;
+    if let Some((id, px, at)) = app.view.zoom_flash {
+        if id == tab {
+            let age = at.elapsed().as_secs_f32();
+            if age < SHOW {
+                text = Some(format!("Terminal zoom: {px:.0} px"));
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f32(SHOW - age));
+            } else {
+                app.view.zoom_flash = None;
+            }
+        }
     }
-    let age = at.elapsed().as_secs_f32();
-    if age >= SHOW {
-        app.view.zoom_flash = None;
-        return;
-    }
-    let chrome: Tokens = app.chrome;
-    let text = format!("Terminal zoom: {px:.0} px");
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text, style::font_body(ui), chrome.text_primary);
-    let pad = egui::vec2(10.0, 6.0);
-    let box_rect = egui::Rect::from_min_size(
-        egui::pos2(
-            rect.right() - galley.size().x - pad.x * 2.0 - 12.0,
-            rect.top() + 10.0,
-        ),
-        galley.size() + pad * 2.0,
-    );
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(
-        egui::Order::Tooltip,
-        egui::Id::unique(("zoom_flash", tab)),
-    ));
-    painter.rect(
-        box_rect,
-        egui::CornerRadius::same(radius::MENU),
-        chrome.bg_elevated,
-        egui::Stroke::new(1.0, chrome.border_subtle),
-        egui::StrokeKind::Inside,
-    );
-    painter.galley(box_rect.min + pad, galley, chrome.text_primary);
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_secs_f32(SHOW - age));
+    super::motion::flash(ui.ctx(), &app.chrome, ("zoom_flash", tab), text, rect);
 }

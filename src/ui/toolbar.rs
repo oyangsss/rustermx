@@ -91,19 +91,19 @@ fn new_split_button(ui: &mut egui::Ui, app: &mut NexTermApp) {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.spacing_mut().button_padding = egui::vec2(6.0, 3.0);
-        let main = ui
-            .add(
-                egui::Button::new((icons::atom(Icon::Plus), "New"))
-                    .frame_when_inactive(false)
-                    .corner_radius(CornerRadius {
-                        nw: radius::CONTROL,
-                        sw: radius::CONTROL,
-                        ne: 0,
-                        se: 0,
-                    })
-                    .min_size(egui::vec2(0.0, size::ICON_BUTTON)),
-            )
-            .on_hover_text("New SSH session (Ctrl+N)");
+        let main = widgets::add_button(
+            ui,
+            egui::Button::new((icons::atom(Icon::Plus), "New"))
+                .frame_when_inactive(false)
+                .corner_radius(CornerRadius {
+                    nw: radius::CONTROL,
+                    sw: radius::CONTROL,
+                    ne: 0,
+                    se: 0,
+                })
+                .min_size(egui::vec2(0.0, size::ICON_BUTTON)),
+        )
+        .on_hover_text("New SSH session (Ctrl+N)");
         if main.clicked() {
             app.actions.push(Action::NewSession {
                 protocol: Protocol::Ssh,
@@ -153,8 +153,13 @@ fn palette_button(ui: &mut egui::Ui, app: &mut NexTermApp) {
         p.rect_filled(
             rect,
             CornerRadius::same(radius::CONTROL),
-            icons::lerp(t.bg_input, t.bg_hover, hot),
+            if resp.is_pointer_button_down_on() {
+                t.pressed()
+            } else {
+                icons::lerp(t.bg_input, t.bg_hover, hot)
+            },
         );
+        super::motion::focus_ring(ui, rect, &resp, t.accent);
         let icon = egui::Rect::from_center_size(
             egui::pos2(rect.left() + 14.0, rect.center().y),
             egui::vec2(14.0, 14.0),
@@ -201,8 +206,7 @@ fn split_menu(ui: &mut egui::Ui, app: &mut NexTermApp) {
                     .push(Action::SetSplit(Some(SplitDir::Horizontal)));
                 ui.close();
             }
-            if ui
-                .add_enabled(split.is_some(), egui::Button::new("Unsplit"))
+            if widgets::add_button_enabled(ui, split.is_some(), egui::Button::new("Unsplit"))
                 .clicked()
             {
                 app.actions.push(Action::SetSplit(None));

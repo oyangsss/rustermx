@@ -69,24 +69,24 @@ fn button(ui: &mut Ui, t: &Tokens, icon: Icon, tip: &str, close: bool) -> egui::
         Vec2::new(size::WINDOW_BUTTON_W, size::TITLEBAR),
         Sense::click(),
     );
-    let hot = resp.hovered() || resp.is_pointer_button_down_on();
-    let color = if close && hot {
+    let down = resp.is_pointer_button_down_on();
+    let k = icons::hover_fade(ui, resp.id, resp.hovered() || down || resp.has_focus());
+    let hot_color = if close {
         Color32::WHITE
-    } else if hot {
-        t.text_primary
     } else {
-        t.text_secondary
+        t.text_primary
     };
-    if hot {
-        let fill = if close {
-            CLOSE_HOVER
-        } else if resp.is_pointer_button_down_on() {
-            t.bg_selected
-        } else {
-            t.bg_hover
-        };
+    let color = icons::lerp(t.text_secondary, hot_color, k);
+    let fill = match (close, down) {
+        (true, true) => icons::lerp(CLOSE_HOVER, Color32::BLACK, 0.2),
+        (true, false) => CLOSE_HOVER.gamma_multiply(k),
+        (false, true) => t.pressed(),
+        (false, false) => t.bg_hover.gamma_multiply(k),
+    };
+    if k > 0.0 {
         ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
     }
+    super::motion::focus_ring(ui, rect, &resp, t.accent);
     icons::paint(
         ui.painter(),
         Rect::from_center_size(rect.center(), Vec2::splat(size::ICON)),

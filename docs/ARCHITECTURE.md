@@ -57,8 +57,14 @@ Planned modules (added by later phases, no changes to the above required):
 3. `app.apply()` drains the queue once and performs the mutations, saves and
    notifications. This keeps borrow scopes simple and gives a single place to add
    undo, logging or permission checks later.
-4. `persist()` flushes debounced writes (settings/state after 600 ms, sessions
-   immediately when dirty).
+4. `persist()` hands debounced writes (settings/state after 600 ms, sessions
+   immediately when dirty) to the saver thread.
+
+**Nothing that can wait runs on this thread.** The clipboard (`utils::clipboard`,
+a thread with a 2 s limit: reading it asks the program that owns it), saving
+(`utils::saver`), file dialogs, key derivation, export/import and the credential
+store (`ui::background`, `utils::task`) answer through channels polled each frame.
+Debug builds (or `NEXTERM_PERF=1`) log every step over 50 ms (`utils::perf`).
 
 Repaint policy: egui repaints on input. The only timed repaints are the save
 debounce, toasts while visible, the status-bar memory readout (every 2 s, optional)
@@ -108,6 +114,11 @@ UI thread ──ConnCommand (unbounded mpsc)──▶ SSH task (one per terminal
   shared `Term` (`Arc<FairMutex<Term>>`) and asks for a repaint; the UI paints
   whatever the grid holds. A flood (`cat /dev/urandom`) costs parsing time, not
   memory.
+* **Reading never waits for writing.** russh finishes a write before it reads
+  again, so two busy ends can wait for each other. `ssh::stream::Buffered` keeps
+  what the network does not take and sends it while russh reads. Input is
+  written by a task of its own; a paste goes out in 8 KB pieces and waits while
+  more than 32 KB are on their way, which keeps Esc effective.
 * **Terminal replies** (cursor position reports, colour queries, `PtyWrite`) go
   from the `Term`'s event listener straight to the backend through a replaceable
   writer, without a round trip through the UI thread.
@@ -134,8 +145,8 @@ Input: `terminal::input` encodes keys (xterm modifiers, application cursor mode)
 mouse reports (X10 / UTF-8 / SGR) and paste (bracketed when requested). While a
 terminal has keyboard focus, plain Ctrl+letter combinations go to the remote
 program; only Ctrl+Shift shortcuts, Ctrl+Tab and Ctrl+Plus/Minus/0 stay global.
-Ctrl+C copies when text is selected ("smart Ctrl+C", configurable) and is the
-interrupt otherwise.
+Copy and paste keys are read from the raw input (`ui::clipboard_ops`), before
+egui handles them; Ctrl+C is the interrupt unless the user lets it copy.
 
 ### 3.4 Host keys
 NexTerm keeps its own OpenSSH-format `known_hosts` and also reads the user's

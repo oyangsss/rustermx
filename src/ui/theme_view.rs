@@ -66,12 +66,14 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp) {
                                 .color(chrome.text_secondary),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(egui::Button::new((
+                            if widgets::add_button(
+                                ui,
+                                egui::Button::new((
                                     super::icons::atom(super::icons::Icon::Download),
                                     "Import JSON…",
-                                )))
-                                .clicked()
+                                )),
+                            )
+                            .clicked()
                             {
                                 app.actions.push(Action::ImportThemeFile);
                             }
@@ -174,8 +176,13 @@ fn theme_card(
         }
         let stroke = if selected {
             Stroke::new(2.0, chrome.accent)
+        } else if resp.has_focus() {
+            Stroke::new(1.0, chrome.accent)
+        } else if resp.is_pointer_button_down_on() {
+            Stroke::new(1.5, chrome.accent)
         } else if resp.hovered() {
-            Stroke::new(1.0, chrome.accent.gamma_multiply(0.6))
+            let k = super::icons::hover_fade(ui, resp.id, true);
+            Stroke::new(1.0, chrome.accent.gamma_multiply(0.6 * k))
         } else {
             Stroke::new(1.0, chrome.border_subtle)
         };
@@ -218,18 +225,20 @@ fn detail(
         if shown.id != global && widgets::primary_button(ui, &chrome, "Set as default").clicked() {
             app.actions.push(Action::SetGlobalTheme(shown.id.clone()));
         }
-        if ui.button("Duplicate & customize").clicked() {
+        if widgets::button(ui, "Duplicate & customize").clicked() {
             let mut copy = shown.clone();
             copy.name = format!("{} (custom)", shown.name);
             copy.id = String::new();
             app.actions.push(Action::SaveCustomTheme(Box::new(copy)));
         }
-        if ui
-            .add(egui::Button::new((
+        if widgets::add_button(
+            ui,
+            egui::Button::new((
                 super::icons::atom(super::icons::Icon::Upload),
                 "Export JSON…",
-            )))
-            .clicked()
+            )),
+        )
+        .clicked()
         {
             app.actions.push(Action::ExportTheme(shown.id.clone()));
         }
@@ -314,28 +323,27 @@ fn detail(
     let draft_copy = draft.clone();
     ui.add_space(10.0);
     ui.horizontal(|ui| {
-        if ui
-            .add_enabled(
-                changed,
-                egui::Button::new(RichText::new("Save changes").strong()),
-            )
-            .clicked()
+        if widgets::add_button_enabled(
+            ui,
+            changed,
+            egui::Button::new(RichText::new("Save changes").strong()),
+        )
+        .clicked()
         {
             app.actions
                 .push(Action::SaveCustomTheme(Box::new(draft_copy.clone())));
         }
-        if ui
-            .add_enabled(changed, egui::Button::new("Revert"))
-            .clicked()
-        {
+        if widgets::add_button_enabled(ui, changed, egui::Button::new("Revert")).clicked() {
             app.view.theme_draft = stored.clone();
         }
-        if ui
-            .add(egui::Button::new((
+        if widgets::add_button(
+            ui,
+            egui::Button::new((
                 super::icons::atom_colored(super::icons::Icon::Trash, chrome.err),
                 RichText::new("Delete").color(chrome.err),
-            )))
-            .clicked()
+            )),
+        )
+        .clicked()
         {
             app.actions
                 .push(Action::DeleteCustomTheme(draft_copy.id.clone()));

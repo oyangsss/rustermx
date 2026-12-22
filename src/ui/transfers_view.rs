@@ -360,15 +360,18 @@ pub fn header(
                 .iter()
                 .filter_map(|id| q.jobs.iter().find(|j| j.id == *id))
                 .any(|j| !j.state.is_active());
-            if ui
-                .add_enabled(finished, egui::Button::new("Clear finished").small())
-                .clicked()
+            if super::widgets::add_button_enabled(
+                ui,
+                finished,
+                egui::Button::new("Clear finished").small(),
+            )
+            .clicked()
             {
                 let keep: Vec<u64> = ids.to_vec();
                 q.jobs
                     .retain(|j| !keep.contains(&j.id) || j.state.is_active());
             }
-            if active > 0 && ui.small_button("Cancel all").clicked() {
+            if active > 0 && super::widgets::small_button(ui, "Cancel all").clicked() {
                 for id in ids {
                     q.cancel(*id);
                 }

@@ -2,6 +2,8 @@
 //! debounced save and takes effect on the next frame.
 
 use super::actions::Action;
+use super::background::PathTarget;
+use super::clipboard_ops::{KeyCapture, KeyList};
 use super::widgets;
 use crate::app::NexTermApp;
 use crate::core::event::Level;
@@ -15,6 +17,7 @@ pub enum Category {
     #[default]
     General,
     Terminal,
+    Keyboard,
     Ssh,
     Sftp,
     Ftp,
@@ -25,9 +28,10 @@ pub enum Category {
 }
 
 impl Category {
-    const ALL: [Category; 9] = [
+    const ALL: [Category; 10] = [
         Category::General,
         Category::Terminal,
+        Category::Keyboard,
         Category::Ssh,
         Category::Sftp,
         Category::Ftp,
@@ -40,6 +44,7 @@ impl Category {
         match self {
             Category::General => "General",
             Category::Terminal => "Terminal",
+            Category::Keyboard => "Keyboard & clipboard",
             Category::Ssh => "SSH",
             Category::Sftp => "SFTP",
             Category::Ftp => "FTP / FTPS",
@@ -77,7 +82,7 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp) {
                 }
             }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                if ui.button("Reset all to defaults").clicked() {
+                if widgets::button(ui, "Reset all to defaults").clicked() {
                     app.settings = AppSettings::defaults();
                     app.mark_settings_dirty();
                     app.actions.push(Action::Notify(
@@ -106,6 +111,7 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp) {
                     match app.view.settings_category {
                         Category::General => general(ui, app),
                         Category::Terminal => terminal(ui, app),
+                        Category::Keyboard => keyboard(ui, app),
                         Category::Ssh => ssh(ui, app),
                         Category::Sftp => sftp(ui, app),
                         Category::Ftp => ftp(ui, app),
@@ -153,19 +159,23 @@ fn enum_combo<T: Copy + PartialEq + 'static>(
         });
 }
 
-fn path_picker(ui: &mut Ui, value: &mut Option<std::path::PathBuf>, default_label: &str) {
+fn path_picker(
+    ui: &mut Ui,
+    value: &mut Option<std::path::PathBuf>,
+    default_label: &str,
+    target: PathTarget,
+    actions: &mut Vec<Action>,
+) {
     ui.horizontal(|ui| {
         let label = value
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| default_label.to_string());
         ui.add(egui::Label::new(label).truncate());
-        if ui.button("Choose…").clicked() {
-            if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                *value = Some(p);
-            }
+        if widgets::button(ui, "Choose…").clicked() {
+            actions.push(Action::ChoosePath(target));
         }
-        if value.is_some() && ui.button("Reset").clicked() {
+        if value.is_some() && widgets::button(ui, "Reset").clicked() {
             *value = None;
         }
     });
@@ -200,7 +210,13 @@ fn general(ui: &mut Ui, app: &mut NexTermApp) {
             });
         ui.end_row();
         ui.label("Default download folder");
-        path_picker(ui, &mut g.default_download_dir, "System Downloads folder");
+        path_picker(
+            ui,
+            &mut g.default_download_dir,
+            "System Downloads folder",
+            PathTarget::DownloadDir,
+            &mut app.actions,
+        );
         ui.end_row();
         ui.label("");
         ui.checkbox(
@@ -260,18 +276,12 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
                         t.font_family = f;
                     }
                 });
-            if ui
-                .button("Font file…")
+            if widgets::button(ui, "Font file…")
                 .on_hover_text("Use a .ttf / .otf monospace font file")
                 .clicked()
             {
-                if let Some(p) = rfd::FileDialog::new()
-                    .set_title("Terminal font")
-                    .add_filter("Fonts", &["ttf", "otf", "ttc"])
-                    .pick_file()
-                {
-                    t.font_family = p.to_string_lossy().into_owned();
-                }
+                app.actions
+                    .push(Action::ChoosePath(PathTarget::TerminalFont));
             }
         });
         ui.end_row();
@@ -341,8 +351,7 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
         );
         ui.end_row();
         ui.label("");
-        if ui
-            .button("Reset every tab to the default size")
+        if widgets::button(ui, "Reset every tab to the default size")
             .on_hover_text("Clears the per-tab zoom of all open tabs")
             .clicked()
         {
@@ -455,9 +464,9 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
         ui.end_row();
         ui.label("Copy & paste");
         ui.vertical(|ui| {
-            ui.checkbox(&mut t.copy_on_select, "Copy on select");
-            ui.checkbox(&mut t.paste_on_right_click, "Paste on right click");
-            ui.checkbox(&mut t.smart_ctrl_c, "Ctrl+C copies when text is selected");
+            if widgets::button(ui, "Keyboard and paste settings…").clicked() {
+                app.view.settings_category = Category::Keyboard;
+            }
         });
         ui.end_row();
         ui.label("Gutter");
@@ -488,7 +497,7 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
         app.set_default_font_size(size);
     }
     if app.settings.terminal.scrollback_lines != scrollback_before {
-        app.apply_scrollback();
+        app.apply_term_options();
     }
     note(ui, app, "Changes apply to open terminals immediately, except the terminal type, which applies to new connections. Background transparency is not offered: the renderer draws an opaque window on both Windows and Linux.");
 }
@@ -538,11 +547,174 @@ fn ssh(ui: &mut Ui, app: &mut NexTermApp) {
     note(ui, app, "Host-key verification is always on. A changed host key is always refused with a warning, regardless of this setting. Known hosts are stored in the NexTerm config folder.");
 }
 
+/// Shortcuts and clipboard behaviour of the terminal.
+fn keyboard(ui: &mut Ui, app: &mut NexTermApp) {
+    let chrome = app.chrome;
+    let words_before = app.settings.terminal.word_separators.clone();
+    let mut capture = std::mem::take(&mut app.view.key_capture);
+    let t = &mut app.settings.terminal;
+    form(ui, "set_keys", |ui| {
+        for (label, list, keys) in [
+            ("Copy", KeyList::Copy, &mut t.copy_keys),
+            ("Paste", KeyList::Paste, &mut t.paste_keys),
+        ] {
+            ui.label(label);
+            ui.vertical(|ui| {
+                shortcut_list(ui, &chrome, list, keys, &mut capture);
+            });
+            ui.end_row();
+        }
+        ui.label("Ctrl keys");
+        ui.vertical(|ui| {
+            ui.checkbox(
+                &mut t.ctrl_c_copies,
+                "Ctrl+C copies when text is selected",
+            )
+            .on_hover_text("Without a selection, Ctrl+C is sent to the program as always.");
+            ui.checkbox(&mut t.ctrl_v_pastes, "Ctrl+V pastes")
+                .on_hover_text("Off: Ctrl+V goes to the program (quoted insert in shells, block selection in vim).");
+        });
+        ui.end_row();
+        ui.label("Right-click action");
+        enum_combo(
+            ui,
+            "right_click",
+            &mut t.right_click,
+            RightClick::ALL,
+            RightClick::label,
+        );
+        ui.end_row();
+        ui.label("Selecting");
+        ui.vertical(|ui| {
+            ui.checkbox(&mut t.copy_on_select, "Copy on select");
+            if cfg!(target_os = "linux") {
+                ui.checkbox(
+                    &mut t.middle_click_paste,
+                    "Middle click pastes the selection",
+                );
+            }
+        });
+        ui.end_row();
+        ui.label("Word separators");
+        ui.horizontal(|ui| {
+            // A tab cannot be typed in the field; it always separates words.
+            let mut shown = t.word_separators.replace('\t', "");
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut shown)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(220.0),
+            );
+            if r.changed() {
+                t.word_separators = format!("{shown}\t");
+            }
+            r.on_hover_text(
+                "Characters that end the word a double click selects. Without / . : - in this \
+                 list, paths, host names and IP addresses are selected whole.",
+            );
+            if t.word_separators != DEFAULT_WORD_SEPARATORS
+                && widgets::button(ui, "Reset").clicked()
+            {
+                t.word_separators = DEFAULT_WORD_SEPARATORS.into();
+            }
+        });
+        ui.end_row();
+        ui.label("Before pasting");
+        ui.vertical(|ui| {
+            let p = &mut t.paste;
+            ui.checkbox(
+                &mut p.confirm_multiline,
+                "Ask before pasting several lines into a program that runs them at once",
+            )
+            .on_hover_text("Shells with bracketed paste (bash 5.1+, zsh, fish) hold the lines, so they do not ask.");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut p.confirm_large, "Ask before pasting more than");
+                ui.add_enabled(
+                    p.confirm_large,
+                    egui::DragValue::new(&mut p.large_kb).range(1..=10_240).suffix(" KB"),
+                );
+            });
+            ui.checkbox(&mut p.trim_trailing_newline, "Remove the line end at the end")
+                .on_hover_text("A pasted command then waits for Enter.");
+        });
+        ui.end_row();
+    });
+    app.view.key_capture = capture;
+    if app.settings.terminal.word_separators != words_before {
+        app.apply_term_options();
+    }
+    ui.add_space(16.0);
+    widgets::section_label(ui, "Other shortcuts", &chrome);
+    form(ui, "set_fixed_keys", |ui| {
+        let fixed = super::keys::FIXED.iter().map(|(n, k)| (*n, *k));
+        let more = [
+            ("Select a rectangle", "Alt+drag"),
+            ("Open a web address", "Ctrl+click"),
+            ("Cancel a paste being sent", "Esc"),
+        ];
+        for (name, keys) in fixed.chain(more) {
+            ui.label(name);
+            let keys = keys.replace("Equals", "=").replace("Minus", "-");
+            ui.label(widgets::mono(keys, &chrome));
+            ui.end_row();
+        }
+    });
+}
+
+/// Shortcuts as removable chips, and a button that records another one.
+fn shortcut_list(
+    ui: &mut Ui,
+    t: &super::tokens::Tokens,
+    list: KeyList,
+    keys: &mut Vec<String>,
+    capture: &mut KeyCapture,
+) {
+    ui.horizontal(|ui| {
+        let mut remove = None;
+        for (i, k) in keys.iter().enumerate() {
+            egui::Frame::NONE
+                .fill(t.bg_input)
+                .corner_radius(super::tokens::radius::CONTROL)
+                .inner_margin(egui::Margin::symmetric(6, 0))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.label(widgets::mono(k, t));
+                    if super::icons::icon_button(ui, t, super::icons::Icon::Close, "Remove")
+                        .clicked()
+                    {
+                        remove = Some(i);
+                    }
+                });
+        }
+        if let Some(i) = remove {
+            keys.remove(i);
+        }
+        if capture.list == Some(list) {
+            ui.label(RichText::new("Press the keys…  (Esc cancels)").color(t.accent));
+        } else if widgets::button(ui, "Add…").clicked() {
+            *capture = KeyCapture {
+                list: Some(list),
+                error: None,
+            };
+        }
+    });
+    if capture.list == Some(list) {
+        if let Some(e) = &capture.error {
+            ui.label(RichText::new(e).small().color(t.warn));
+        }
+    }
+}
+
 fn sftp(ui: &mut Ui, app: &mut NexTermApp) {
     let s = &mut app.settings.sftp;
     form(ui, "set_sftp", |ui| {
         ui.label("Default local folder");
-        path_picker(ui, &mut s.default_local_dir, "Home folder");
+        path_picker(
+            ui,
+            &mut s.default_local_dir,
+            "Home folder",
+            PathTarget::SftpLocalDir,
+            &mut app.actions,
+        );
         ui.end_row();
         ui.label("Default remote folder");
         ui.add(
@@ -642,8 +814,15 @@ fn appearance(ui: &mut Ui, app: &mut NexTermApp) {
                     let col = Rgb::from_hex(hex);
                     let (r, resp) =
                         ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                    let k = super::icons::hover_fade(ui, resp.id, resp.hovered());
+                    let radius = if resp.is_pointer_button_down_on() {
+                        7.0
+                    } else {
+                        8.0 + k
+                    };
                     ui.painter()
-                        .circle_filled(r.center(), 8.0, col.to_color32());
+                        .circle_filled(r.center(), radius, col.to_color32());
+                    super::motion::focus_ring(ui, r, &resp, ui.visuals().text_color());
                     if resp.clicked() {
                         a.accent = col;
                     }
@@ -661,8 +840,15 @@ fn appearance(ui: &mut Ui, app: &mut NexTermApp) {
         ui.vertical(|ui| {
             ui.checkbox(&mut a.compact_mono_ui, "Compact mono UI")
                 .on_hover_text("Draw the whole interface in the bundled monospace face.");
-            ui.checkbox(&mut a.reduce_motion, "Reduce motion")
+            ui.checkbox(&mut a.reduce_motion, "Reduce animations")
                 .on_hover_text("No hover or fade animations.");
+            if crate::utils::system_motion::reduced() {
+                ui.add_enabled(
+                    !a.reduce_motion,
+                    egui::Checkbox::new(&mut a.animate_anyway, "Animate anyway"),
+                )
+                .on_hover_text("Animations are off in the system settings, which NexTerm follows.");
+            }
         });
         ui.end_row();
         ui.label("Panels");
@@ -777,7 +963,7 @@ fn security(ui: &mut Ui, app: &mut NexTermApp) {
         ui.label("Master password");
         ui.horizontal(|ui| {
             if vault_exists {
-                if ui.button("Change…").clicked() {
+                if widgets::button(ui, "Change…").clicked() {
                     open_dialog = Some(VaultDialog::Change {
                         old: Default::default(),
                         new: Default::default(),
@@ -785,30 +971,29 @@ fn security(ui: &mut Ui, app: &mut NexTermApp) {
                         error: None,
                     });
                 }
-                if ui.button("Remove…").clicked() {
+                if widgets::button(ui, "Remove…").clicked() {
                     open_dialog = Some(VaultDialog::Remove {
                         current: Default::default(),
                         error: None,
                     });
                 }
                 if status == StoreStatus::Locked {
-                    if ui.button("Unlock…").clicked() {
+                    if widgets::button(ui, "Unlock…").clicked() {
                         open_dialog = Some(VaultDialog::Unlock {
                             password: Default::default(),
                             error: None,
                             connect: Vec::new(),
                         });
                     }
-                } else if ui
-                    .add(egui::Button::new((
-                        super::icons::atom(super::icons::Icon::Lock),
-                        "Lock now",
-                    )))
-                    .clicked()
+                } else if widgets::add_button(
+                    ui,
+                    egui::Button::new((super::icons::atom(super::icons::Icon::Lock), "Lock now")),
+                )
+                .clicked()
                 {
                     app.actions.push(Action::LockNow);
                 }
-            } else if ui.button("Set master password…").clicked() {
+            } else if widgets::button(ui, "Set master password…").clicked() {
                 open_dialog = Some(VaultDialog::Create {
                     new: Default::default(),
                     confirm: Default::default(),
@@ -911,12 +1096,14 @@ fn performance(ui: &mut Ui, app: &mut NexTermApp) {
         ui.end_row();
     });
     ui.add_space(10.0);
-    if ui
-        .add(egui::Button::new((
+    if widgets::add_button(
+        ui,
+        egui::Button::new((
             super::icons::atom(super::icons::Icon::Activity),
             "Open diagnostics",
-        )))
-        .clicked()
+        )),
+    )
+    .clicked()
     {
         app.actions.push(Action::ToggleDiagnostics);
     }

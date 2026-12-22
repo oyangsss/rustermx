@@ -191,8 +191,9 @@ impl Tour {
 }
 
 impl eframe::App for Tour {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         raw.events.append(&mut self.inject);
+        self.app.clipboard_keys(ctx, raw);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -272,6 +273,7 @@ fn main() -> eframe::Result {
     boot.settings.sftp.open_with_ssh = false;
 
     let options = eframe::NativeOptions {
+        clipboard_shortcuts: false,
         viewport: egui::ViewportBuilder::default()
             .with_title("NexTerm — tab tour")
             .with_inner_size([1280.0, 760.0]),

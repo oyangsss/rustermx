@@ -7,6 +7,7 @@
 
 use super::actions::Action;
 use super::icons::{self, Icon};
+use super::motion;
 use super::style;
 use super::tokens::{radius, size, Status, Tokens};
 use super::widgets;
@@ -37,7 +38,10 @@ struct RowCtx<'a> {
 pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
     let t = app.chrome;
     let width = app.settings.appearance.sidebar_width;
+    // Slides in and out (View › Sidebar).
+    let mut open = app.settings.appearance.show_sidebar;
     let resp = egui::Panel::left("sidebar")
+        .drag_to_open(false)
         .resizable(true)
         .default_size(width)
         .size_range(160.0..=520.0)
@@ -47,7 +51,7 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
                 .stroke(Stroke::new(1.0, t.border_subtle))
                 .inner_margin(egui::Margin::symmetric(6, 6)),
         )
-        .show(ui, |ui| {
+        .show_collapsible(ui, &mut open, |ui| {
             if modal {
                 ui.disable();
             }
@@ -95,13 +99,31 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
                     }
                 });
         });
-    // Keep the width the user dragged to.
+    drag_preview(ui.ctx(), app);
+    // Keep the width the user dragged to (not one from the animation).
+    let sliding = ui.ctx().input(|i| i.time) - toggled_at(ui, app) < 0.5;
+    let (Some(resp), true, false) = (resp, app.settings.appearance.show_sidebar, sliding) else {
+        return;
+    };
     let w = resp.response.rect.width();
     if (w - width).abs() > 0.5 && w.is_finite() {
         app.settings.appearance.sidebar_width = w.round();
         app.mark_settings_dirty();
     }
-    drag_preview(ui.ctx(), app);
+}
+
+/// When the sidebar was last shown or hidden (program time).
+fn toggled_at(ui: &Ui, app: &NexTermApp) -> f64 {
+    let shown = app.settings.appearance.show_sidebar;
+    let now = ui.input(|i| i.time);
+    let id = Id::unique("sidebar_toggled");
+    ui.data_mut(|d| {
+        let last = d.get_temp_mut_or_insert_with(id, || (shown, now - 1.0));
+        if last.0 != shown {
+            *last = (shown, now);
+        }
+        last.1
+    })
 }
 
 fn header_row(ui: &mut Ui, app: &mut NexTermApp) {
@@ -198,15 +220,13 @@ fn footer(ui: &mut Ui, app: &mut NexTermApp) {
         ui.spacing_mut().item_spacing.x = 0.0;
         egui::containers::menu::MenuButton::from_button(icons::ghost(Icon::Download))
             .ui(ui, |ui| {
-                if ui
-                    .button("Backup or WindTerm file…")
+                if widgets::button(ui, "Backup or WindTerm file…")
                     .on_hover_text("A NexTerm backup or a WindTerm user.sessions file")
                     .clicked()
                 {
                     app.actions.push(Action::ImportBackup);
                 }
-                if ui
-                    .button("WindTerm folder…")
+                if widgets::button(ui, "WindTerm folder…")
                     .on_hover_text("WindTerm's install folder, its profiles folder or a profile")
                     .clicked()
                 {
@@ -387,15 +407,21 @@ fn drop_target(ui: &Ui, rc: &mut RowCtx, resp: &egui::Response, group: &str) {
 
 fn session_row(ui: &mut Ui, rc: &mut RowCtx, s: &SessionConfig, indent: f32) {
     let h = if rc.show_host { 38.0 } else { size::ROW };
+    // Rows outside the view only take their space.
+    let next = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), h));
+    if !ui.is_rect_visible(next) {
+        ui.allocate_space(next.size());
+        return;
+    }
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::click_and_drag());
     let selected = *rc.selected == Some(s.id);
     let t = rc.t;
     if ui.is_rect_visible(rect) {
         let p = ui.painter_at(rect);
-        let hot = icons::hover_fade(ui, resp.id, resp.hovered());
+        let hot = icons::hover_fade(ui, resp.id, resp.hovered() || resp.has_focus());
+        motion::row_background(ui, rect, &resp, &t, selected);
         let bg = if selected {
-            p.rect_filled(rect, CornerRadius::same(radius::CONTROL), t.bg_selected);
             // 2 px accent bar on the left.
             p.rect_filled(
                 egui::Rect::from_min_size(rect.min, egui::vec2(size::INDICATOR, rect.height())),
@@ -404,11 +430,6 @@ fn session_row(ui: &mut Ui, rc: &mut RowCtx, s: &SessionConfig, indent: f32) {
             );
             t.bg_selected
         } else if hot > 0.0 {
-            p.rect_filled(
-                rect,
-                CornerRadius::same(radius::CONTROL),
-                t.bg_hover.gamma_multiply(hot),
-            );
             t.bg_hover
         } else {
             t.bg_panel
@@ -511,7 +532,7 @@ fn session_row(ui: &mut Ui, rc: &mut RowCtx, s: &SessionConfig, indent: f32) {
             rc.actions.push(Action::EditSession(id));
             ui.close();
         }
-        if ui.button("Rename…").clicked() {
+        if widgets::button(ui, "Rename…").clicked() {
             rc.actions.push(Action::RequestRenameSession(id));
             ui.close();
         }
@@ -549,12 +570,14 @@ fn session_row(ui: &mut Ui, rc: &mut RowCtx, s: &SessionConfig, indent: f32) {
             ui.close();
         }
         ui.separator();
-        if ui
-            .add(egui::Button::new((
+        if widgets::add_button(
+            ui,
+            egui::Button::new((
                 icons::atom_colored(Icon::Trash, rc.t.err),
                 RichText::new("Delete…").color(rc.t.err),
-            )))
-            .clicked()
+            )),
+        )
+        .clicked()
         {
             rc.actions.push(Action::RequestDeleteSession(id));
             ui.close();

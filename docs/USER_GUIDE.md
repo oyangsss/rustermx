@@ -99,8 +99,20 @@ key and reconnect** in the tab.
 
 ## 3. Terminal
 
-* Copy: select with the mouse, then **Ctrl+Shift+C** (or Ctrl+C while text
-  is selected). Paste: **Ctrl+Shift+V**, Ctrl+V or Shift+Insert.
+* Copy: select with the mouse, then **Ctrl+Shift+C** or **Ctrl+Insert**.
+  Paste: **Ctrl+Shift+V** or **Shift+Insert**. Ctrl+C interrupts the program
+  and Ctrl+V goes to it, as in other terminals; *Ctrl+C copies when text is
+  selected* and *Ctrl+V pastes* in Settings › Keyboard & clipboard change that.
+  The keys can be changed there too.
+* Before several lines are pasted into a program that would run each one as it
+  arrives, NexTerm shows them and asks. It also asks before pasting more than
+  5 KB. A large paste shows its progress; **Esc** stops it (what was already
+  sent cannot be taken back).
+* **Right-click** opens a menu with copy, paste, find, clear, split, theme and
+  font. On a link, path or IP address it can also open or copy that. Set
+  *Right-click action* to paste directly instead.
+* Double-click selects a word, path or address, triple-click a line,
+  **Alt+drag** a block. **Ctrl+click** opens a link.
 * Scroll back with the mouse wheel or **Shift+PgUp**. How many lines are kept
   is set in Settings › Terminal; the setting shows how much memory a full
   terminal uses at that length.
@@ -228,12 +240,13 @@ and screen sharing.
 * **Appearance** — light / dark mode (or follow the terminal theme), accent
   colour (taken from the terminal theme by default), interface scale and
   text size, *Compact mono UI* (the whole interface in the monospace face),
-  *Reduce motion*, *Show user@host under each session*, *Dual-pane file
+  *Reduce animations*, *Show user@host under each session*, *Dual-pane file
   panel*. The interface colours follow the active tab's terminal theme as
   soon as it changes.
 * **Terminal** — font (bundled JetBrains Mono by default), size, scrollback
-  length, colour theme, timestamp / line-number gutter, copy on select, what
-  Ctrl+C does.
+  length, colour theme, timestamp / line-number gutter.
+* **Keyboard & clipboard** — copy and paste keys, what Ctrl+C, Ctrl+V and a
+  right-click do, copy on select, word separators, questions before pasting.
 * **SSH** — keepalive interval, connection timeout, unknown host keys (ask, or
   only connect to known hosts).
 * **SFTP** — default folders, concurrent transfers, overwrite and delete

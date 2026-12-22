@@ -12,6 +12,7 @@ use crate::core::settings::HostKeyPolicy;
 use crate::security::{secret_answer, Slot};
 use crate::ssh::known_hosts::{self, HostKeyStatus, KnownHosts};
 use crate::ssh::proxy;
+use crate::ssh::stream::{Backlog, Buffered};
 use crate::terminal::emulator::{Feeder, GridSize, SharedTerm};
 use crate::terminal::session::{
     ConnCommand, ConnEvent, ConnSender, ConnState, HostKeyMismatch, PendingPrompt, PromptAnswer,
@@ -35,6 +36,9 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_SECRET_ATTEMPTS: usize = 3;
 /// Synchronized updates the program never ends are flushed after this.
 const SYNC_FLUSH: Duration = Duration::from_millis(150);
+
+/// A paste waits while more than this is on its way out.
+const PASTE_AHEAD: usize = 32 * 1024;
 
 pub struct SshParams {
     /// Jump hosts in order, then the target. Never empty.
@@ -306,10 +310,11 @@ fn client_config(cfg: &SessionConfig) -> Arc<client::Config> {
 async fn establish(
     params: &SshParams,
     prompter: &Prompter,
-) -> anyhow::Result<Vec<Handle<ClientHandler>>> {
+) -> anyhow::Result<(Vec<Handle<ClientHandler>>, Backlog)> {
     let events = &prompter.events;
     let hops = params.chain.len();
     let mut handles: Vec<Handle<ClientHandler>> = Vec::with_capacity(hops);
+    let mut backlog = Backlog::default();
     for (i, cfg) in params.chain.iter().enumerate() {
         let endpoint = cfg.endpoint();
         let hop = if hops > 1 {
@@ -346,10 +351,12 @@ async fn establish(
                     cfg.port
                 )
             })?;
+            let (stream, waiting) = Buffered::new(channel.into_stream());
+            backlog = waiting;
             timed(
                 limit,
                 prompter,
-                client::connect_stream(config, channel.into_stream(), handler),
+                client::connect_stream(config, stream, handler),
             )
             .await?
         } else {
@@ -377,10 +384,12 @@ async fn establish(
             }
             let tcp =
                 reached.with_context(|| format!("could not reach {}:{}", cfg.host, cfg.port))?;
+            let (stream, waiting) = Buffered::new(tcp);
+            backlog = waiting;
             timed(
                 limit,
                 prompter,
-                client::connect_stream(config, tcp, handler),
+                client::connect_stream(config, stream, handler),
             )
             .await?
         };
@@ -418,7 +427,7 @@ async fn establish(
         tracing::info!("authenticated to {endpoint}");
         handles.push(handle);
     }
-    Ok(handles)
+    Ok((handles, backlog))
 }
 
 /// The proxy password (if the proxy needs one), with what to do once the
@@ -812,7 +821,7 @@ async fn wait_for_close(rx: &mut UnboundedReceiver<ConnCommand>, size: &mut Grid
     loop {
         match rx.recv().await {
             Some(ConnCommand::Resize(s)) => *size = s,
-            Some(ConnCommand::Input(_)) | Some(ConnCommand::OpenSftp) => {}
+            Some(ConnCommand::Input(_) | ConnCommand::Paste(_) | ConnCommand::OpenSftp) => {}
             Some(ConnCommand::Close) | None => return,
         }
     }
@@ -864,7 +873,7 @@ async fn sftp_only(
         tokio::select! {
             cmd = rx.recv() => match cmd {
                 Some(ConnCommand::OpenSftp) => send_sftp(handle, events).await,
-                Some(ConnCommand::Input(_)) | Some(ConnCommand::Resize(_)) => {}
+                Some(ConnCommand::Input(_) | ConnCommand::Paste(_) | ConnCommand::Resize(_)) => {}
                 Some(ConnCommand::Close) | None => {
                     let _ = handle
                         .disconnect(Disconnect::ByApplication, "closed by user", "en")
@@ -881,6 +890,38 @@ async fn sftp_only(
     }
 }
 
+/// Sends keystrokes, pastes and size changes, in order. Ends with an error
+/// when the connection does.
+async fn write_input(
+    channel: russh::ChannelWriteHalf<russh::client::Msg>,
+    backlog: Backlog,
+    mut rx: UnboundedReceiver<ConnCommand>,
+    events: ConnSender,
+) -> Result<(), russh::Error> {
+    while let Some(cmd) = rx.recv().await {
+        match cmd {
+            ConnCommand::Input(bytes) => channel.data_bytes(bytes.into_owned()).await?,
+            ConnCommand::Paste(mut paste) => {
+                loop {
+                    // What was handed over cannot be cancelled any more.
+                    backlog.at_most(PASTE_AHEAD).await;
+                    let Some(b) = paste.next_chunk() else { break };
+                    channel.data_bytes(b).await?;
+                }
+                drop(paste);
+                events.repaint();
+            }
+            ConnCommand::Resize(s) => {
+                channel
+                    .window_change(s.cols.into(), s.rows.into(), 0, 0)
+                    .await?;
+            }
+            ConnCommand::OpenSftp | ConnCommand::Close => {}
+        }
+    }
+    Ok(())
+}
+
 async fn session(
     params: SshParams,
     term: SharedTerm,
@@ -892,7 +933,7 @@ async fn session(
         prompting: Arc::default(),
     };
     let mut size = params.size;
-    let handles = tokio::select! {
+    let (handles, backlog) = tokio::select! {
         r = establish(&params, &prompter) => r?,
         _ = wait_for_close(&mut rx, &mut size) => return Ok(()),
     };
@@ -903,7 +944,7 @@ async fn session(
         return sftp_only(handle, events, &mut rx).await;
     }
 
-    let mut channel = handle
+    let channel = handle
         .channel_open_session()
         .await
         .context("the server refused to open a session channel")?;
@@ -938,6 +979,14 @@ async fn session(
         send_sftp(handle, events).await;
     }
 
+    // Writing waits while the server does not read (a large paste). Output
+    // must still be read meanwhile, or both sides wait for each other, so
+    // the two directions run separately.
+    let (mut channel, writer) = channel.split();
+    let (input, input_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut can_write = true;
+    let mut writing = tokio::spawn(write_input(writer, backlog, input_rx, events.clone()));
+
     let mut feeder = Feeder::default();
     let mut closed_by_server = false;
     let mut exit_status = None;
@@ -964,19 +1013,21 @@ async fn session(
                 None => break,
             },
             cmd = rx.recv() => match cmd {
-                Some(ConnCommand::Input(bytes)) => channel.data(&bytes[..]).await?,
-                Some(ConnCommand::Resize(s)) => {
-                    channel.window_change(s.cols.into(), s.rows.into(), 0, 0).await?;
+                Some(c @ (ConnCommand::Input(_) | ConnCommand::Paste(_) | ConnCommand::Resize(_))) => {
+                    let _ = input.send(c);
                 }
                 Some(ConnCommand::OpenSftp) => send_sftp(handle, events).await,
                 Some(ConnCommand::Close) | None => {
-                    let _ = channel.close().await;
+                    writing.abort();
                     let _ = handle
                         .disconnect(Disconnect::ByApplication, "closed by user", "en")
                         .await;
                     return Ok(());
                 }
             },
+            // Writing failed: the connection is going away. What the server
+            // still sent (an exit status, say) is read before ending.
+            _ = &mut writing, if can_write => can_write = false,
             _ = tokio::time::sleep(SYNC_FLUSH), if sync_pending => {
                 feeder.flush_sync(&term);
                 events.repaint();

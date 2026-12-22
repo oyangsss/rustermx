@@ -1,6 +1,7 @@
 //! Create / edit session dialog.
 
 use super::actions::Action;
+use super::background::PathTarget;
 use super::dialogs::DialogCtx;
 use super::widgets;
 use crate::core::session::{
@@ -75,67 +76,73 @@ pub fn show(ctx: &egui::Context, ed: &mut SessionEditor, dc: &mut DialogCtx) -> 
     let chrome = dc.chrome;
     let mut keep = true;
     let mut save = false;
-    let modal = egui::Modal::new(Id::unique("session_editor")).show(ctx, |ui| {
-        ui.set_width(600.0);
-        let title = if ed.is_new {
-            format!("New {} session", ed.draft.protocol.short())
-        } else {
-            "Edit session".to_string()
-        };
-        ui.horizontal(|ui| {
-            widgets::protocol_badge(ui, ed.draft.protocol);
-            ui.label(RichText::new(title).heading().strong());
-        });
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            for s in Section::ALL {
-                if s == Section::Auth && ed.draft.protocol == Protocol::LocalShell {
-                    continue;
+    let modal = egui::Modal::new(Id::unique("session_editor"))
+        .frame(widgets::dialog_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width(600.0);
+            let title = if ed.is_new {
+                format!("New {} session", ed.draft.protocol.short())
+            } else {
+                "Edit session".to_string()
+            };
+            ui.horizontal(|ui| {
+                widgets::protocol_badge(ui, ed.draft.protocol);
+                ui.label(RichText::new(title).heading().strong());
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                for s in Section::ALL {
+                    if s == Section::Auth && ed.draft.protocol == Protocol::LocalShell {
+                        continue;
+                    }
+                    ui.selectable_value(&mut ed.section, s, s.label());
                 }
-                ui.selectable_value(&mut ed.section, s, s.label());
+            });
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .id_salt("session_editor_scroll")
+                .max_height(420.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add_space(4.0);
+                    match ed.section {
+                        Section::General => general(ui, ed, dc),
+                        Section::Auth => auth(ui, ed, dc),
+                        Section::Connection => connection(ui, ed, dc),
+                        Section::Terminal => terminal(ui, ed, dc),
+                        Section::Notes => notes(ui, ed),
+                    }
+                    ui.add_space(4.0);
+                });
+            ui.separator();
+            for e in &ed.errors {
+                ui.label(RichText::new(format!("•  {e}")).color(chrome.err));
+            }
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Passwords are never written to the session file.")
+                        .small()
+                        .color(chrome.text_secondary),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::primary_button(
+                        ui,
+                        &chrome,
+                        if ed.is_new { "Create" } else { "Save" },
+                    )
+                    .clicked()
+                    {
+                        save = true;
+                    }
+                    if widgets::secondary_button(ui, "Cancel").clicked() {
+                        keep = false;
+                    }
+                });
+            });
+            if ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command) {
+                save = true;
             }
         });
-        ui.separator();
-        egui::ScrollArea::vertical()
-            .id_salt("session_editor_scroll")
-            .max_height(420.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.add_space(4.0);
-                match ed.section {
-                    Section::General => general(ui, ed, dc),
-                    Section::Auth => auth(ui, ed, dc),
-                    Section::Connection => connection(ui, ed, dc),
-                    Section::Terminal => terminal(ui, ed, dc),
-                    Section::Notes => notes(ui, ed),
-                }
-                ui.add_space(4.0);
-            });
-        ui.separator();
-        for e in &ed.errors {
-            ui.label(RichText::new(format!("•  {e}")).color(chrome.err));
-        }
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Passwords are never written to the session file.")
-                    .small()
-                    .color(chrome.text_secondary),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::primary_button(ui, &chrome, if ed.is_new { "Create" } else { "Save" })
-                    .clicked()
-                {
-                    save = true;
-                }
-                if widgets::secondary_button(ui, "Cancel").clicked() {
-                    keep = false;
-                }
-            });
-        });
-        if ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command) {
-            save = true;
-        }
-    });
     if modal.should_close() {
         keep = false;
     }
@@ -229,12 +236,12 @@ fn general(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
                 super::icons::Icon::ChevronDown,
             ))
             .ui(ui, |ui| {
-                if ui.button("(top level)").clicked() {
+                if widgets::button(ui, "(top level)").clicked() {
                     d.group.clear();
                     ui.close();
                 }
                 for g in &groups {
-                    if ui.button(g.as_str()).clicked() {
+                    if widgets::button(ui, g.as_str()).clicked() {
                         d.group = g.clone();
                         ui.close();
                     }
@@ -334,13 +341,8 @@ fn auth(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
                         d.private_key_path =
                             (!text.trim().is_empty()).then(|| PathBuf::from(text.trim()));
                     }
-                    if ui.button("Browse…").clicked() {
-                        if let Some(p) = rfd::FileDialog::new()
-                            .set_title("Select private key")
-                            .pick_file()
-                        {
-                            d.private_key_path = Some(p);
-                        }
+                    if widgets::button(ui, "Browse…").clicked() {
+                        dc.actions.push(Action::ChoosePath(PathTarget::PrivateKey));
                     }
                 });
                 ui.end_row();
@@ -379,7 +381,8 @@ fn auth(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
             .small()
             .color(chrome.text_secondary),
         );
-        if d.credential == CredentialState::RequiresInput && ui.button("Mark as reviewed").clicked()
+        if d.credential == CredentialState::RequiresInput
+            && widgets::button(ui, "Mark as reviewed").clicked()
         {
             d.credential = CredentialState::NotStored;
         }
@@ -525,12 +528,11 @@ fn terminal(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "Default".into());
             ui.add(egui::Label::new(label).truncate());
-            if ui.button("Choose…").clicked() {
-                if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                    d.local_directory = Some(p);
-                }
+            if widgets::button(ui, "Choose…").clicked() {
+                dc.actions
+                    .push(Action::ChoosePath(PathTarget::SessionLocalDir));
             }
-            if d.local_directory.is_some() && ui.button("Reset").clicked() {
+            if d.local_directory.is_some() && widgets::button(ui, "Reset").clicked() {
                 d.local_directory = None;
             }
         });
