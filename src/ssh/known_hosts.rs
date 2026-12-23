@@ -1,6 +1,6 @@
 //! Host-key verification against `known_hosts` files (OpenSSH format).
 //!
-//! NexTerm keeps its own file (`<config>/known_hosts`) which it is the only
+//! RustermX keeps its own file (`<config>/known_hosts`) which it is the only
 //! writer of. The user's `~/.ssh/known_hosts` is also consulted, read-only, so
 //! hosts already trusted with OpenSSH are not asked about again.
 //!
@@ -34,7 +34,7 @@ impl KnownHosts {
         Self { own, read_only }
     }
 
-    /// NexTerm's file plus the user's OpenSSH file, if there is a home dir.
+    /// RustermX's file plus the user's OpenSSH file, if there is a home dir.
     pub fn with_user_file(own: PathBuf) -> Self {
         let user = directories::BaseDirs::new()
             .map(|d| d.home_dir().join(".ssh").join("known_hosts"))
@@ -72,13 +72,13 @@ impl KnownHosts {
         }
     }
 
-    /// Records `key` for `host:port` in NexTerm's own file.
+    /// Records `key` for `host:port` in RustermX's own file.
     pub fn trust(&self, host: &str, port: u16, key: &PublicKey) -> anyhow::Result<()> {
         keys::known_hosts::learn_known_hosts_path(host, port, key, &self.own)?;
         Ok(())
     }
 
-    /// Removes every entry for `host:port` from NexTerm's own file. Returns
+    /// Removes every entry for `host:port` from RustermX's own file. Returns
     /// the number of lines removed. The user's OpenSSH file is never edited.
     pub fn forget(&self, host: &str, port: u16) -> anyhow::Result<usize> {
         let Some(text) = crate::utils::fs::read_optional(&self.own)? else {

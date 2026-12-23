@@ -7,7 +7,7 @@
 
 use super::tokens::Tokens;
 use super::widgets;
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::workspace::TabKind;
 use crate::terminal::session::{PromptAnswer, PromptKind};
 use eframe::egui::{self, Id, Key, RichText, Ui};
@@ -18,7 +18,7 @@ enum Reply {
     Answer(PromptAnswer),
 }
 
-fn tab_label(app: &NexTermApp, tab_id: u64) -> String {
+fn tab_label(app: &RustermXApp, tab_id: u64) -> String {
     match app
         .workspace
         .tabs()
@@ -36,7 +36,7 @@ fn tab_label(app: &NexTermApp, tab_id: u64) -> String {
     }
 }
 
-pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
+pub fn show(ctx: &egui::Context, app: &mut RustermXApp) {
     let has_prompt = |id: &u64| app.terminals.get(id).is_some_and(|s| !s.prompts.is_empty());
     let active = app.workspace.active().map(|t| t.id).filter(has_prompt);
     let tab_id = active.or_else(|| {
@@ -222,7 +222,7 @@ fn host_key(
         format!("{host}:{port}")
     };
     ui.label(format!(
-        "NexTerm has not connected to {target} before, so it cannot confirm the server is \
+        "RustermX has not connected to {target} before, so it cannot confirm the server is \
          genuine."
     ));
     ui.add_space(8.0);
@@ -246,7 +246,7 @@ fn host_key(
     ui.add_space(10.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if widgets::primary_button(ui, chrome, "Trust and connect")
-            .on_hover_text("Saves the key to NexTerm's known_hosts")
+            .on_hover_text("Saves the key to RustermX's known_hosts")
             .clicked()
         {
             reply = Reply::Answer(PromptAnswer::TrustAndSave);

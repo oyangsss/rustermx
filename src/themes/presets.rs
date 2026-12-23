@@ -31,8 +31,8 @@ fn t(
 pub fn builtin_themes() -> Vec<TerminalTheme> {
     vec![
         t(
-            "nexterm-dark",
-            "NexTerm Dark",
+            "rustermx-dark",
+            "RustermX Dark",
             0x1a1b1e,
             0xd6d6d9,
             0xc8a96a,
@@ -43,8 +43,8 @@ pub fn builtin_themes() -> Vec<TerminalTheme> {
             ],
         ),
         t(
-            "nexterm-light",
-            "NexTerm Light",
+            "rustermx-light",
+            "RustermX Light",
             0xfafafa,
             0x2a2a2e,
             0x8a6516,

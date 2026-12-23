@@ -4,16 +4,16 @@
 //! prove that New Tab, hiding, reordering, splitting and zooming never open
 //! (or drop) a connection.
 
-use nexterm::app::{Bootstrap, NexTermApp};
-use nexterm::core::session::{AuthMethod, Protocol, SessionConfig};
-use nexterm::core::settings::{CredentialStorage, HostKeyPolicy, StartupBehavior};
-use nexterm::core::workspace::{SplitDir, TabKind};
-use nexterm::terminal::session::{ConnState, PromptAnswer, PromptKind};
-use nexterm::ui::actions::Action;
-use nexterm::utils::clipboard::{Answer, Target};
-use nexterm::utils::paths::AppPaths;
 use russh::server::{self, Auth, Msg, Server as _, Session};
 use russh::{Channel, ChannelId};
+use rustermx::app::{Bootstrap, RustermXApp};
+use rustermx::core::session::{AuthMethod, Protocol, SessionConfig};
+use rustermx::core::settings::{CredentialStorage, HostKeyPolicy, StartupBehavior};
+use rustermx::core::workspace::{SplitDir, TabKind};
+use rustermx::terminal::session::{ConnState, PromptAnswer, PromptKind};
+use rustermx::ui::actions::Action;
+use rustermx::utils::clipboard::{Answer, Target};
+use rustermx::utils::paths::AppPaths;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -225,7 +225,7 @@ fn boot(root: &Path) -> Bootstrap {
 }
 
 /// One frame of `app` without a window.
-fn run_frame(ctx: &egui::Context, app: &mut NexTermApp, input: egui::RawInput) {
+fn run_frame(ctx: &egui::Context, app: &mut RustermXApp, input: egui::RawInput) {
     let mut input = input;
     // What eframe calls before each frame.
     app.clipboard_keys(ctx, &mut input);
@@ -235,7 +235,7 @@ fn run_frame(ctx: &egui::Context, app: &mut NexTermApp, input: egui::RawInput) {
 }
 
 struct Harness {
-    app: NexTermApp,
+    app: RustermXApp,
     ctx: egui::Context,
     started: Instant,
     /// Events for the next frame.
@@ -252,7 +252,7 @@ impl Harness {
         let mut b = boot(dir.path());
         // Start without the welcome tab, so tab counts are the test's own.
         b.settings.general.startup = StartupBehavior::Blank;
-        let app = NexTermApp::with_context(ctx.clone(), b);
+        let app = RustermXApp::with_context(ctx.clone(), b);
         Self {
             app,
             ctx,
@@ -304,7 +304,7 @@ impl Harness {
     }
 
     /// Runs frames until `done` holds (fails after 20 s).
-    fn until(&mut self, what: &str, done: impl Fn(&NexTermApp) -> bool) {
+    fn until(&mut self, what: &str, done: impl Fn(&RustermXApp) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !done(&self.app) {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -339,7 +339,7 @@ impl Harness {
     }
 }
 
-fn connected(app: &NexTermApp, id: u64) -> bool {
+fn connected(app: &RustermXApp, id: u64) -> bool {
     app.terminals
         .get(&id)
         .is_some_and(|t| t.state == ConnState::Connected)
@@ -448,7 +448,7 @@ fn hidden_tabs_keep_their_connection() {
     // Output of a hidden tab's connection still arrives.
     h.app.terminals[&b].write(b"still-here".to_vec());
     h.until("the echo", |app| {
-        nexterm::terminal::emulator::screen_text(&app.terminals[&b].term).contains("still-here")
+        rustermx::terminal::emulator::screen_text(&app.terminals[&b].term).contains("still-here")
     });
 
     h.act(Action::ShowAllTabs);
@@ -581,7 +581,7 @@ fn zoom_is_per_tab_unless_set_global() {
     assert_eq!(h.app.workspace.get(a).unwrap().font_size, None);
     assert_eq!(h.app.settings.terminal.font_size, 13.5);
 
-    h.app.settings.terminal.zoom.scope = nexterm::core::settings::ZoomScope::Global;
+    h.app.settings.terminal.zoom.scope = rustermx::core::settings::ZoomScope::Global;
     h.act(Action::Zoom {
         tab: Some(a),
         steps: 1.0,
@@ -619,7 +619,7 @@ fn workspace_survives_a_restart_without_reconnecting() {
 
     // A second app on the same folder.
     let ctx = egui::Context::default();
-    let mut app = NexTermApp::with_context(ctx.clone(), boot(h.dir.path()));
+    let mut app = RustermXApp::with_context(ctx.clone(), boot(h.dir.path()));
     run_frame(
         &ctx,
         &mut app,
@@ -668,8 +668,8 @@ fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
     }
 }
 
-fn screen(app: &NexTermApp, tab: u64) -> String {
-    nexterm::terminal::emulator::screen_text(&app.terminals[&tab].term)
+fn screen(app: &RustermXApp, tab: u64) -> String {
+    rustermx::terminal::emulator::screen_text(&app.terminals[&tab].term)
 }
 
 impl Harness {
@@ -738,7 +738,7 @@ fn copy_and_paste_shortcuts_work_in_a_terminal() {
     }
     for (copy, m) in [(egui::Key::Insert, CTRL), (egui::Key::C, CTRL_SHIFT)] {
         h.app.clipboard.write("before".into());
-        nexterm::ui::terminal_view::select_all(&h.app.terminals[&tab]);
+        rustermx::ui::terminal_view::select_all(&h.app.terminals[&tab]);
         h.press(copy, m);
         assert!(h.clipboard().contains("$ pasted-0pasted-1"));
     }
@@ -763,9 +763,9 @@ fn ctrl_c_and_ctrl_v_belong_to_the_shell_unless_chosen() {
     });
     // With the option, Ctrl+C copies a selection and clears it.
     h.app.settings.terminal.ctrl_c_copies = true;
-    nexterm::ui::terminal_view::select_all(&h.app.terminals[&tab]);
+    rustermx::ui::terminal_view::select_all(&h.app.terminals[&tab]);
     h.press(egui::Key::C, CTRL);
-    assert!(!nexterm::ui::terminal_view::has_selection(
+    assert!(!rustermx::ui::terminal_view::has_selection(
         &h.app.terminals[&tab]
     ));
 }
@@ -793,7 +793,7 @@ fn several_lines_are_confirmed_without_bracketed_paste() {
     h.until("the pasted text", |app| screen(app, tab).contains("second"));
 
     // A program with bracketed paste is not asked about.
-    let mut feeder = nexterm::terminal::emulator::Feeder::default();
+    let mut feeder = rustermx::terminal::emulator::Feeder::default();
     feeder.feed(&h.app.terminals[&tab].term, b"\x1b[?2004h");
     h.app.clipboard.write("third\nfourth".into());
     h.until("terminal focus", |app| app.view.terminal_focused);
@@ -850,7 +850,7 @@ fn a_megabyte_is_pasted_without_stalling_and_can_be_cancelled() {
 
 #[test]
 fn right_click_follows_the_setting_and_the_menu_uses_the_keyboard() {
-    use nexterm::core::settings::RightClick;
+    use rustermx::core::settings::RightClick;
     let (addr, _counters, _rt) = start_server();
     let mut h = Harness::new();
     let tab = h.open_terminal(addr);
@@ -871,7 +871,7 @@ fn right_click_follows_the_setting_and_the_menu_uses_the_keyboard() {
     h.frame();
     h.frame();
     h.press(egui::Key::Enter, egui::Modifiers::NONE);
-    assert!(nexterm::ui::terminal_view::has_selection(
+    assert!(rustermx::ui::terminal_view::has_selection(
         &h.app.terminals[&tab]
     ));
     h.frame();
@@ -933,7 +933,7 @@ fn copy_and_paste_work_in_a_local_shell() {
     });
     for (copy, m) in [(egui::Key::Insert, CTRL), (egui::Key::C, CTRL_SHIFT)] {
         h.app.clipboard.write("before".into());
-        nexterm::ui::terminal_view::select_all(&h.app.terminals[&tab]);
+        rustermx::ui::terminal_view::select_all(&h.app.terminals[&tab]);
         h.press(copy, m);
         assert!(h.clipboard().contains("local-1"));
     }
@@ -962,7 +962,7 @@ fn drop_server(rt: tokio::runtime::Runtime) {
     rt.shutdown_timeout(Duration::from_secs(2));
 }
 
-fn retrying(app: &NexTermApp, tab: u64) -> Option<u32> {
+fn retrying(app: &RustermXApp, tab: u64) -> Option<u32> {
     app.terminals[&tab].retry.as_ref().map(|r| r.attempt)
 }
 
@@ -1085,12 +1085,12 @@ fn automatic_reconnect_can_be_switched_off() {
 fn a_snippet_asks_for_its_values_and_is_sent() {
     let (addr, _, _rt) = start_server();
     let mut h = Harness::new();
-    let plain = nexterm::core::snippets::Snippet {
+    let plain = rustermx::core::snippets::Snippet {
         name: "uptime".into(),
         command: "uptime".into(),
         ..Default::default()
     };
-    let asks = nexterm::core::snippets::Snippet {
+    let asks = rustermx::core::snippets::Snippet {
         name: "restart".into(),
         command: "systemctl restart {{service=nginx}}".into(),
         ..Default::default()
@@ -1157,8 +1157,8 @@ fn a_long_command_in_another_tab_is_announced() {
 
 #[test]
 fn port_forwardings_come_back_with_the_connection() {
-    use nexterm::core::forward::{ForwardKind, PortForward};
-    use nexterm::ssh::forward::ForwardState;
+    use rustermx::core::forward::{ForwardKind, PortForward};
+    use rustermx::ssh::forward::ForwardState;
     let (addr, _, rt) = start_server();
     let mut h = Harness::new();
     let id = h.add_session(addr, "tunnel");
@@ -1174,7 +1174,7 @@ fn port_forwardings_come_back_with_the_connection() {
     }];
     h.app.sessions.update(s);
     let tab = h.open_connected(id);
-    let active = move |app: &NexTermApp| {
+    let active = move |app: &RustermXApp| {
         app.terminals[&tab]
             .forwards
             .first()
@@ -1192,7 +1192,7 @@ fn port_forwardings_come_back_with_the_connection() {
 
 #[test]
 fn a_transfer_goes_on_after_the_tab_reconnected() {
-    use nexterm::sftp::transfer::{Direction, JobState};
+    use rustermx::sftp::transfer::{Direction, JobState};
     let root = tempfile::tempdir().unwrap();
     let (addr, _, rt) = start_server_with(
         "127.0.0.1:0".parse().unwrap(),
@@ -1206,7 +1206,7 @@ fn a_transfer_goes_on_after_the_tab_reconnected() {
     h.app
         .transfers
         .add(tab, Direction::Upload, file, "/big.bin".into(), false);
-    let moved = |app: &NexTermApp| {
+    let moved = |app: &RustermXApp| {
         let p = &app.transfers.jobs[0].progress;
         p.done.load(Ordering::Relaxed)
     };
@@ -1228,7 +1228,7 @@ fn a_transfer_goes_on_after_the_tab_reconnected() {
 
 #[test]
 fn closing_a_tab_keeps_edits_that_were_not_sent() {
-    use nexterm::sftp::edit::EditState;
+    use rustermx::sftp::edit::EditState;
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("a.conf"), "old").unwrap();
     std::fs::write(root.path().join("b.conf"), "old").unwrap();

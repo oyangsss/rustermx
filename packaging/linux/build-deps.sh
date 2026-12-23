@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs what building NexTerm needs on Ubuntu 22.04 / 24.04 / 26.04
+# Installs what building RustermX needs on Ubuntu 22.04 / 24.04 / 26.04
 # (run with sudo). The packaging tools (dpkg-dev, file) are included.
 set -eu
 apt-get update

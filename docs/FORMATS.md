@@ -1,15 +1,18 @@
-# NexTerm file formats
+# RustermX file formats
 
 All JSON formats carry a `format` name and an integer `version`. Readers accept
 any version up to their own and refuse newer ones with a clear message. Unknown
 fields are kept and written back unchanged. Entries that fail to decode are
 skipped individually and reported, rather than failing the whole file.
 
-## `sessions.json` — `nexterm.sessions` v1
+Files whose `format` starts with `nexterm.` (the application's old name) are read
+as well; new ones are written as `rustermx.…`.
+
+## `sessions.json` — `rustermx.sessions` v1
 
 ```json
 {
-  "format": "nexterm.sessions",
+  "format": "rustermx.sessions",
   "version": 1,
   "groups": ["Production", "Production/Databases"],
   "sessions": [
@@ -46,11 +49,11 @@ skipped individually and reported, rather than failing the whole file.
   "listen_port": 5432, "host": "localhost", "port": 5432, "enabled": true }`.
   `kind` is `local`, `remote` or `dynamic` (SOCKS5; `host` and `port` unused).
 
-## `snippets.json` — `nexterm.snippets` v1
+## `snippets.json` — `rustermx.snippets` v1
 
 ```json
 {
-  "format": "nexterm.snippets",
+  "format": "rustermx.snippets",
   "version": 1,
   "snippets": [
     { "id": "…uuid", "name": "Restart", "command": "systemctl restart {{service=nginx}}", "run": false }
@@ -60,11 +63,11 @@ skipped individually and reported, rather than failing the whole file.
 
 `run` presses Enter after the text. Not included in exports. Not encrypted.
 
-## Export / backup — `nexterm.export` v1
+## Export / backup — `rustermx.export` v1
 
 ```json
 {
-  "format": "nexterm.export",
+  "format": "rustermx.export",
   "version": 1,
   "app_version": "0.1.0",
   "exported_at": 1797770000,

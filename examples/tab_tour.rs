@@ -13,13 +13,13 @@
 //! test account (`tester` / `secret`) is typed into the prompts.
 
 use eframe::egui;
-use nexterm::app::{Bootstrap, NexTermApp};
-use nexterm::core::session::{AuthMethod, Protocol, SessionConfig};
-use nexterm::core::settings::{CredentialStorage, StartupBehavior};
-use nexterm::core::workspace::SplitDir;
-use nexterm::terminal::session::{ConnState, PromptAnswer, PromptKind};
-use nexterm::ui::actions::Action;
-use nexterm::utils::paths::AppPaths;
+use rustermx::app::{Bootstrap, RustermXApp};
+use rustermx::core::session::{AuthMethod, Protocol, SessionConfig};
+use rustermx::core::settings::{CredentialStorage, StartupBehavior};
+use rustermx::core::workspace::SplitDir;
+use rustermx::terminal::session::{ConnState, PromptAnswer, PromptKind};
+use rustermx::ui::actions::Action;
+use rustermx::utils::paths::AppPaths;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -33,7 +33,7 @@ struct Step {
 }
 
 struct Tour {
-    app: NexTermApp,
+    app: RustermXApp,
     out: PathBuf,
     session: uuid::Uuid,
     tabs: Vec<u64>,
@@ -46,7 +46,7 @@ struct Tour {
     inject: Vec<egui::Event>,
 }
 
-fn connected(app: &NexTermApp) -> bool {
+fn connected(app: &RustermXApp) -> bool {
     !app.terminals.is_empty()
         && app
             .terminals
@@ -275,16 +275,16 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         clipboard_shortcuts: false,
         viewport: egui::ViewportBuilder::default()
-            .with_title("NexTerm — tab tour")
+            .with_title("RustermX — tab tour")
             .with_inner_size([1280.0, 760.0]),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
     eframe::run_native(
-        "nexterm-tab-tour",
+        "rustermx-tab-tour",
         options,
         Box::new(move |cc| {
-            let mut app = NexTermApp::new(cc, boot);
+            let mut app = RustermXApp::new(cc, boot);
             let mut s = SessionConfig::new("Dev server", Protocol::Ssh);
             s.host = "127.0.0.1".into();
             s.port = port;

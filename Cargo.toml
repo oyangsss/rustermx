@@ -1,23 +1,23 @@
 [package]
-name = "nexterm"
+name = "rustermx"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.95"
 description = "Lightweight cross-platform SSH, SFTP & FTP desktop client"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
-default-run = "nexterm"
+default-run = "rustermx"
 build = "build.rs"
 keywords = ["ssh", "sftp", "ftp", "terminal", "gui"]
 categories = ["command-line-utilities", "network-programming"]
-authors = ["The NexTerm developers"]
+authors = ["The RustermX developers"]
 
 [lib]
-name = "nexterm"
+name = "rustermx"
 path = "src/lib.rs"
 
 [[bin]]
-name = "nexterm"
+name = "rustermx"
 path = "src/main.rs"
 
 [dependencies]
@@ -128,7 +128,7 @@ winit = { version = "0.30", default-features = false, features = ["x11"] }
 smithay-clipboard = "0.7"
 
 [build-dependencies]
-# Icon and version information in nexterm.exe (Windows targets only; does
+# Icon and version information in rustermx.exe (Windows targets only; does
 # nothing elsewhere).
 winresource = "0.1.34"
 

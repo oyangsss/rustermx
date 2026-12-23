@@ -1,9 +1,9 @@
 //! Regenerates the packaged icon files from the same drawing the window
-//! icon uses (`nexterm::ui::icon::render`):
+//! icon uses (`rustermx::ui::icon::render`):
 //!
-//! * `assets/icons/nexterm.ico` — Windows (exe resource and installer),
+//! * `assets/icons/rustermx.ico` — Windows (exe resource and installer),
 //!   16–256 px, PNG-compressed entries;
-//! * `assets/icons/nexterm-{size}.png` — Linux hicolor theme sizes.
+//! * `assets/icons/rustermx-{size}.png` — Linux hicolor theme sizes.
 //!
 //! ```text
 //! cargo run --example gen_icons
@@ -15,7 +15,7 @@ const ICO_SIZES: [usize; 7] = [16, 24, 32, 48, 64, 128, 256];
 const PNG_SIZES: [usize; 8] = [16, 24, 32, 48, 64, 128, 256, 512];
 
 fn png_bytes(size: usize) -> Vec<u8> {
-    let rgba = nexterm::ui::icon::render(size);
+    let rgba = rustermx::ui::icon::render(size);
     let mut out = Vec::new();
     {
         let mut enc = png::Encoder::new(&mut out, size as u32, size as u32);
@@ -54,9 +54,9 @@ fn ico_bytes() -> Vec<u8> {
 fn main() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
     std::fs::create_dir_all(&dir).expect("create assets/icons");
-    std::fs::write(dir.join("nexterm.ico"), ico_bytes()).expect("write ico");
+    std::fs::write(dir.join("rustermx.ico"), ico_bytes()).expect("write ico");
     for s in PNG_SIZES {
-        std::fs::write(dir.join(format!("nexterm-{s}.png")), png_bytes(s)).expect("write png");
+        std::fs::write(dir.join(format!("rustermx-{s}.png")), png_bytes(s)).expect("write png");
     }
     println!("icons written to {}", dir.display());
 }

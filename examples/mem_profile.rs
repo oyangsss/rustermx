@@ -8,9 +8,9 @@
 //! ```
 //! Defaults: 10 terminals, 10 000 lines of scrollback, 40 MB of output each.
 
-use nexterm::terminal::emulator::Feeder;
-use nexterm::terminal::session::TerminalSession;
-use nexterm::utils::process_stats::{format_bytes, ProcessStats};
+use rustermx::terminal::emulator::Feeder;
+use rustermx::terminal::session::TerminalSession;
+use rustermx::utils::process_stats::{format_bytes, ProcessStats};
 use std::time::Instant;
 
 fn rss() -> u64 {

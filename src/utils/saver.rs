@@ -18,7 +18,7 @@ impl Default for Saver {
         let (tx, rx) = channel::<(PathBuf, String)>();
         let (err_tx, errors) = channel();
         let worker = std::thread::Builder::new()
-            .name("nexterm-save".into())
+            .name("rustermx-save".into())
             .spawn(move || {
                 while let Ok(first) = rx.recv() {
                     // Only the newest version of each file matters.

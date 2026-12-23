@@ -2589,55 +2589,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nexterm"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "anyhow",
- "arboard",
- "argon2",
- "async-trait",
- "bytes",
- "directories",
- "eframe",
- "egui",
- "jiff",
- "keyring-core",
- "libunftp",
- "png",
- "raw-window-handle",
- "rcgen",
- "rfd",
- "ring",
- "russh",
- "russh-sftp",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "skrifa",
- "smithay-clipboard",
- "suppaftp",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "toml",
- "tracing",
- "tracing-subscriber",
- "unftp-core",
- "unftp-sbe-fs",
- "uuid",
- "windows-native-keyring-store",
- "windows-sys 0.59.0",
- "winit",
- "winresource",
- "zbus",
- "zbus-secret-service-keyring-store",
- "zeroize",
-]
-
-[[package]]
 name = "nix"
 version = "0.31.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3919,6 +3870,55 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
+]
+
+[[package]]
+name = "rustermx"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "anyhow",
+ "arboard",
+ "argon2",
+ "async-trait",
+ "bytes",
+ "directories",
+ "eframe",
+ "egui",
+ "jiff",
+ "keyring-core",
+ "libunftp",
+ "png",
+ "raw-window-handle",
+ "rcgen",
+ "rfd",
+ "ring",
+ "russh",
+ "russh-sftp",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "skrifa",
+ "smithay-clipboard",
+ "suppaftp",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "unftp-core",
+ "unftp-sbe-fs",
+ "uuid",
+ "windows-native-keyring-store",
+ "windows-sys 0.59.0",
+ "winit",
+ "winresource",
+ "zbus",
+ "zbus-secret-service-keyring-store",
+ "zeroize",
 ]
 
 [[package]]

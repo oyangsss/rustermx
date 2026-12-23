@@ -7,7 +7,7 @@ use super::icons::{self, Icon};
 use super::style;
 use super::tokens::{radius, size, Tokens};
 use super::widgets;
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::session::{OsKind, Protocol};
 use crate::core::workspace::{SplitDir, TabKind};
 use eframe::egui::{self, Align2, CornerRadius, Key, RichText, Sense};
@@ -117,7 +117,7 @@ const COMMANDS: &[(Icon, &str, &str, Make)] = &[
     (Icon::Maximize, "Toggle full screen", "F11", |_| {
         Some(Action::ToggleFullscreen)
     }),
-    (Icon::Lock, "Lock NexTerm", "Ctrl+Shift+L", |_| {
+    (Icon::Lock, "Lock RustermX", "Ctrl+Shift+L", |_| {
         Some(Action::LockNow)
     }),
 ];
@@ -129,7 +129,7 @@ fn matches(q: &str, hay: &[&str]) -> bool {
     })
 }
 
-fn entries(app: &NexTermApp, q: &str) -> Vec<Entry> {
+fn entries(app: &RustermXApp, q: &str) -> Vec<Entry> {
     let mut out = Vec::new();
     for tab in app.workspace.tabs() {
         let session = match tab.kind {
@@ -227,7 +227,7 @@ fn entries(app: &NexTermApp, q: &str) -> Vec<Entry> {
     out
 }
 
-pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
+pub fn show(ctx: &egui::Context, app: &mut RustermXApp) {
     let Some(q) = app.view.tab_switcher.as_ref().map(|s| s.query.clone()) else {
         return;
     };

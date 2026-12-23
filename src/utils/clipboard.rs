@@ -73,7 +73,7 @@ impl Clipboard {
         let (ended_tx, ended) = channel::<()>();
         let repaint = ctx.clone();
         let spawned = std::thread::Builder::new()
-            .name("nexterm-clipboard".into())
+            .name("rustermx-clipboard".into())
             .spawn(move || {
                 let _ended = ended_tx;
                 let mut backend = make();

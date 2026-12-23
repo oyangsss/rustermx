@@ -2,7 +2,7 @@
 //!
 //! File format (versioned, documented in `docs/FORMATS.md`):
 //! ```json
-//! { "format": "nexterm.sessions", "version": 1,
+//! { "format": "rustermx.sessions", "version": 1,
 //!   "groups": ["Production", "Production/DB"],
 //!   "sessions": [ { "id": "...", "name": "...", ... } ] }
 //! ```
@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub const SESSIONS_FORMAT: &str = "nexterm.sessions";
+pub const SESSIONS_FORMAT: &str = "rustermx.sessions";
 pub const SESSIONS_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -118,13 +118,13 @@ impl SessionStore {
             Value::Array(a) => (a.clone(), Vec::new()),
             Value::Object(o) => {
                 if let Some(fmt) = o.get("format").and_then(Value::as_str) {
-                    if fmt != SESSIONS_FORMAT {
+                    if !crate::is_format(fmt, SESSIONS_FORMAT) {
                         bail!("unexpected file format '{fmt}'");
                     }
                 }
                 let version = o.get("version").and_then(Value::as_u64).unwrap_or(1);
                 if version > SESSIONS_VERSION as u64 {
-                    bail!("file was written by a newer NexTerm (format version {version})");
+                    bail!("file was written by a newer RustermX (format version {version})");
                 }
                 let entries = o
                     .get("sessions")

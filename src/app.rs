@@ -66,7 +66,7 @@ impl Bootstrap {
     }
 }
 
-pub struct NexTermApp {
+pub struct RustermXApp {
     pub paths: AppPaths,
     pub settings: AppSettings,
     pub sessions: SessionStore,
@@ -107,7 +107,7 @@ pub struct NexTermApp {
     pub(crate) workspace_fingerprint: u64,
 }
 
-impl NexTermApp {
+impl RustermXApp {
     pub fn new(cc: &eframe::CreationContext<'_>, boot: Bootstrap) -> Self {
         let mut app = Self::with_context(cc.egui_ctx.clone(), boot);
         app.clipboard = Clipboard::system(cc.egui_ctx.clone(), Display::of(cc));
@@ -878,15 +878,16 @@ impl NexTermApp {
         }
     }
 
-    /// Imports a NexTerm backup (plain or encrypted) or a WindTerm session
+    /// Imports a RustermX backup (plain or encrypted) or a WindTerm session
     /// file; the format is detected from the content, not the file name.
     fn import_backup(&mut self) {
         self.pick_path(
             |d| {
                 d.set_title("Import sessions")
                     .add_filter(
-                        "NexTerm backup or WindTerm sessions",
-                        &["json", "nxbackup", "sessions"],
+                        "RustermX backup or WindTerm sessions",
+                        // "nxbackup": written before the application was renamed.
+                        &["json", "rxbackup", "nxbackup", "sessions"],
                     )
                     .add_filter("All files", &["*"])
                     .pick_file()
@@ -936,7 +937,7 @@ impl NexTermApp {
             SourceFormat::Unknown if parse_lenient(&text).is_ok() => {
                 self.notify(
                     Level::Error,
-                    "Import failed: this is not a NexTerm backup, a WindTerm session file or an \
+                    "Import failed: this is not a RustermX backup, a WindTerm session file or an \
                      SSH configuration."
                         .to_string(),
                 );
@@ -1019,16 +1020,16 @@ impl NexTermApp {
         passphrase: Option<zeroize::Zeroizing<String>>,
     ) {
         let (ext, filter) = if passphrase.is_some() {
-            ("nxbackup", "Encrypted NexTerm backup")
+            ("rxbackup", "Encrypted RustermX backup")
         } else {
-            ("json", "NexTerm backup")
+            ("json", "RustermX backup")
         };
         let default_name = match &selection {
             ExportSelection::Group(g) => format!(
-                "nexterm-{}.{ext}",
+                "rustermx-{}.{ext}",
                 crate::themes::palette::slugify(crate::core::session::group_leaf(g))
             ),
-            _ => format!("nexterm-backup.{ext}"),
+            _ => format!("rustermx-backup.{ext}"),
         };
         // A locked store is reported before asking for a file.
         let read_secrets = match &passphrase {
@@ -1102,7 +1103,7 @@ impl NexTermApp {
     }
 }
 
-impl NexTermApp {
+impl RustermXApp {
     /// One frame of the whole window. `eframe` calls it through
     /// [`eframe::App::ui`]; tests call it directly on a headless context.
     pub fn run_frame(&mut self, ui: &mut egui::Ui) {
@@ -1240,7 +1241,7 @@ impl NexTermApp {
     }
 }
 
-impl eframe::App for NexTermApp {
+impl eframe::App for RustermXApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.clipboard_keys(ctx, raw);
     }

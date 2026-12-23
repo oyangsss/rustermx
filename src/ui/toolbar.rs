@@ -6,12 +6,12 @@ use super::actions::{Action, Panel};
 use super::icons::{self, Icon};
 use super::tokens::{radius, size};
 use super::widgets;
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::session::Protocol;
 use crate::core::workspace::SplitDir;
 use eframe::egui::{self, Align, CornerRadius, Layout, RichText, Sense, Stroke};
 
-pub fn show(ui: &mut egui::Ui, app: &mut NexTermApp, modal: bool) {
+pub fn show(ui: &mut egui::Ui, app: &mut RustermXApp, modal: bool) {
     let t = app.chrome;
     egui::Panel::top("toolbar")
         .exact_size(size::TOOLBAR)
@@ -36,8 +36,8 @@ pub fn show(ui: &mut egui::Ui, app: &mut NexTermApp, modal: bool) {
                 ui.add_space(4.0);
                 // The custom title bar already shows the logo.
                 if app.settings.general.native_decorations {
-                    widgets::logo(ui, 18.0, &t);
-                    ui.label(RichText::new("NexTerm").color(t.text_secondary));
+                    widgets::logo(ui, 18.0);
+                    ui.label(RichText::new("RustermX").color(t.text_secondary));
                 }
                 ui.add_space(10.0);
 
@@ -86,7 +86,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut NexTermApp, modal: bool) {
 
 /// "New ▾": the main part opens a new SSH session, the chevron the menu
 /// of every kind of session.
-fn new_split_button(ui: &mut egui::Ui, app: &mut NexTermApp) {
+fn new_split_button(ui: &mut egui::Ui, app: &mut RustermXApp) {
     let t = app.chrome;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -144,7 +144,7 @@ fn new_split_button(ui: &mut egui::Ui, app: &mut NexTermApp) {
 }
 
 /// A quiet search-like button that opens the command palette.
-fn palette_button(ui: &mut egui::Ui, app: &mut NexTermApp) {
+fn palette_button(ui: &mut egui::Ui, app: &mut RustermXApp) {
     let t = app.chrome;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(240.0, 24.0), Sense::click());
     if ui.is_rect_visible(rect) {
@@ -189,7 +189,7 @@ fn palette_button(ui: &mut egui::Ui, app: &mut NexTermApp) {
     }
 }
 
-fn split_menu(ui: &mut egui::Ui, app: &mut NexTermApp) {
+fn split_menu(ui: &mut egui::Ui, app: &mut RustermXApp) {
     let split = app.workspace.split();
     let icon = match split.map(|s| s.dir) {
         Some(SplitDir::Horizontal) => Icon::Rows,

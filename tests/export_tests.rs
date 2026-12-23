@@ -1,13 +1,13 @@
-//! NexTerm backup format: export, tolerant parsing and import semantics.
+//! RustermX backup format: export, tolerant parsing and import semantics.
 
-use nexterm::core::session::{CredentialState, Protocol, SessionConfig};
-use nexterm::core::settings::AppSettings;
-use nexterm::session::exporter::{
+use rustermx::core::session::{CredentialState, Protocol, SessionConfig};
+use rustermx::core::settings::AppSettings;
+use rustermx::session::exporter::{
     apply_import, build_export, duplicate_flags, parse_export, read_export, write_export,
     ExportError, ExportSelection, ImportOptions,
 };
-use nexterm::session::manager::SessionStore;
-use nexterm::themes::manager::ThemeManager;
+use rustermx::session::manager::SessionStore;
+use rustermx::themes::manager::ThemeManager;
 
 fn session(name: &str, host: &str, group: &str) -> SessionConfig {
     let mut s = SessionConfig::new(name, Protocol::Ssh);
@@ -124,19 +124,19 @@ fn reimport_skips_or_copies_duplicates() {
 
 #[test]
 fn parser_rejects_foreign_and_newer_files_and_tolerates_bad_entries() {
-    assert!(matches!(parse_export("[]"), Err(ExportError::NotNexTerm)));
+    assert!(matches!(parse_export("[]"), Err(ExportError::NotRustermX)));
     assert!(matches!(
         parse_export(r#"{"format":"other"}"#),
-        Err(ExportError::NotNexTerm)
+        Err(ExportError::NotRustermX)
     ));
     assert!(matches!(
-        parse_export(r#"{"format":"nexterm.export","version":7}"#),
+        parse_export(r#"{"format":"rustermx.export","version":7}"#),
         Err(ExportError::Newer(7))
     ));
     assert!(matches!(parse_export("{"), Err(ExportError::Json(_))));
 
     let b = parse_export(
-        r#"{"format":"nexterm.export","version":1,
+        r#"{"format":"rustermx.export","version":1,
             "sessions":[{"name":"ok","host":"h"},{"name":"bad","port":-1}],
             "themes":[{"name":"broken"}],
             "settings":{"terminal":{"font_size":"huge"}}}"#,
@@ -152,10 +152,10 @@ fn parser_rejects_foreign_and_newer_files_and_tolerates_bad_entries() {
 /// their new ids on import, and a plain export can never contain them.
 #[test]
 fn encrypted_export_carries_secrets_to_the_imported_sessions() {
-    use nexterm::core::session::SecretKind;
-    use nexterm::security::crypto::KdfParams;
-    use nexterm::security::{account, SecretString};
-    use nexterm::session::exporter::{is_encrypted, open_export, seal_export};
+    use rustermx::core::session::SecretKind;
+    use rustermx::security::crypto::KdfParams;
+    use rustermx::security::{account, SecretString};
+    use rustermx::session::exporter::{is_encrypted, open_export, seal_export};
 
     let mut store = SessionStore::in_memory();
     let mut s = session("database-primary", "10.0.0.5", "Prod");
@@ -251,7 +251,7 @@ fn plain_import_ignores_secrets_in_the_file() {
 
 #[test]
 fn saved_secret_marks_survive_edits_and_not_duplicates() {
-    use nexterm::core::session::SecretKind;
+    use rustermx::core::session::SecretKind;
     let mut store = SessionStore::in_memory();
     let id = store.add(session("a", "h", ""));
     // The editor's draft was taken before a connection saved a password.
@@ -275,4 +275,36 @@ fn saved_secret_marks_survive_edits_and_not_duplicates() {
         store.get(id).unwrap().credential,
         CredentialState::NotStored
     );
+}
+
+#[test]
+fn files_written_as_nexterm_still_open() {
+    use rustermx::core::snippets::SnippetStore;
+    use rustermx::session::importers::{detect, SourceFormat};
+    use rustermx::session::manager::SessionStore;
+    let session = r#"{"name":"a","protocol":"ssh","host":"h","theme":"nexterm-dark"}"#;
+    let export = format!(r#"{{"format":"nexterm.export","version":1,"sessions":[{session}]}}"#);
+    assert_eq!(parse_export(&export).unwrap().sessions.len(), 1);
+    let root = serde_json::from_str(&export).unwrap();
+    assert_eq!(detect(&root), SourceFormat::RustermX);
+    let sessions = export.replace("nexterm.export", "nexterm.sessions");
+    let (list, _, skipped) = SessionStore::parse(&sessions).unwrap();
+    assert_eq!((list.len(), skipped), (1, 0));
+    // Its theme is the one that now has another id.
+    let (themes, _) = rustermx::themes::manager::ThemeManager::new(None);
+    let id = list[0].theme.as_deref().unwrap();
+    assert_eq!(themes.get(id).unwrap().id, "rustermx-dark");
+    // One kind of file is not taken for another, nor any other program's.
+    assert!(SessionStore::parse(&export).is_err());
+    assert!(parse_export(&export.replace("nexterm.", "other.")).is_err());
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("snippets.json");
+    std::fs::write(
+        &file,
+        r#"{"format":"nexterm.snippets","version":1,"snippets":[{"name":"n","command":"c"}]}"#,
+    )
+    .unwrap();
+    let (snippets, warnings) = SnippetStore::load(&file);
+    assert_eq!((snippets.all().len(), warnings.len()), (1, 0));
 }

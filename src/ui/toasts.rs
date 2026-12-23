@@ -51,7 +51,7 @@ impl ToastAction {
 
 /// The area the toasts are drawn in (they animate themselves).
 pub fn area_id() -> Id {
-    Id::unique("nexterm_toasts")
+    Id::unique("rustermx_toasts")
 }
 
 struct Toast {

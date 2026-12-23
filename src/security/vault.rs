@@ -1,4 +1,4 @@
-//! The master-password vault: NexTerm's own encrypted credential store, for
+//! The master-password vault: RustermX's own encrypted credential store, for
 //! systems without a usable OS credential store (or users who prefer one
 //! password over the OS keyring, e.g. in portable mode).
 //!
@@ -31,7 +31,7 @@ pub enum VaultError {
     WrongPassword,
     #[error("the master password must be at least {MIN_MASTER_LEN} characters")]
     TooShort,
-    #[error("the vault file is damaged or not a NexTerm vault ({0})")]
+    #[error("the vault file is damaged or not a RustermX vault ({0})")]
     Corrupt(String),
     #[error(transparent)]
     Io(#[from] anyhow::Error),
@@ -184,7 +184,7 @@ impl Vault {
 
 impl SecretBackend for Vault {
     fn name(&self) -> &'static str {
-        "the NexTerm vault"
+        "the RustermX vault"
     }
 
     fn get(&self, account: &str) -> Result<Option<Zeroizing<String>>, StoreError> {

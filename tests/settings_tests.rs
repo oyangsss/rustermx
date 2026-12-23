@@ -1,6 +1,6 @@
 //! Settings persistence and validation.
 
-use nexterm::core::settings::{AppSettings, CursorStyle, UiMode};
+use rustermx::core::settings::{AppSettings, CursorStyle, UiMode};
 
 #[test]
 fn toml_round_trip() {
@@ -26,7 +26,7 @@ fn partial_file_uses_defaults() {
     assert!(warning.is_none());
     assert_eq!(s.terminal.font_size, 20.0);
     assert_eq!(s.ssh.default_port, 22);
-    assert_eq!(s.terminal.default_theme, "nexterm-dark");
+    assert_eq!(s.terminal.default_theme, "rustermx-dark");
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn zoom_defaults_and_stepping() {
     assert_eq!(z.zoomed(31.0, 5.0), 32.0, "clamped to the maximum");
     assert_eq!(
         z.clamp(f32::NAN),
-        nexterm::core::settings::DEFAULT_FONT_SIZE
+        rustermx::core::settings::DEFAULT_FONT_SIZE
     );
     assert_eq!(z.zoomed(13.5, 1.0), 14.0, "off-grid sizes step to the grid");
     assert_eq!(z.zoomed(13.5, -1.0), 13.0);
@@ -107,7 +107,7 @@ fn zoom_range_is_repaired() {
 
 #[test]
 fn default_theme_survives_a_restart_in_each_interface_mode() {
-    use nexterm::core::settings::FOLLOW_INTERFACE_THEME;
+    use rustermx::core::settings::FOLLOW_INTERFACE_THEME;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.toml");
     let mut s = AppSettings::defaults();
@@ -120,12 +120,15 @@ fn default_theme_survives_a_restart_in_each_interface_mode() {
         loaded.terminal.global_theme(UiMode::MatchTerminal),
         "dracula"
     );
-    // "Follow interface" is stored as such and shown as NexTerm's own theme.
+    // "Follow interface" is stored as such and shown as RustermX's own theme.
     assert_eq!(
         loaded.terminal.global_theme_setting(UiMode::Light),
         FOLLOW_INTERFACE_THEME
     );
-    assert_eq!(loaded.terminal.global_theme(UiMode::Light), "nexterm-light");
+    assert_eq!(
+        loaded.terminal.global_theme(UiMode::Light),
+        "rustermx-light"
+    );
 }
 
 #[test]
@@ -141,6 +144,17 @@ fn config_from_before_the_appearance_settings_opens_with_defaults() {
     let (s, warning) = AppSettings::load(&path);
     assert!(warning.is_none(), "{warning:?}");
     assert_eq!(s.terminal.default_theme, "nord");
-    assert_eq!(s.terminal.global_theme(UiMode::Light), "nexterm-light");
+    assert_eq!(s.terminal.global_theme(UiMode::Light), "rustermx-light");
     assert_eq!(s.terminal.font_family, "JetBrains Mono");
+}
+
+#[test]
+fn themes_chosen_in_nexterm_are_kept() {
+    let mut s: AppSettings = toml::from_str(
+        "[terminal]\ndefault_theme = \"nexterm-light\"\ndefault_light_theme = \"nexterm-dark\"\n",
+    )
+    .unwrap();
+    s.sanitize();
+    assert_eq!(s.terminal.default_theme, "rustermx-light");
+    assert_eq!(s.terminal.default_light_theme, "rustermx-dark");
 }

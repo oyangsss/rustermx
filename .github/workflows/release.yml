@@ -100,17 +100,17 @@ jobs:
       - name: Install the package
         run: |
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y ./nexterm_*_amd64.deb xvfb xauth libgl1-mesa-dri
+          DEBIAN_FRONTEND=noninteractive apt-get install -y ./rustermx_*_amd64.deb xvfb xauth libgl1-mesa-dri
       - name: Version
-        run: nexterm --version | grep -F "${{ needs.version.outputs.version }}"
+        run: rustermx --version | grep -F "${{ needs.version.outputs.version }}"
       - name: First frame on a virtual display
         run: |
           set +e
-          NEXTERM_LOG=info timeout 20 xvfb-run -a nexterm 2> nexterm.log
-          cat nexterm.log
-          grep -q "first frame after" nexterm.log
+          RUSTERMX_LOG=info timeout 20 xvfb-run -a rustermx 2> rustermx.log
+          cat rustermx.log
+          grep -q "first frame after" rustermx.log
       - name: Remove the package
-        run: apt-get remove -y nexterm && ! command -v nexterm
+        run: apt-get remove -y rustermx && ! command -v rustermx
 
   smoke-windows:
     needs: [version, windows]
@@ -123,20 +123,20 @@ jobs:
         shell: pwsh
         run: |
           $setup = Get-ChildItem *-setup.exe | Select-Object -First 1
-          $dir = "$env:RUNNER_TEMP\NexTerm"
+          $dir = "$env:RUNNER_TEMP\RustermX"
           $p = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/CURRENTUSER","/NORESTART","/DIR=`"$dir`"" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "setup failed: $($p.ExitCode)" }
-          $out = & "$dir\nexterm.exe" --version | Out-String
+          $out = & "$dir\rustermx.exe" --version | Out-String
           Write-Host $out
           if ($out -notmatch [regex]::Escape("${{ needs.version.outputs.version }}")) { throw "wrong version" }
           $u = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
           Start-Sleep 3
-          if (Test-Path "$dir\nexterm.exe") { throw "uninstall left nexterm.exe behind" }
+          if (Test-Path "$dir\rustermx.exe") { throw "uninstall left rustermx.exe behind" }
       - name: Portable zip
         shell: pwsh
         run: |
           Expand-Archive (Get-ChildItem *-portable.zip | Select-Object -First 1) "$env:RUNNER_TEMP\portable"
-          $out = & "$env:RUNNER_TEMP\portable\NexTerm\nexterm.exe" --paths | Out-String
+          $out = & "$env:RUNNER_TEMP\portable\RustermX\rustermx.exe" --paths | Out-String
           Write-Host $out
           if ($out -notmatch "portable: true") { throw "portable marker not honoured" }
 
@@ -162,4 +162,4 @@ jobs:
             on && /^## \[/ {exit}
             on {print}' CHANGELOG.md > notes.md
           gh release create "${GITHUB_REF_NAME}" dist/* \
-            --draft --title "NexTerm ${{ needs.version.outputs.version }}" --notes-file notes.md
+            --draft --title "RustermX ${{ needs.version.outputs.version }}" --notes-file notes.md

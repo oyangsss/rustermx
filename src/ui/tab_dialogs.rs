@@ -7,7 +7,7 @@ use super::session_tab::state_style;
 use super::style;
 use super::tokens::{size, Tokens};
 use super::widgets;
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::session::{OsKind, Protocol, SessionConfig};
 use crate::core::workspace::{Tab, TabKind};
 use eframe::egui::{self, Align, Align2, Key, Layout, RichText, Sense, Ui};
@@ -41,7 +41,7 @@ struct Row {
     hidden_at: Option<SystemTime>,
 }
 
-fn row(app: &NexTermApp, tab: &Tab) -> Row {
+fn row(app: &RustermXApp, tab: &Tab) -> Row {
     let session = match tab.kind {
         TabKind::Session(id) => app.sessions.get(id),
         _ => None,
@@ -76,7 +76,7 @@ fn ago(t: SystemTime) -> String {
     }
 }
 
-pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
+pub fn show(ctx: &egui::Context, app: &mut RustermXApp) {
     if app.view.hidden_tabs.is_some() {
         hidden_manager(ctx, app);
     }
@@ -87,7 +87,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
 
 // ----- hidden tabs ------------------------------------------------------------
 
-fn hidden_manager(ctx: &egui::Context, app: &mut NexTermApp) {
+fn hidden_manager(ctx: &egui::Context, app: &mut RustermXApp) {
     let chrome = app.chrome;
     let rows: Vec<Row> = app.workspace.hidden().map(|t| row(app, t)).collect();
     let Some(state) = app.view.hidden_tabs.as_mut() else {
@@ -239,7 +239,7 @@ enum LandingKind {
 
 /// Rows for the landing list: start actions, then recent and saved
 /// sessions filtered by `q` (name, host, user or group).
-fn landing_rows(app: &NexTermApp, q: &str) -> Vec<LandingRow> {
+fn landing_rows(app: &RustermXApp, q: &str) -> Vec<LandingRow> {
     let q = q.trim().to_lowercase();
     let mut out = Vec::new();
     if q.is_empty() {
@@ -300,7 +300,7 @@ fn landing_rows(app: &NexTermApp, q: &str) -> Vec<LandingRow> {
 /// The New Tab page: one quick-connect / filter input, then plain lists.
 /// `tab` is the landing tab it fills (its choice turns that tab into a
 /// session or shell), or `None` when no tab is visible.
-pub fn landing_page(ui: &mut Ui, app: &mut NexTermApp, tab: Option<u64>) {
+pub fn landing_page(ui: &mut Ui, app: &mut RustermXApp, tab: Option<u64>) {
     let t = app.chrome;
     let rows = landing_rows(app, &app.view.landing.quick);
     let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
@@ -470,7 +470,7 @@ fn landing_row(ui: &mut Ui, t: &Tokens, r: &LandingRow, selected: bool) -> egui:
 
 /// "Terminal zoom: 16 px" over the top-right corner of `rect`, for a moment
 /// after a zoom. Repaints only while shown.
-pub fn zoom_flash(ui: &Ui, app: &mut NexTermApp, tab: u64, rect: egui::Rect) {
+pub fn zoom_flash(ui: &Ui, app: &mut RustermXApp, tab: u64, rect: egui::Rect) {
     const SHOW: f32 = 1.2;
     let mut text = None;
     if let Some((id, px, at)) = app.view.zoom_flash {

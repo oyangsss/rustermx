@@ -16,7 +16,7 @@ pub fn window(_frame: &eframe::Frame) -> Option<isize> {
 /// Shows a notification without waiting for it.
 pub fn show(window: Option<isize>, title: String, body: String) {
     let r = std::thread::Builder::new()
-        .name("nexterm-notify".into())
+        .name("rustermx-notify".into())
         .spawn(move || {
             if let Err(e) = send(window, &title, &body) {
                 tracing::debug!("no desktop notification: {e}");
@@ -93,7 +93,7 @@ fn send(_window: Option<isize>, title: &str, body: &str) -> Result<(), String> {
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
-    let hints: HashMap<&str, Value> = HashMap::from([("desktop-entry", Value::from("nexterm"))]);
+    let hints: HashMap<&str, Value> = HashMap::from([("desktop-entry", Value::from("rustermx"))]);
     let actions: Vec<&str> = Vec::new();
     const NAME: &str = "org.freedesktop.Notifications";
     zbus::blocking::Connection::session()
@@ -106,7 +106,7 @@ fn send(_window: Option<isize>, title: &str, body: &str) -> Result<(), String> {
                 &(
                     crate::APP_NAME,
                     0u32,
-                    "nexterm",
+                    "rustermx",
                     title,
                     body.as_str(),
                     actions,

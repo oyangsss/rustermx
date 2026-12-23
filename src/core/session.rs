@@ -72,7 +72,7 @@ impl Protocol {
         }
     }
 
-    /// `false` only for plain FTP. NexTerm never downgrades a secure
+    /// `false` only for plain FTP. RustermX never downgrades a secure
     /// protocol to this one.
     pub fn is_encrypted(self) -> bool {
         !matches!(self, Protocol::Ftp)

@@ -14,7 +14,7 @@
 //! * Certificates are verified unless the session says otherwise (see
 //!   [`tls`]).
 //! * The library is built with logging compiled out (`no-log`), so `PASS`
-//!   never reaches a log; NexTerm itself never logs the password.
+//!   never reaches a log; RustermX itself never logs the password.
 
 pub mod session;
 pub mod tls;

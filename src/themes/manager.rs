@@ -6,9 +6,18 @@ use super::presets::builtin_themes;
 use crate::utils::fs::write_atomic;
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_THEME_ID: &str = "nexterm-dark";
+pub const DEFAULT_THEME_ID: &str = "rustermx-dark";
 /// Inherited theme in a light interface.
-pub const DEFAULT_LIGHT_THEME_ID: &str = "nexterm-light";
+pub const DEFAULT_LIGHT_THEME_ID: &str = "rustermx-light";
+/// The id of a theme under the application's old name, as it is now.
+pub fn current_id(id: &str) -> &str {
+    match id {
+        "nexterm-dark" => DEFAULT_THEME_ID,
+        "nexterm-light" => DEFAULT_LIGHT_THEME_ID,
+        id => id,
+    }
+}
+
 const CUSTOM_PREFIX: &str = "custom-";
 
 #[derive(Debug, thiserror::Error)]
@@ -92,6 +101,7 @@ impl ThemeManager {
     }
 
     pub fn get(&self, id: &str) -> Option<&TerminalTheme> {
+        let id = current_id(id);
         self.all().find(|t| t.id == id)
     }
 

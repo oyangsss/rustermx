@@ -2,7 +2,7 @@
 
 use super::tokens::Tokens;
 use super::{style, widgets};
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::event::Level;
 use crate::core::session::{AuthMethod, SecretKind};
 use crate::sftp::Remote;
@@ -97,7 +97,7 @@ enum Pick {
     Close,
 }
 
-pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
+pub fn show(ctx: &egui::Context, app: &mut RustermXApp) {
     advance(app);
     let t = app.chrome;
     let target = match app.view.key_dialog.as_ref().map(|d| d.purpose) {
@@ -232,7 +232,7 @@ fn form(ui: &mut egui::Ui, t: &Tokens, d: &mut KeyDialog) {
         );
     } else {
         ui.label(widgets::meta(
-            "It cannot be recovered. NexTerm can remember it when you connect.",
+            "It cannot be recovered. RustermX can remember it when you connect.",
             t,
         ));
     }
@@ -258,7 +258,7 @@ fn done(ui: &mut egui::Ui, t: &Tokens, d: &KeyDialog, copied: &mut Option<String
 }
 
 /// The user pressed the button.
-fn begin(app: &mut NexTermApp) {
+fn begin(app: &mut RustermXApp) {
     let Some(d) = app.view.key_dialog.as_mut() else {
         return;
     };
@@ -319,7 +319,7 @@ fn begin(app: &mut NexTermApp) {
 }
 
 /// Goes on once the tab has file access.
-fn advance(app: &mut NexTermApp) {
+fn advance(app: &mut RustermXApp) {
     let Some(d) = app
         .view
         .key_dialog
@@ -399,7 +399,7 @@ fn advance(app: &mut NexTermApp) {
     );
 }
 
-impl NexTermApp {
+impl RustermXApp {
     /// Makes a saved session log in with this key file.
     fn use_key(&mut self, session: Uuid, path: PathBuf) {
         let Some(mut s) = self.sessions.get(session).cloned() else {

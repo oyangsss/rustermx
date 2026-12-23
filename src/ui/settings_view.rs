@@ -5,7 +5,7 @@ use super::actions::Action;
 use super::background::PathTarget;
 use super::clipboard_ops::{KeyCapture, KeyList};
 use super::widgets;
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::event::Level;
 use crate::core::session::AuthMethod;
 use crate::core::settings::*;
@@ -56,7 +56,7 @@ impl Category {
     }
 }
 
-pub fn show(ui: &mut Ui, app: &mut NexTermApp) {
+pub fn show(ui: &mut Ui, app: &mut RustermXApp) {
     let chrome = app.chrome;
     egui::Panel::left("settings_nav")
         .resizable(false)
@@ -137,7 +137,7 @@ fn form(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
         .show(ui, add);
 }
 
-fn note(ui: &mut Ui, app: &NexTermApp, text: &str) {
+fn note(ui: &mut Ui, app: &RustermXApp, text: &str) {
     ui.add_space(10.0);
     ui.label(RichText::new(text).small().color(app.chrome.text_secondary));
 }
@@ -181,7 +181,7 @@ fn path_picker(
     });
 }
 
-fn general(ui: &mut Ui, app: &mut NexTermApp) {
+fn general(ui: &mut Ui, app: &mut RustermXApp) {
     let g = &mut app.settings.general;
     form(ui, "set_general", |ui| {
         ui.label("On startup");
@@ -226,13 +226,13 @@ fn general(ui: &mut Ui, app: &mut NexTermApp) {
         ui.end_row();
         ui.label("Window");
         ui.checkbox(&mut g.native_decorations, "Use native window decorations")
-            .on_hover_text("The system's title bar instead of NexTerm's own");
+            .on_hover_text("The system's title bar instead of RustermX's own");
         ui.end_row();
         if cfg!(target_os = "linux") {
             ui.label("");
             ui.checkbox(&mut g.linux_x11, "Run through XWayland on Wayland desktops")
                 .on_hover_text(
-                    "Needed to drop files from the file manager onto NexTerm (native \
+                    "Needed to drop files from the file manager onto RustermX (native \
                      Wayland has no file drag-and-drop in the windowing library yet). With \
                      fractional display scaling, text may look softer. Applies after a restart.",
                 );
@@ -247,7 +247,7 @@ fn general(ui: &mut Ui, app: &mut NexTermApp) {
     });
 }
 
-fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
+fn terminal(ui: &mut Ui, app: &mut RustermXApp) {
     let theme_names: Vec<(String, String)> = app
         .themes
         .all()
@@ -408,7 +408,7 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
             } else {
                 &mut t.default_theme
             };
-            const FOLLOW_LABEL: &str = "Follow interface (NexTerm Dark / Light)";
+            const FOLLOW_LABEL: &str = "Follow interface (RustermX Dark / Light)";
             let current = if value == crate::core::settings::FOLLOW_INTERFACE_THEME {
                 FOLLOW_LABEL.to_string()
             } else {
@@ -473,7 +473,7 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
         ui.vertical(|ui| {
             ui.checkbox(&mut t.gutter_timestamps, "Timestamps [HH:MM:SS]")
                 .on_hover_text(
-                    "When each line arrived, as seen by NexTerm. Also in View › Terminal.",
+                    "When each line arrived, as seen by RustermX. Also in View › Terminal.",
                 );
             ui.checkbox(&mut t.gutter_line_numbers, "Line numbers");
         });
@@ -521,7 +521,7 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
     note(ui, app, "Changes apply to open terminals immediately, except the terminal type, which applies to new connections. Background transparency is not offered: the renderer draws an opaque window on both Windows and Linux.");
 }
 
-fn ssh(ui: &mut Ui, app: &mut NexTermApp) {
+fn ssh(ui: &mut Ui, app: &mut RustermXApp) {
     let s = &mut app.settings.ssh;
     form(ui, "set_ssh", |ui| {
         ui.label("Default port");
@@ -570,11 +570,11 @@ fn ssh(ui: &mut Ui, app: &mut NexTermApp) {
         );
         ui.end_row();
     });
-    note(ui, app, "Host-key verification is always on. A changed host key is always refused with a warning, regardless of this setting. Known hosts are stored in the NexTerm config folder.");
+    note(ui, app, "Host-key verification is always on. A changed host key is always refused with a warning, regardless of this setting. Known hosts are stored in the RustermX config folder.");
 }
 
 /// Shortcuts and clipboard behaviour of the terminal.
-fn keyboard(ui: &mut Ui, app: &mut NexTermApp) {
+fn keyboard(ui: &mut Ui, app: &mut RustermXApp) {
     let chrome = app.chrome;
     let words_before = app.settings.terminal.word_separators.clone();
     let mut capture = std::mem::take(&mut app.view.key_capture);
@@ -730,7 +730,7 @@ fn shortcut_list(
     }
 }
 
-fn sftp(ui: &mut Ui, app: &mut NexTermApp) {
+fn sftp(ui: &mut Ui, app: &mut RustermXApp) {
     let s = &mut app.settings.sftp;
     form(ui, "set_sftp", |ui| {
         ui.label("Default local folder");
@@ -793,7 +793,7 @@ fn sftp(ui: &mut Ui, app: &mut NexTermApp) {
     );
 }
 
-fn ftp(ui: &mut Ui, app: &mut NexTermApp) {
+fn ftp(ui: &mut Ui, app: &mut RustermXApp) {
     let f = &mut app.settings.ftp;
     form(ui, "set_ftp", |ui| {
         ui.label("Default transfer mode");
@@ -824,11 +824,11 @@ fn ftp(ui: &mut Ui, app: &mut NexTermApp) {
     note(
         ui,
         app,
-        "Defaults for new FTP/FTPS sessions. NexTerm never falls back from FTPS to plain FTP.",
+        "Defaults for new FTP/FTPS sessions. RustermX never falls back from FTPS to plain FTP.",
     );
 }
 
-fn appearance(ui: &mut Ui, app: &mut NexTermApp) {
+fn appearance(ui: &mut Ui, app: &mut RustermXApp) {
     let a = &mut app.settings.appearance;
     form(ui, "set_appearance", |ui| {
         ui.label("Mode");
@@ -886,7 +886,9 @@ fn appearance(ui: &mut Ui, app: &mut NexTermApp) {
                     !a.reduce_motion,
                     egui::Checkbox::new(&mut a.animate_anyway, "Animate anyway"),
                 )
-                .on_hover_text("Animations are off in the system settings, which NexTerm follows.");
+                .on_hover_text(
+                    "Animations are off in the system settings, which RustermX follows.",
+                );
             }
         });
         ui.end_row();
@@ -940,7 +942,7 @@ fn appearance(ui: &mut Ui, app: &mut NexTermApp) {
     }
 }
 
-fn security(ui: &mut Ui, app: &mut NexTermApp) {
+fn security(ui: &mut Ui, app: &mut RustermXApp) {
     use crate::security::StoreStatus;
     use crate::ui::security_view::VaultDialog;
     let chrome = app.chrome;
@@ -1076,7 +1078,7 @@ fn security(ui: &mut Ui, app: &mut NexTermApp) {
                     "When the computer locks its screen or goes to sleep",
                 );
                 ui.checkbox(&mut s.lock_on_minimize, "When the window is minimised");
-                ui.checkbox(&mut s.lock_on_start, "Every time NexTerm starts")
+                ui.checkbox(&mut s.lock_on_start, "Every time RustermX starts")
                     .on_hover_text("Ask for the master password before showing anything");
             });
         })
@@ -1091,7 +1093,7 @@ fn security(ui: &mut Ui, app: &mut NexTermApp) {
             )
             .on_hover_text(
                 "Screenshots, recordings and shared screens show a black area instead of \
-                 NexTerm. Applies at once.",
+                 RustermX. Applies at once.",
             );
             ui.end_row();
         }
@@ -1115,13 +1117,13 @@ fn security(ui: &mut Ui, app: &mut NexTermApp) {
         ui,
         app,
         "A password is saved only when you tick “Remember” in the password prompt. Session \
-         files and plain exports never contain secrets, and NexTerm never writes them to logs. \
+         files and plain exports never contain secrets, and RustermX never writes them to logs. \
          The vault is encrypted with Argon2id + ChaCha20-Poly1305; the master password itself \
          is never stored.",
     );
 }
 
-fn performance(ui: &mut Ui, app: &mut NexTermApp) {
+fn performance(ui: &mut Ui, app: &mut RustermXApp) {
     let p = &mut app.settings.performance;
     form(ui, "set_perf", |ui| {
         ui.label("Maximum active sessions");
@@ -1148,13 +1150,13 @@ fn performance(ui: &mut Ui, app: &mut NexTermApp) {
     }
 }
 
-fn about(ui: &mut Ui, app: &mut NexTermApp) {
+fn about(ui: &mut Ui, app: &mut RustermXApp) {
     let chrome = app.chrome;
     ui.horizontal(|ui| {
-        widgets::logo(ui, 40.0, &chrome);
+        widgets::logo(ui, 40.0);
         ui.vertical(|ui| {
             ui.label(
-                RichText::new(format!("NexTerm {}", crate::APP_VERSION))
+                RichText::new(format!("RustermX {}", crate::APP_VERSION))
                     .heading()
                     .strong(),
             );

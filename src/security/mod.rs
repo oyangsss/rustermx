@@ -5,7 +5,7 @@
 //!
 //! * the **OS credential store** — Windows Credential Manager, or the Secret
 //!   Service (GNOME Keyring / KWallet) on Linux; or
-//! * the **NexTerm vault** — a file encrypted with a key derived from a
+//! * the **RustermX vault** — a file encrypted with a key derived from a
 //!   master password ([`vault`]), for systems without a usable OS store.
 //!
 //! If neither is available the user is simply asked again on the next
@@ -13,7 +13,7 @@
 //! record *which* secrets are saved ([`SecretKind`]), never the secrets.
 //!
 //! Each secret is stored under the account `"{session id}/{kind}"` in the
-//! service `NexTerm`, so it follows a session through renames and edits and
+//! service `RustermX`, so it follows a session through renames and edits and
 //! is removed with it.
 
 pub mod crypto;
@@ -28,8 +28,8 @@ use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-/// Service name under which NexTerm's secrets appear in the OS store.
-pub const SERVICE: &str = "NexTerm";
+/// Service name under which RustermX's secrets appear in the OS store.
+pub const SERVICE: &str = "RustermX";
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum StoreError {
@@ -84,7 +84,7 @@ impl Credentials {
         let os = Arc::new(OnceLock::new());
         let slot = os.clone();
         let spawned = std::thread::Builder::new()
-            .name("nexterm-keyring".into())
+            .name("rustermx-keyring".into())
             .spawn(move || {
                 let r = os_store::OsKeyring::open().map(Arc::new);
                 if let Err(e) = &r {
@@ -153,7 +153,7 @@ pub fn forget_session(backend: Arc<dyn SecretBackend>, id: Uuid, kinds: Vec<Secr
         return;
     }
     let _ = std::thread::Builder::new()
-        .name("nexterm-forget".into())
+        .name("rustermx-forget".into())
         .spawn(move || {
             for k in kinds {
                 if let Err(e) = backend.delete(&account(id, k)) {

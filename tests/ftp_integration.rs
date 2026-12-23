@@ -6,12 +6,12 @@
 mod ftp_server;
 
 use ftp_server::{make_certs, Options, PASSWORD, USER};
-use nexterm::core::session::{Protocol, SessionConfig};
-use nexterm::ftp::session::{spawn, FtpParams};
-use nexterm::ftp::{connect, ConnectError, FtpClient, FtpConfig, Security};
-use nexterm::sftp::transfer::{self, Direction, JobSpec, JobState, TransferQueue};
-use nexterm::sftp::{self, Remote};
-use nexterm::terminal::session::{ConnState, PromptAnswer, PromptKind, TerminalSession};
+use rustermx::core::session::{Protocol, SessionConfig};
+use rustermx::ftp::session::{spawn, FtpParams};
+use rustermx::ftp::{connect, ConnectError, FtpClient, FtpConfig, Security};
+use rustermx::sftp::transfer::{self, Direction, JobSpec, JobState, TransferQueue};
+use rustermx::sftp::{self, Remote};
+use rustermx::terminal::session::{ConnState, PromptAnswer, PromptKind, TerminalSession};
 use rustls::pki_types::CertificateDer;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -424,9 +424,9 @@ async fn session_task_prompts_and_connects() {
 /// updates reported.
 async fn connect_tab(
     s: &SessionConfig,
-    store: Option<std::sync::Arc<dyn nexterm::security::SecretBackend>>,
+    store: Option<std::sync::Arc<dyn rustermx::security::SecretBackend>>,
     mut answer: impl FnMut(&PromptKind) -> PromptAnswer,
-) -> (Vec<PromptKind>, Vec<nexterm::security::CredentialUpdate>) {
+) -> (Vec<PromptKind>, Vec<rustermx::security::CredentialUpdate>) {
     let mut sess = TerminalSession::new(None, 100);
     sess.secrets.lock().unwrap().store = store;
     let events = sess.begin_connection();
@@ -465,8 +465,8 @@ async fn connect_tab(
 /// working is asked for again, with "Remember" already ticked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remembered_password_is_used_by_a_new_tab() {
-    use nexterm::core::session::SecretKind;
-    use nexterm::security::{account, MemoryBackend, SecretBackend};
+    use rustermx::core::session::SecretKind;
+    use rustermx::security::{account, MemoryBackend, SecretBackend};
     let root = tempfile::tempdir().unwrap();
     seed(root.path());
     let addr = ftp_server::start(

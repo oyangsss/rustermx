@@ -12,7 +12,7 @@ use super::tokens::motion as dur;
 use super::tokens::{radius, size, Status, Tokens};
 use super::widgets;
 use super::{session_tab, settings_view, tab_dialogs, theme_view};
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::session::{OsKind, Protocol, SessionConfig};
 use crate::core::workspace::{SplitDir, TabKind};
 use crate::terminal::session::ConnState;
@@ -25,7 +25,7 @@ struct TabDrag(u64);
 const SPLITTER: f32 = 4.0;
 const PANE_HEADER: f32 = 26.0;
 
-pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
+pub fn show(ui: &mut Ui, app: &mut RustermXApp, modal: bool) {
     let chrome = app.chrome;
     let active_id = app.workspace.active_id();
     let switched = active_id != app.view.last_active_tab;
@@ -77,7 +77,7 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
 
 // ----- work area ----------------------------------------------------------------
 
-fn work_area(ui: &mut Ui, app: &mut NexTermApp, area: Rect) {
+fn work_area(ui: &mut Ui, app: &mut RustermXApp, area: Rect) {
     let Some(active) = app.workspace.active_id() else {
         // No visible tab: the landing page (hidden tabs stay reachable).
         let hidden = app.workspace.hidden().count();
@@ -145,7 +145,7 @@ fn split_rects(area: Rect, dir: SplitDir, ratio: f32) -> (Rect, Rect, Rect) {
 
 /// The draggable bar between split panes. Dragging only changes the ratio;
 /// each terminal recomputes its rows / columns from its new rectangle.
-fn splitter(ui: &mut Ui, app: &mut NexTermApp, area: Rect, bar: Rect, dir: SplitDir) {
+fn splitter(ui: &mut Ui, app: &mut RustermXApp, area: Rect, bar: Rect, dir: SplitDir) {
     let chrome = app.chrome;
     let resp = ui.interact(bar, Id::unique("split_bar"), Sense::drag());
     let hot = resp.hovered() || resp.dragged();
@@ -184,7 +184,7 @@ fn splitter(ui: &mut Ui, app: &mut NexTermApp, area: Rect, bar: Rect, dir: Split
 
 /// One pane: a slim header when split (title, maximize, close pane), then
 /// the tab's content. A click anywhere in an unfocused pane focuses it.
-fn pane(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64, rect: Rect, header: bool) {
+fn pane(ui: &mut Ui, app: &mut RustermXApp, tab_id: u64, rect: Rect, header: bool) {
     let chrome = app.chrome;
     let focused = app.workspace.active_id() == Some(tab_id);
     let clicked_inside = ui.input(|i| {
@@ -212,7 +212,7 @@ fn pane(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64, rect: Rect, header: bool
 
 /// Pane title bar in split view; the focused pane's bar carries the
 /// accent line, like the active tab.
-fn pane_header(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64, head: Rect, focused: bool) {
+fn pane_header(ui: &mut Ui, app: &mut RustermXApp, tab_id: u64, head: Rect, focused: bool) {
     let t = if focused {
         app.chrome.on_editor()
     } else {
@@ -274,7 +274,7 @@ fn pane_header(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64, head: Rect, focus
     });
 }
 
-fn render_tab(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64) {
+fn render_tab(ui: &mut Ui, app: &mut RustermXApp, tab_id: u64) {
     let Some(idx) = app.workspace.index_of(tab_id) else {
         return;
     };
@@ -291,7 +291,7 @@ fn render_tab(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64) {
 
 /// While a tab is dragged over the work area: the right or bottom third
 /// shows it in a split pane on release.
-fn split_drop_zone(ui: &mut Ui, app: &mut NexTermApp, area: Rect) {
+fn split_drop_zone(ui: &mut Ui, app: &mut RustermXApp, area: Rect) {
     let Some(drag) = egui::DragAndDrop::payload::<TabDrag>(ui.ctx()) else {
         return;
     };
@@ -354,7 +354,7 @@ struct TabLook {
     ended: bool,
 }
 
-fn tab_look(app: &NexTermApp, id: u64, kind: &TabKind) -> TabLook {
+fn tab_look(app: &RustermXApp, id: u64, kind: &TabKind) -> TabLook {
     let status = app.tab_status(id);
     let term = app.terminals.get(&id);
     let ended = term.is_some_and(|t| !t.state.is_open());
@@ -404,7 +404,7 @@ struct TabItem {
     live: bool,
 }
 
-fn tab_strip(ui: &mut Ui, app: &mut NexTermApp, switched: bool) {
+fn tab_strip(ui: &mut Ui, app: &mut RustermXApp, switched: bool) {
     let t = app.chrome;
     let active = app.workspace.active_id();
     let other = app

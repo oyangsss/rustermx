@@ -6,6 +6,22 @@ use eframe::egui::IconData;
 
 const SIZE: usize = 64;
 
+// The mark: two prompt chevrons, `>` and `<`, that meet as an X, on a tile
+// the colour of rust. Coordinates are fractions of the size.
+type Rgb = [f32; 3];
+const TILE_TOP: Rgb = [232.0, 114.0, 58.0];
+const TILE_BOTTOM: Rgb = [178.0, 66.0, 22.0];
+const LIGHT: Rgb = [255.0, 246.0, 238.0];
+const DARK: Rgb = [48.0, 20.0, 10.0];
+const LEFT: [(f32, f32); 3] = [(0.225, 0.265), (0.43, 0.5), (0.225, 0.735)];
+const RIGHT: [(f32, f32); 3] = [(0.775, 0.265), (0.57, 0.5), (0.775, 0.735)];
+/// Half the width of a stroke.
+const STROKE: f32 = 0.062;
+
+fn blend(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
 pub fn app_icon() -> IconData {
     IconData {
         rgba: render(SIZE),
@@ -20,11 +36,6 @@ pub fn render(size: usize) -> Vec<u8> {
     let mut rgba = vec![0u8; size * size * 4];
     let radius = s * 0.22;
     let pad = s * 0.03;
-    // Flat graphite tile, light chevron, warm accent underscore (the
-    // default accent of the design tokens).
-    let tile: [u8; 3] = [0x23, 0x24, 0x28];
-    let chevron: [u8; 3] = [0xd6, 0xd6, 0xd9];
-    let accent: [u8; 3] = [0xc8, 0xa9, 0x6a];
     for y in 0..size {
         for x in 0..size {
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -32,22 +43,18 @@ pub fn render(size: usize) -> Vec<u8> {
             if cov <= 0.0 {
                 continue;
             }
-            let mut c = tile.map(f32::from);
-            // ">" chevron and "_" underscore.
-            let stroke = s * 0.075;
-            let d1 = seg_dist(fx, fy, s * 0.27, s * 0.30, s * 0.47, s * 0.50);
-            let d2 = seg_dist(fx, fy, s * 0.47, s * 0.50, s * 0.27, s * 0.70);
-            let d3 = seg_dist(fx, fy, s * 0.55, s * 0.70, s * 0.74, s * 0.70);
-            for (d, ink_rgb) in [(d1.min(d2), chevron), (d3, accent)] {
-                let ink = (stroke - d).clamp(0.0, 1.0);
-                for i in 0..3 {
-                    c[i] += (f32::from(ink_rgb[i]) - c[i]) * ink;
-                }
+            let mut c = blend(TILE_TOP, TILE_BOTTOM, fy / s);
+            let stroke = s * STROKE;
+            for (points, ink) in [(LEFT, LIGHT), (RIGHT, DARK)] {
+                let [a, b, e] = points.map(|(px, py)| (px * s, py * s));
+                let d =
+                    seg_dist(fx, fy, a.0, a.1, b.0, b.1).min(seg_dist(fx, fy, b.0, b.1, e.0, e.1));
+                c = blend(c, ink, (stroke - d + 0.5).clamp(0.0, 1.0));
             }
             let o = (y * size + x) * 4;
-            rgba[o] = c[0] as u8;
-            rgba[o + 1] = c[1] as u8;
-            rgba[o + 2] = c[2] as u8;
+            for i in 0..3 {
+                rgba[o + i] = c[i].round() as u8;
+            }
             rgba[o + 3] = (cov * 255.0) as u8;
         }
     }

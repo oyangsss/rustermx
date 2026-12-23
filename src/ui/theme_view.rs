@@ -4,12 +4,12 @@
 use super::actions::Action;
 use super::terminal_preview::{self, PreviewOptions};
 use super::widgets;
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::settings::{CursorStyle, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::themes::palette::{Rgb, TerminalTheme, ANSI_NAMES};
 use eframe::egui::{self, Align2, CornerRadius, RichText, Sense, Stroke, StrokeKind, Ui};
 
-pub fn show(ui: &mut Ui, app: &mut NexTermApp) {
+pub fn show(ui: &mut Ui, app: &mut RustermXApp) {
     let chrome = app.chrome;
     let global = app
         .settings
@@ -93,7 +93,7 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp) {
 
 fn gallery_section(
     ui: &mut Ui,
-    app: &mut NexTermApp,
+    app: &mut RustermXApp,
     title: &str,
     builtin: bool,
     selected: &str,
@@ -132,7 +132,7 @@ fn gallery_section(
 
 fn theme_card(
     ui: &mut Ui,
-    app: &NexTermApp,
+    app: &RustermXApp,
     t: &TerminalTheme,
     selected: bool,
     is_default: bool,
@@ -198,7 +198,7 @@ fn theme_card(
 
 fn detail(
     ui: &mut Ui,
-    app: &mut NexTermApp,
+    app: &mut RustermXApp,
     shown: &TerminalTheme,
     is_builtin: bool,
     global: &str,

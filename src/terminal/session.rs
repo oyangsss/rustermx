@@ -112,7 +112,7 @@ pub struct HostKeyMismatch {
     pub fingerprint: String,
     pub file: PathBuf,
     pub line: usize,
-    /// `true` if the stale entry is in NexTerm's own file (so it can offer
+    /// `true` if the stale entry is in RustermX's own file (so it can offer
     /// to remove it); `false` for `~/.ssh/known_hosts`, which it never edits.
     pub in_own_file: bool,
 }
@@ -281,7 +281,7 @@ pub struct TerminalSession {
 
 impl TerminalSession {
     /// Output of this tab can be logged (SSH; the local shell's PTY is read
-    /// inside alacritty's event loop, out of NexTerm's reach).
+    /// inside alacritty's event loop, out of RustermX's reach).
     pub fn can_log(&self) -> bool {
         !matches!(self.backend, Backend::Local(_))
     }

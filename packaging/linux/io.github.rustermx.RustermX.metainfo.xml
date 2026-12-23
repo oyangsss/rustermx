@@ -1,21 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.nexterm.NexTerm</id>
-  <name>NexTerm</name>
+  <id>io.github.rustermx.RustermX</id>
+  <name>RustermX</name>
   <summary>Lightweight SSH, SFTP and FTP client</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT OR Apache-2.0</project_license>
   <description>
     <p>
-      NexTerm is a native SSH terminal and SFTP / FTP / FTPS file manager.
+      RustermX is a native SSH terminal and SFTP / FTP / FTPS file manager.
       It organises sessions in groups, verifies SSH host keys, supports keys,
       agents, jump hosts and proxies, transfers files in a dual-pane view, and
       can save passwords in the desktop keyring.
     </p>
   </description>
-  <launchable type="desktop-id">nexterm.desktop</launchable>
+  <launchable type="desktop-id">rustermx.desktop</launchable>
   <provides>
-    <binary>nexterm</binary>
+    <binary>rustermx</binary>
   </provides>
   <categories>
     <category>Network</category>

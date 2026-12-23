@@ -10,9 +10,9 @@
 //! 95th percentile, with the gutter off and on.
 
 use eframe::egui;
-use nexterm::core::settings::AppSettings;
-use nexterm::terminal::emulator::Feeder;
-use nexterm::terminal::session::TerminalSession;
+use rustermx::core::settings::AppSettings;
+use rustermx::terminal::emulator::Feeder;
+use rustermx::terminal::session::TerminalSession;
 use std::time::Instant;
 
 fn run(
@@ -22,7 +22,7 @@ fn run(
     gutter: bool,
 ) -> (f64, f64, String) {
     let ctx = egui::Context::default();
-    let theme = nexterm::themes::presets::builtin_themes()
+    let theme = rustermx::themes::presets::builtin_themes()
         .into_iter()
         .find(|t| t.id == "kanagawa")
         .expect("kanagawa preset");
@@ -30,7 +30,7 @@ fn run(
     if let Ok(f) = std::env::var("BENCH_FONT") {
         ts.font_family = f;
     }
-    nexterm::ui::fonts::set_terminal_font(&ctx, &ts.font_family).expect("terminal font");
+    rustermx::ui::fonts::set_terminal_font(&ctx, &ts.font_family).expect("terminal font");
     if let Some(px) = font_size {
         ts.font_size = px;
     }
@@ -62,7 +62,7 @@ fn run(
         feeder.feed(&sess.term, &chunk);
         let started = Instant::now();
         let out = ctx.run_ui(input(), |ui| {
-            nexterm::ui::terminal_view::show(ui, &mut sess, &theme, &ts, 1);
+            rustermx::ui::terminal_view::show(ui, &mut sess, &theme, &ts, 1);
         });
         let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
         // The first frames build the font atlas: not measured.
@@ -70,7 +70,7 @@ fn run(
             times.push(started.elapsed().as_secs_f64() * 1000.0);
         }
     }
-    let font = nexterm::ui::fonts::terminal_font(ts.font_size);
+    let font = rustermx::ui::fonts::terminal_font(ts.font_size);
     let (gw, rh) = ctx.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
     eprintln!("glyph {gw:.2} row {rh:.2} line_height {}", ts.line_height);
     times.sort_by(|a, b| a.total_cmp(b));

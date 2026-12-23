@@ -2,7 +2,7 @@
 
 use super::icons::{self, Icon};
 use super::widgets;
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::event::Level;
 use crate::sftp::edit::{EditEvent, EditState};
 use crate::sftp::transfer::Access;
@@ -11,7 +11,7 @@ use crate::ui::toasts::ToastAction;
 use eframe::egui::{self, RichText};
 use std::path::Path;
 
-impl NexTermApp {
+impl RustermXApp {
     /// The file access of a tab, for work that can wait for it.
     pub(crate) fn file_access(
         terminals: &std::collections::HashMap<u64, crate::terminal::session::TerminalSession>,
@@ -111,7 +111,7 @@ enum Do {
     Stop(u64),
 }
 
-pub fn window(ctx: &egui::Context, app: &mut NexTermApp) {
+pub fn window(ctx: &egui::Context, app: &mut RustermXApp) {
     if !app.view.show_edits {
         return;
     }

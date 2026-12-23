@@ -1,4 +1,4 @@
-//! NexTerm's own title bar, drawn when the system's window decorations are
+//! RustermX's own title bar, drawn when the system's window decorations are
 //! off (the default; Settings › General › Use native window decorations):
 //! one 36 px row with the logo, the File / View / Help menus, an empty drag
 //! area and the minimise, maximise / restore and close buttons.

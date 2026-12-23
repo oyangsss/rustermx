@@ -7,12 +7,12 @@
 use super::actions::{Action, Panel};
 use super::icons::Icon;
 use super::tokens::size;
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::session::Protocol;
 use crate::core::workspace::SplitDir;
 use eframe::egui::{self, Button, Ui};
 
-pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
+pub fn show(ui: &mut Ui, app: &mut RustermXApp, modal: bool) {
     let chrome = app.chrome;
     // Without the system's decorations this row is the title bar: logo,
     // menus, a drag area and the window buttons.
@@ -39,7 +39,7 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
             let mut menus_right = bar.left();
             ui.add_enabled_ui(!modal, |ui| {
                 if custom {
-                    super::widgets::logo(ui, 16.0, &chrome);
+                    super::widgets::logo(ui, 16.0);
                     ui.add_space(6.0);
                 }
                 egui::MenuBar::new().ui(ui, |ui| {
@@ -129,7 +129,7 @@ fn check_if(
     }
 }
 
-fn file_menu(ui: &mut Ui, app: &mut NexTermApp) {
+fn file_menu(ui: &mut Ui, app: &mut RustermXApp) {
     let a = &mut app.actions;
     ui.menu_button("File", |ui| {
         item(ui, a, "New tab", "Ctrl+Shift+T", Action::NewTab);
@@ -166,7 +166,7 @@ fn file_menu(ui: &mut Ui, app: &mut NexTermApp) {
     });
 }
 
-fn view_menu(ui: &mut Ui, app: &mut NexTermApp) {
+fn view_menu(ui: &mut Ui, app: &mut RustermXApp) {
     let ap = app.settings.appearance.clone();
     let (gutter_ts, gutter_ln) = (
         app.settings.terminal.gutter_timestamps,
@@ -403,12 +403,12 @@ fn view_menu(ui: &mut Ui, app: &mut NexTermApp) {
 
 /// Returns the right edge of the Help button (where the title bar's drag
 /// area starts).
-fn help_menu(ui: &mut Ui, app: &mut NexTermApp) -> f32 {
+fn help_menu(ui: &mut Ui, app: &mut RustermXApp) -> f32 {
     let a = &mut app.actions;
     ui.menu_button("Help", |ui| {
         item(ui, a, "Welcome page", "", Action::OpenWelcome);
         item(ui, a, "Diagnostics", "", Action::ToggleDiagnostics);
-        item(ui, a, "About NexTerm", "", Action::ShowAbout);
+        item(ui, a, "About RustermX", "", Action::ShowAbout);
     })
     .response
     .rect

@@ -54,7 +54,7 @@ impl KdfParams {
     };
 
     /// Upper bounds accepted when reading a file, so a crafted header cannot
-    /// make NexTerm allocate gigabytes or spin for minutes.
+    /// make RustermX allocate gigabytes or spin for minutes.
     fn within_limits(&self) -> bool {
         self.m_cost_kib <= 1024 * 1024 && self.t_cost <= 64 && self.p_cost <= 16
     }
@@ -64,7 +64,7 @@ impl KdfParams {
 pub enum CryptoError {
     #[error("the file is not in the expected format")]
     NotOurs,
-    #[error("the file was written by a newer NexTerm")]
+    #[error("the file was written by a newer RustermX")]
     Newer,
     #[error("wrong password, or the file is damaged")]
     WrongPassword,

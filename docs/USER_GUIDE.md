@@ -1,6 +1,6 @@
-# NexTerm user guide
+# RustermX user guide
 
-NexTerm is an SSH terminal and SFTP / FTP / FTPS file manager for Windows 10/11
+RustermX is an SSH terminal and SFTP / FTP / FTPS file manager for Windows 10/11
 and Ubuntu. This guide covers installing it and everyday use. Keyboard
 shortcuts and more detail are in the README that comes with it.
 
@@ -8,15 +8,15 @@ shortcuts and more detail are in the README that comes with it.
 
 ### Windows 10 / 11 (64-bit)
 
-* **Installer** — `nexterm-<version>-windows-x86_64-setup.exe`. Installs for
+* **Installer** — `rustermx-<version>-windows-x86_64-setup.exe`. Installs for
   your user only, without administrator rights (choose "Install for all users"
   in the first dialog if you want it in Program Files). Adds a Start menu
   entry and, if you tick it, a desktop shortcut. Upgrades install over the
   previous version and keep your sessions.
-* **Portable** — `nexterm-<version>-windows-x86_64-portable.zip`. Unzip
-  anywhere (a USB stick works) and run `nexterm.exe`. Settings, sessions and
+* **Portable** — `rustermx-<version>-windows-x86_64-portable.zip`. Unzip
+  anywhere (a USB stick works) and run `rustermx.exe`. Settings, sessions and
   logs are kept in the `data` folder next to it, because of the
-  `nexterm.portable` file in the zip; delete that file to use the normal
+  `rustermx.portable` file in the zip; delete that file to use the normal
   per-user folders instead.
 
 The files are not code-signed yet, so Windows SmartScreen may say
@@ -28,39 +28,50 @@ The files are not code-signed yet, so Windows SmartScreen may say
 
 * **.deb package** (recommended):
   ```sh
-  sudo apt install ./nexterm_<version>_amd64.deb
+  sudo apt install ./rustermx_<version>_amd64.deb
   ```
-  apt installs the few libraries it needs. NexTerm then appears in the
-  application menu; remove it with `sudo apt remove nexterm`.
-* **AppImage** — `NexTerm-<version>-x86_64.AppImage`:
+  apt installs the few libraries it needs. RustermX then appears in the
+  application menu; remove it with `sudo apt remove rustermx`.
+* **AppImage** — `RustermX-<version>-x86_64.AppImage`:
   ```sh
-  chmod +x NexTerm-<version>-x86_64.AppImage
-  ./NexTerm-<version>-x86_64.AppImage
+  chmod +x RustermX-<version>-x86_64.AppImage
+  ./RustermX-<version>-x86_64.AppImage
   ```
   On Ubuntu 22.04 and later AppImages need `libfuse2`
   (`sudo apt install libfuse2`, or `libfuse2t64` on 24.04 and later).
-* **Tarball** — `nexterm-<version>-linux-x86_64.tar.gz` contains the binary,
+* **Tarball** — `rustermx-<version>-linux-x86_64.tar.gz` contains the binary,
   the icons and a `.desktop` file; `./install.sh` inside it copies them into
   `~/.local`.
 
 Saved passwords use the Secret Service (GNOME Keyring on Ubuntu desktop,
-KWallet on KDE). Without one, NexTerm asks for passwords each time or can use
+KWallet on KDE). Without one, RustermX asks for passwords each time or can use
 its own encrypted vault (section 7).
 
 ### Where your data is
 
 | | Settings and sessions | Logs, known hosts |
 |---|---|---|
-| Windows | `%APPDATA%\NexTerm\NexTerm\config` | `%APPDATA%\NexTerm\NexTerm\data` |
-| Linux | `~/.config/nexterm` | `~/.local/share/nexterm` |
+| Windows | `%APPDATA%\RustermX\RustermX\config` | `%APPDATA%\RustermX\RustermX\data` |
+| Linux | `~/.config/rustermx` | `~/.local/share/rustermx` |
 | Portable | `data\config` beside the exe | `data\data` beside the exe |
 
-`nexterm --paths` prints the folders this copy of NexTerm uses.
+`rustermx --paths` prints the folders this copy of RustermX uses.
 
 Uninstalling does **not** delete these folders or saved passwords, so a
 reinstall finds everything again. Delete them yourself to remove all traces;
-saved passwords are the "NexTerm" entries in Windows Credential Manager or in
+saved passwords are the "RustermX" entries in Windows Credential Manager or in
 "Passwords and Keys" (Seahorse) on Ubuntu.
+
+### Coming from NexTerm
+
+RustermX was called NexTerm before. On its first start it copies the settings,
+sessions, themes, known hosts and vault of NexTerm; the old folders stay as they
+were and can be deleted once everything is in place. Passwords in the system's
+credential store move to the new name when they are first used. Backups made
+with NexTerm (`.nxbackup`, `.json`) can be imported.
+
+A portable copy keeps its data when you put the new program file into the same
+folder.
 
 ## 2. Your first connection
 
@@ -78,11 +89,11 @@ is connected in a tab; disconnected sessions have none.
 
 ### Host keys
 
-The first time you connect to an SSH server NexTerm shows its key fingerprint.
+The first time you connect to an SSH server RustermX shows its key fingerprint.
 Compare it with the one your administrator gave you (on the server:
 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) and accept it only if it
 matches. Accepted keys are remembered (Settings › SSH can instead allow only
-hosts already known). If a server's key **changes**, NexTerm refuses to
+hosts already known). If a server's key **changes**, RustermX refuses to
 connect: this can mean someone is intercepting the connection, or that the
 server was reinstalled. Only after confirming the latter, press **Remove old
 key and reconnect** in the tab.
@@ -98,7 +109,7 @@ key and reconnect** in the tab.
   (jump host) or a SOCKS5 / HTTP proxy, set in the session editor.
 
 **Log in with a key instead of a password:** connect with the password, then
-choose **…** › *Log in with a key…*. NexTerm creates a key (or uses one you
+choose **…** › *Log in with a key…*. RustermX creates a key (or uses one you
 have), adds its public half to `~/.ssh/authorized_keys` on the server and
 switches the session to it. Your password keeps working. *Create SSH key…* in
 the command palette only creates one. Existing key files are never overwritten.
@@ -124,7 +135,7 @@ Ports open on 127.0.0.1, so only this computer can use them; entering
   selected* and *Ctrl+V pastes* in Settings › Keyboard & clipboard change that.
   The keys can be changed there too.
 * Before several lines are pasted into a program that would run each one as it
-  arrives, NexTerm shows them and asks. It also asks before pasting more than
+  arrives, RustermX shows them and asks. It also asks before pasting more than
   5 KB. A large paste shows its progress; **Esc** stops it (what was already
   sent cannot be taken back).
 * **Right-click** opens a menu with copy, paste, find, clear, split, theme and
@@ -141,7 +152,7 @@ Ports open on 127.0.0.1, so only this computer can use them; entering
 * **Theme:** **…** › *Terminal theme* changes the theme of every tab (saved).
   Choose *This session* at the top of the menu to keep a theme for one
   session, or *This tab* for this tab only until it closes. *Follow
-  interface* uses NexTerm Dark or Light to match the interface.
+  interface* uses RustermX Dark or Light to match the interface.
 * **Font:** **…** › *Font* (or Settings › Terminal) lists the bundled fonts in
   their own face, then the monospace fonts installed on the computer. Hover
   to preview, click to apply, Esc to keep the current one. Size, line height,
@@ -166,7 +177,7 @@ Ports open on 127.0.0.1, so only this computer can use them; entering
   to run at once. Don't put passwords in them: the file is not encrypted.
 * **Finished commands:** a command that ran for 10 s or more in a tab you are
   not looking at puts a dot on the tab and shows a message, or a system
-  notification when NexTerm is in the background (Settings › Terminal).
+  notification when RustermX is in the background (Settings › Terminal).
   Commands inside `tmux` or `screen` are not noticed.
 
 ### Tabs, hidden tabs and split view
@@ -215,11 +226,11 @@ to type a path. SFTP and FTP sessions open directly as a file panel.
   or retry each transfer. Several run at once (Settings › SFTP › Concurrent
   transfers). Cancelled downloads delete their partial file.
 * A transfer that loses its connection waits and continues where it stopped
-  once the tab is connected again. After closing NexTerm it starts over.
+  once the tab is connected again. After closing RustermX it starts over.
 * **Edit a file on the server:** F4 or right-click › *Edit*. It opens in
   Notepad on Windows or the system's editor on Linux (Settings › SFTP ›
   *Editor for server files*), and every save is sent to the server. If the file
-  changed there meanwhile, NexTerm asks which one to keep. *Editing N* in the
+  changed there meanwhile, RustermX asks which one to keep. *Editing N* in the
   status bar lists these files; versions that could not be sent are kept.
 * Right-click for rename, delete, new folder, permissions (SFTP) and copy path.
 
@@ -230,7 +241,7 @@ server is, and the tab then says "TLS (not verified)".
 
 ## 5. Importing from WindTerm and other backups
 
-Sidebar → **📥 Import** reads a NexTerm backup or WindTerm's sessions file or
+Sidebar → **📥 Import** reads a RustermX backup or WindTerm's sessions file or
 folder, shows a preview where you choose what to import, and marks duplicates.
 WindTerm passwords are never imported; those sessions ask on first connect.
 
@@ -242,21 +253,21 @@ It lists what could not be taken over, such as `ProxyCommand`.
 Sidebar → **Export** saves the selected sessions:
 
 * **Plain `.json`** — sessions only, never passwords. Safe to share.
-* **Encrypted `.nxbackup`** — tick "Encrypt with a passphrase and include saved
+* **Encrypted `.rxbackup`** — tick "Encrypt with a passphrase and include saved
   passwords". Import it on the other computer and enter the passphrase; the
   passwords go into that computer's password store. Choose a passphrase of at
   least 8 characters; it cannot be recovered.
 
 ## 7. Saved passwords and the master password
 
-When NexTerm asks for a password, passphrase or proxy password, tick
+When RustermX asks for a password, passphrase or proxy password, tick
 **Remember** to save it once it has worked. Settings › Security chooses where:
 
 * **OS credential store** (default) — Windows Credential Manager or the Linux
   Secret Service.
-* **NexTerm vault** — an encrypted file protected by a master password you set
-  in Settings › Security. NexTerm asks for it once per start, before the first
-  connection that needs a saved password. You can also lock NexTerm
+* **RustermX vault** — an encrypted file protected by a master password you set
+  in Settings › Security. RustermX asks for it once per start, before the first
+  connection that needs a saved password. You can also lock RustermX
   automatically after some idle minutes, or immediately with **Lock now**.
   **If you forget the master password, the saved passwords are lost** (your
   sessions are not); remove the vault and save them again.
@@ -266,16 +277,16 @@ To forget a session's passwords: open the session editor → **Forget saved
 passwords**. Settings › Security › **Forget all** clears every one (needed
 before switching to another store).
 
-### Locking NexTerm
+### Locking RustermX
 
 Click the lock in the title bar, press **Ctrl+Shift+L**, or use File › Lock.
 The window then shows only the lock screen until the master password is
 entered (without a master password, Lock offers to set one). Connections
 and transfers keep running and their output is kept; nothing typed reaches
-a terminal. After five wrong passwords NexTerm waits 5, 15, then 30 seconds
+a terminal. After five wrong passwords RustermX waits 5, 15, then 30 seconds
 between attempts. Settings › Security can lock automatically after idle
 minutes, when the computer locks or sleeps, when the window is minimised, or
-every time NexTerm starts, and (on Windows) hide the window from screenshots
+every time RustermX starts, and (on Windows) hide the window from screenshots
 and screen sharing.
 
 ## 8. Settings worth knowing
@@ -305,12 +316,12 @@ and screen sharing.
   firewall or VPN allows it. Proxies and jump hosts are per session.
 * **"Host key changed"** — see Host keys above. Do not press "Remove old key"
   unless you know why it changed.
-* **Authentication fails with a saved password** — NexTerm asks again with
+* **Authentication fails with a saved password** — RustermX asks again with
   Remember ticked; the new password replaces the saved one.
 * **Passive FTP hangs on listings** — the server's passive ports are probably
   blocked; ask its administrator, or try active mode in the session.
-* **Blank or flickering window on Linux** — NexTerm needs OpenGL 2.0 or newer.
+* **Blank or flickering window on Linux** — RustermX needs OpenGL 2.0 or newer.
   On a VM or remote desktop install Mesa (`sudo apt install libgl1-mesa-dri`).
-* **Detailed log** — start NexTerm from a terminal with `NEXTERM_LOG=debug`
-  (Windows PowerShell: `$env:NEXTERM_LOG="debug"; nexterm`). Logs never
+* **Detailed log** — start RustermX from a terminal with `RUSTERMX_LOG=debug`
+  (Windows PowerShell: `$env:RUSTERMX_LOG="debug"; rustermx`). Logs never
   contain passwords, passphrases, keys or tokens.

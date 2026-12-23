@@ -1,7 +1,7 @@
 //! Timing of work on the UI thread. A [`span`] that takes longer than
 //! [`SLOW`] is logged with its duration, so a stall can be traced to the
 //! operation that caused it. Active in debug builds, and in release builds
-//! when `NEXTERM_PERF=1` is set.
+//! when `RUSTERMX_PERF=1` is set.
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -12,7 +12,7 @@ pub const SLOW: Duration = Duration::from_millis(50);
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        cfg!(debug_assertions) || std::env::var("NEXTERM_PERF").is_ok_and(|v| v != "0")
+        cfg!(debug_assertions) || std::env::var("RUSTERMX_PERF").is_ok_and(|v| v != "0")
     })
 }
 

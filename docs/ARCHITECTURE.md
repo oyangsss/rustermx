@@ -1,4 +1,4 @@
-# NexTerm — Technical Architecture
+# RustermX — Technical Architecture
 
 This document is the architecture contract for all eight phases. Phases 1–7
 are implemented; later phases add modules that plug into the seams described here
@@ -17,7 +17,7 @@ without changing them.
 ## 2. Crate layout
 
 ```
-nexterm (lib)                    nexterm (bin: src/main.rs)
+rustermx (lib)                    rustermx (bin: src/main.rs)
 ├── core/                        logging, paths, Bootstrap, eframe::run_native
 │   ├── session.rs     SessionConfig, Protocol, AuthMethod, CredentialState, groups
 │   ├── settings.rs    AppSettings (TOML), sanitize()
@@ -27,7 +27,7 @@ nexterm (lib)                    nexterm (bin: src/main.rs)
 │   └── event.rs       EventBus: bounded channel from workers to the UI
 ├── session/
 │   ├── manager.rs     SessionStore: CRUD, groups, search, sort, sessions.json
-│   └── exporter.rs    nexterm.export bundles, import with remapping
+│   └── exporter.rs    rustermx.export bundles, import with remapping
 ├── themes/            palette (Rgb, TerminalTheme), 26 presets, ThemeManager
 ├── ui/                all egui code; no I/O except via app methods
 └── utils/             atomic fs, app paths / portable mode, process stats
@@ -49,10 +49,10 @@ Planned modules (added by later phases, no changes to the above required):
 ## 3. Runtime model
 
 ### 3.1 UI thread
-`NexTermApp` (src/app.rs) owns all state the UI shows. Each frame:
+`RustermXApp` (src/app.rs) owns all state the UI shows. Each frame:
 
 1. `handle_shortcuts` reads input.
-2. Views render from `&mut NexTermApp` and **push `Action`s** instead of mutating
+2. Views render from `&mut RustermXApp` and **push `Action`s** instead of mutating
    shared structures mid-frame (sidebar, tabs, dialogs, editors).
 3. `app.apply()` drains the queue once and performs the mutations, saves and
    notifications. This keeps borrow scopes simple and gives a single place to add
@@ -64,7 +64,7 @@ Planned modules (added by later phases, no changes to the above required):
 a thread with a 2 s limit: reading it asks the program that owns it), saving
 (`utils::saver`), file dialogs, key derivation, export/import and the credential
 store (`ui::background`, `utils::task`) answer through channels polled each frame.
-Debug builds (or `NEXTERM_PERF=1`) log every step over 50 ms (`utils::perf`).
+Debug builds (or `RUSTERMX_PERF=1`) log every step over 50 ms (`utils::perf`).
 
 Repaint policy: egui repaints on input. The only timed repaints are the save
 debounce, toasts while visible, the status-bar memory readout (every 2 s, optional)
@@ -77,7 +77,7 @@ blink phase; terminal output repaints only when bytes arrive.
 A tab is identified by a `u64` id that never changes; its position, pinned
 and hidden flags, title and zoom live in `core::workspace::Workspace`.
 Terminals, file managers and transfers are keyed by that id
-(`NexTermApp::terminals`), and `prune_terminals` drops a connection only when
+(`RustermXApp::terminals`), and `prune_terminals` drops a connection only when
 its tab leaves the workspace. So reordering, hiding (`hidden_at` is set, the
 tab stays in the list) and moving a tab into a split pane change the
 workspace model only; no connection is opened or closed. New Tab creates a
@@ -89,12 +89,12 @@ The split view is two panes: the focused pane shows the active tab, the
 other shows `Split::other`. Each pane draws its own terminal, which computes
 its rows and columns from its rectangle and per-tab font size and sends a PTY
 resize when they change; zoom therefore costs one resize message, never a
-reconnect. `NexTermApp::run_frame` is the whole frame, so the integration
+reconnect. `RustermXApp::run_frame` is the whole frame, so the integration
 tests (`tests/workspace_integration.rs`) run the real app headless against an
 in-process SSH server and count connections and window-change requests.
 ### 3.2 Background work (Phase 2)
 A single multi-threaded **Tokio runtime** (`ssh::runtime()`, 2 workers named
-`nexterm-net`) is created lazily on the first connection, so startup cost is
+`rustermx-net`) is created lazily on the first connection, so startup cost is
 unchanged for users who only manage sessions.
 
 ```
@@ -105,7 +105,7 @@ UI thread ──ConnCommand (unbounded mpsc)──▶ SSH task (one per terminal
    └── ConnEvent (std mpsc) + request_repaint ◀── State / Prompt / Banner / HostKeyMismatch
 ```
 
-* **Terminal tabs own their connection.** `NexTermApp::terminals` maps the stable
+* **Terminal tabs own their connection.** `RustermXApp::terminals` maps the stable
   tab id to a `TerminalSession`; closing the tab drops it, which closes the
   channel and the transport. Opening the same saved session twice gives two
   independent connections. The SFTP subsystem opens as another channel on the
@@ -154,10 +154,10 @@ Copy and paste keys are read from the raw input (`ui::clipboard_ops`), before
 egui handles them; Ctrl+C is the interrupt unless the user lets it copy.
 
 ### 3.4 Host keys
-NexTerm keeps its own OpenSSH-format `known_hosts` and also reads the user's
+RustermX keeps its own OpenSSH-format `known_hosts` and also reads the user's
 `~/.ssh/known_hosts` (read-only). Unknown keys are confirmed by the user (or
 refused under the Strict policy); a **changed key always refuses the
-connection**. The user can remove a stale entry from NexTerm's own file in one
+connection**. The user can remove a stale entry from RustermX's own file in one
 click; entries in `~/.ssh/known_hosts` are never edited.
 
 ### 3.7 WindTerm import (Phase 5)
@@ -166,7 +166,7 @@ click; entries in `~/.ssh/known_hosts` are never edited.
   `ImportItem`s: a `SessionConfig` plus review notes, an unsupported reason,
   duplicate flags and a selection. Nothing is stored until the user confirms;
   the selected sessions then go through `exporter::apply_import` like a
-  NexTerm backup, which remaps ids and jump hosts.
+  RustermX backup, which remaps ids and jump hosts.
 * Version tolerance: root array, wrapper objects or nested folders (folder
   names become group segments); numbers as strings; `null`s; a few key
   aliases; comments and trailing commas (`importers/json.rs`, used only after
@@ -182,7 +182,7 @@ click; entries in `~/.ssh/known_hosts` are never edited.
 
 ### 3.6 Terminal customization (Phase 4)
 * **Fonts** (`ui/fonts.rs`): the terminal draws with its own egui font family
-  (`nexterm-terminal`): the chosen font (built-in, an installed monospace font
+  (`rustermx-terminal`): the chosen font (built-in, an installed monospace font
   found by file name in the OS font folders, or a font file), then the usual
   monospace chain and the lazily loaded CJK/symbol fallbacks. One function
   rebuilds the font definitions, so changing the font and loading fallbacks
@@ -280,11 +280,11 @@ click; entries in `~/.ssh/known_hosts` are never edited.
   implementations, chosen in Settings › Security (`CredentialStorage`):
   `os_store::OsKeyring` (keyring-core with `windows-native-keyring-store`, or
   the pure-Rust `zbus-secret-service-keyring-store` on Linux) and
-  `vault::Vault`, NexTerm's own master-password vault. "Don't save" is the
+  `vault::Vault`, RustermX's own master-password vault. "Don't save" is the
   third choice. The OS store is opened on a background thread at startup so a
   slow D-Bus never delays the first frame.
 * **Accounts.** A secret is stored as `"{session uuid}/{kind}"` under the
-  service `NexTerm`; `SecretKind` is `password`, `passphrase` or
+  service `RustermX`; `SecretKind` is `password`, `passphrase` or
   `proxy-password`. `SessionConfig.saved_secrets` records *which* kinds are
   saved (never the values) and keeps `CredentialState::Saved` in step.
   `SessionStore::update` keeps those marks from the stored session, so an
@@ -309,10 +309,10 @@ click; entries in `~/.ssh/known_hosts` are never edited.
   (`Zeroizing`). Writes are atomic. Connecting a session whose secrets are in a
   locked vault first shows the unlock dialog (cancel = connect and be asked).
 * **Idle lock.** With a master password set, Settings › Security can lock
-  NexTerm after N minutes without input: the vault key is wiped and the window
+  RustermX after N minutes without input: the vault key is wiped and the window
   shows only a lock screen (no terminal can take keyboard input); connections
   keep running underneath.
-* **Encrypted export** (`*.nxbackup`): the same sealing with a passphrase
+* **Encrypted export** (`*.rxbackup`): the same sealing with a passphrase
   chosen at export time, containing the normal bundle plus the selected
   sessions' saved secrets. Import detects the signature, asks for the
   passphrase, remaps secrets to the ids the sessions get, and stores them in
@@ -336,14 +336,14 @@ click; entries in `~/.ssh/known_hosts` are never edited.
 ### 3.11 Packaging and release (Phase 8)
 * **Icons** are generated from the same drawing as the window icon
   (`ui::icon::render`) by `examples/gen_icons.rs` into `assets/icons`
-  (`nexterm.ico` with 16–256 px PNG entries; PNGs 16–512 px for the hicolor
+  (`rustermx.ico` with 16–256 px PNG entries; PNGs 16–512 px for the hicolor
   theme), so all icons stay consistent with no design source to maintain.
-* **`build.rs`** embeds the icon and version information into `nexterm.exe`
+* **`build.rs`** embeds the icon and version information into `rustermx.exe`
   with `winresource` on Windows targets; it does nothing elsewhere, and a
   missing resource compiler only produces a warning.
 * **Windows:** `packaging/windows/package.ps1` stages the exe, docs and
-  licences and builds the portable zip (with the `nexterm.portable` marker)
-  and, through Inno Setup (`nexterm.iss`), a per-user installer that needs no
+  licences and builds the portable zip (with the `rustermx.portable` marker)
+  and, through Inno Setup (`rustermx.iss`), a per-user installer that needs no
   administrator rights (all users on request). Inno Setup was chosen over WiX
   /MSI because a per-user install with upgrade-in-place, Start-menu entries
   and an uninstaller needs one small script and no .NET toolchain; the
@@ -372,7 +372,7 @@ click; entries in `~/.ssh/known_hosts` are never edited.
 | Concern | Design |
 |---|---|
 | Passwords / passphrases | Never in `sessions.json`, plain exports or logs. `SessionConfig` stores only `CredentialState` (`NotStored`, `Saved`, `RequiresInput`) and which `SecretKind`s are saved. Saved secrets live in the OS store (Windows Credential Manager, Secret Service) or the master-password vault (Argon2id + ChaCha20-Poly1305), keyed by session UUID; see §3.9. With no usable store the user is asked each time; nothing is ever written in plain text. |
-| Exports | `build_export` clears saved-secret marks (`Saved` → `RequiresInput`); a plain export contains no secrets and `write_export` refuses one that does. The opt-in encrypted export (`*.nxbackup`) carries them under a passphrase. |
+| Exports | `build_export` clears saved-secret marks (`Saved` → `RequiresInput`); a plain export contains no secrets and `write_export` refuses one that does. The opt-in encrypted export (`*.rxbackup`) carries them under a passphrase. |
 | Host keys | `HostKeyPolicy` defaults to *Ask* (TOFU with explicit prompt); changed keys are always a hard stop with a warning. Own `known_hosts` file under the config dir, OpenSSH format. No "accept all" default. |
 | Logging | `tracing` with an explicit rule: no field may carry secrets. Connection logs use `SessionConfig::endpoint()` (user@host:port) only. Secret values are `Zeroizing` buffers; structures that derive `Debug` hold them as `SecretString` (`Debug` prints `***`). Keyring error messages that could carry stored bytes are replaced by fixed text. |
 | Protocol downgrade | `Protocol::is_encrypted()`; FTPS sessions fail rather than fall back to plain FTP. Plain FTP shows a persistent "unencrypted" badge. |
@@ -383,8 +383,8 @@ click; entries in `~/.ssh/known_hosts` are never edited.
 | File | Format | Writer |
 |---|---|---|
 | `settings.toml` | TOML, every field `#[serde(default)]`, clamped by `sanitize()` | debounced |
-| `sessions.json` | `nexterm.sessions` v1 (see FORMATS.md) | on change |
-| `snippets.json` | `nexterm.snippets` v1 | on change |
+| `sessions.json` | `rustermx.sessions` v1 (see FORMATS.md) | on change |
+| `snippets.json` | `rustermx.snippets` v1 | on change |
 | `data/edits/` | copies of server files being edited | while editing |
 | `data/state.json` | `version: 2`: workspace snapshot (tab kinds, order, titles, pinned, hidden-since, per-tab zoom, split), recents, sort, window geometry. Version 1 files (a list of open session ids) still load. No connection or auth state is stored. | debounced + on exit |
 | `themes/*.json` | one `TerminalTheme` per file | on save |
@@ -393,10 +393,10 @@ click; entries in `~/.ssh/known_hosts` are never edited.
 All writes go through `utils::fs::write_atomic` (temp file + rename). A file that
 fails to parse is renamed to `*.corrupt-<timestamp>` and the user is told; defaults
 are used instead. Unknown JSON fields are preserved (`#[serde(flatten)] extra`) so a
-newer NexTerm's data survives a round-trip through an older one.
+newer RustermX's data survives a round-trip through an older one.
 
-Locations: OS config/data directories (`directories` crate, id `io.NexTerm.NexTerm`),
-or **portable mode** when a file named `nexterm.portable` sits next to the
+Locations: OS config/data directories (`directories` crate, id `io.RustermX.RustermX`),
+or **portable mode** when a file named `rustermx.portable` sits next to the
 executable (everything then lives in `./data`).
 
 ## 6. UI structure

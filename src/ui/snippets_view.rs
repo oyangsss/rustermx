@@ -4,7 +4,7 @@
 use super::icons::{self, Icon};
 use super::tokens::Tokens;
 use super::{style, widgets};
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::event::Level;
 use crate::core::snippets::{Snippet, SnippetStore, Variable};
 use crate::terminal::session::ConnState;
@@ -51,7 +51,7 @@ enum Pick {
     Back,
 }
 
-impl NexTermApp {
+impl RustermXApp {
     /// Is there a terminal a snippet can be sent to?
     pub fn snippet_target(&self) -> Option<u64> {
         let id = self.workspace.active_id()?;
@@ -109,12 +109,12 @@ impl NexTermApp {
     }
 }
 
-pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
+pub fn show(ctx: &egui::Context, app: &mut RustermXApp) {
     fill_dialog(ctx, app);
     manager(ctx, app);
 }
 
-fn fill_dialog(ctx: &egui::Context, app: &mut NexTermApp) {
+fn fill_dialog(ctx: &egui::Context, app: &mut RustermXApp) {
     let t = app.chrome;
     let Some(f) = app.view.snippet_fill.as_mut() else {
         return;
@@ -186,7 +186,7 @@ fn command_preview(ui: &mut egui::Ui, t: &Tokens, text: &str, max: usize) {
         });
 }
 
-fn manager(ctx: &egui::Context, app: &mut NexTermApp) {
+fn manager(ctx: &egui::Context, app: &mut RustermXApp) {
     let t = app.chrome;
     let can_send = app.snippet_target().is_some();
     let store = &app.snippets;

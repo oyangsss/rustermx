@@ -8,7 +8,7 @@ use super::style;
 use super::terminal_preview::{self, PreviewOptions};
 use super::tokens::{size, Tokens};
 use super::widgets::{self, card, kv, protocol_badge};
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::connections::can_connect;
 use crate::core::session::{CredentialState, Protocol, ProxyKind};
 use crate::core::settings::{PanelPosition, FOLLOW_INTERFACE_THEME};
@@ -17,7 +17,7 @@ use crate::ssh::forward::ForwardState;
 use crate::terminal::session::ConnState;
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 
-pub fn show(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
+pub fn show(ui: &mut Ui, app: &mut RustermXApp, idx: usize) {
     let chrome = app.chrome;
     let Some(tab) = app.workspace.tabs().get(idx).cloned() else {
         return;
@@ -212,7 +212,7 @@ pub fn state_style(chrome: &super::tokens::Tokens, state: &ConnState) -> (egui::
 
 /// A tab with a live (or ended) terminal: slim header, the terminal, and a
 /// footer explaining why it closed.
-pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
+pub fn show_terminal(ui: &mut Ui, app: &mut RustermXApp, idx: usize) {
     let chrome = app.chrome;
     let Some(tab) = app.workspace.tabs().get(idx).cloned() else {
         return;
@@ -401,7 +401,7 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                     } else {
                         ui.label(
                             RichText::new(format!(
-                                "The old key is in {} (line {}). NexTerm does not edit that \
+                                "The old key is in {} (line {}). RustermX does not edit that \
                                  file; remove the line yourself, then reconnect.",
                                 m.file.display(),
                                 m.line
@@ -587,7 +587,7 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
 }
 
 /// The file manager of a tab, wired to its connection and the queue.
-fn show_file_manager(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64) {
+fn show_file_manager(ui: &mut Ui, app: &mut RustermXApp, tab_id: u64) {
     // SSH tabs have a terminal beside the panel; SFTP and FTP tabs do not.
     let has_terminal = app
         .workspace
@@ -668,7 +668,7 @@ fn show_file_manager(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64) {
 }
 
 /// The find bar under the header of a terminal tab.
-fn find_bar(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64) {
+fn find_bar(ui: &mut Ui, app: &mut RustermXApp, tab_id: u64) {
     let chrome = app.chrome;
     let Some(t) = app.terminals.get_mut(&tab_id) else {
         return;
@@ -823,7 +823,7 @@ fn breadcrumb(
 }
 
 /// `− 14 +` zoom controls (drawn right to left); click the size to reset.
-fn zoom_controls_ui(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64, px: f32) {
+fn zoom_controls_ui(ui: &mut Ui, app: &mut RustermXApp, tab_id: u64, px: f32) {
     let t = app.chrome.on_editor();
     if icons::icon_button(ui, &t, Icon::Plus, "Zoom in (Ctrl+= or Ctrl+wheel up)").clicked() {
         app.actions.push(Action::Zoom {
@@ -885,7 +885,7 @@ fn security_badge(ui: &mut Ui, t: &Tokens, s: &crate::core::session::SessionConf
 /// The "⋯" menu of a terminal tab: find, theme, logging, clearing, editing.
 fn terminal_menu(
     ui: &mut Ui,
-    app: &mut NexTermApp,
+    app: &mut RustermXApp,
     tab: &crate::core::workspace::Tab,
     session: Option<&crate::core::session::SessionConfig>,
     can_log: bool,
@@ -990,7 +990,7 @@ fn terminal_menu(
 /// The session's open ports, if it has any: a button with a list.
 fn forwards_menu(
     ui: &mut Ui,
-    app: &mut NexTermApp,
+    app: &mut RustermXApp,
     ed: &Tokens,
     tab_id: u64,
     session: Option<&crate::core::session::SessionConfig>,
@@ -1057,7 +1057,7 @@ fn forwards_menu(
 /// pick closes it.
 pub(super) fn theme_submenu(
     ui: &mut Ui,
-    app: &mut NexTermApp,
+    app: &mut RustermXApp,
     tab: &crate::core::workspace::Tab,
     session: Option<&crate::core::session::SessionConfig>,
 ) -> egui::Response {
@@ -1078,7 +1078,7 @@ pub(super) fn theme_submenu(
 /// "Font ›" of a tab.
 pub(super) fn font_submenu(
     ui: &mut Ui,
-    app: &mut NexTermApp,
+    app: &mut RustermXApp,
     tab: &crate::core::workspace::Tab,
     session: Option<&crate::core::session::SessionConfig>,
 ) -> egui::Response {
@@ -1108,7 +1108,7 @@ pub enum ThemeScope {
 /// above the list. Hovering an entry previews it on the whole tab.
 fn tab_theme_menu(
     ui: &mut Ui,
-    app: &mut NexTermApp,
+    app: &mut RustermXApp,
     tab_id: u64,
     tab_theme: Option<String>,
     session: Option<(uuid::Uuid, Option<String>)>,
@@ -1116,7 +1116,7 @@ fn tab_theme_menu(
     ui.set_width(size::PICKER_W);
     let chrome = app.chrome;
     let mode = app.settings.appearance.mode;
-    let name_of = |app: &NexTermApp, id: &str| app.themes.get_or_default(id).name.clone();
+    let name_of = |app: &RustermXApp, id: &str| app.themes.get_or_default(id).name.clone();
     let global_setting = app.settings.terminal.global_theme_setting(mode).to_string();
     let global_name = name_of(app, app.settings.terminal.global_theme(mode));
     let session_theme = session.as_ref().and_then(|(_, t)| t.clone());
@@ -1207,7 +1207,7 @@ fn tab_theme_menu(
     }
     ui.separator();
 
-    let apply = |app: &mut NexTermApp, theme: Option<String>| match scope {
+    let apply = |app: &mut RustermXApp, theme: Option<String>| match scope {
         ThemeScope::Default => {
             app.actions.push(Action::SetGlobalTheme(
                 theme.unwrap_or_else(|| FOLLOW_INTERFACE_THEME.to_string()),
@@ -1272,7 +1272,7 @@ fn tab_theme_menu(
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let custom = |t: &crate::themes::palette::TerminalTheme, app: &NexTermApp| {
+            let custom = |t: &crate::themes::palette::TerminalTheme, app: &RustermXApp| {
                 !app.themes.is_builtin(&t.id)
             };
             if themes.is_empty() {
@@ -1388,7 +1388,7 @@ fn stepper(ui: &mut Ui, t: &Tokens, label: &str, value: String) -> Option<f32> {
 /// applies, Esc keeps the current font).
 fn tab_font_menu(
     ui: &mut Ui,
-    app: &mut NexTermApp,
+    app: &mut RustermXApp,
     tab: &crate::core::workspace::Tab,
     session: Option<uuid::Uuid>,
 ) {

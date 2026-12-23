@@ -3,14 +3,14 @@
 //! ([`Task`]); its continuation runs on the UI thread in a later frame.
 
 use super::security_view::VaultDialog;
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::event::Level;
 use crate::utils::task::{Poll, Task};
 use eframe::egui;
 use std::path::PathBuf;
 
 /// Checks a task; `None` once it is finished and its continuation has run.
-type Pending = Box<dyn FnOnce(&mut NexTermApp) -> Option<Pending2>>;
+type Pending = Box<dyn FnOnce(&mut RustermXApp) -> Option<Pending2>>;
 /// (A boxed closure cannot name its own type, hence the wrapper.)
 pub struct Pending2(Pending);
 
@@ -37,7 +37,7 @@ pub enum PathTarget {
 
 fn step<T: Send + 'static>(
     task: Task<T>,
-    then: impl FnOnce(&mut NexTermApp, Option<T>) + 'static,
+    then: impl FnOnce(&mut RustermXApp, Option<T>) + 'static,
 ) -> Pending {
     Box::new(move |app| match task.poll() {
         Poll::Running => Some(Pending2(step(task, then))),
@@ -52,13 +52,13 @@ fn step<T: Send + 'static>(
     })
 }
 
-impl NexTermApp {
+impl RustermXApp {
     /// Runs `work` on its own thread and then `then` on the UI thread
     /// (with `None` if the work failed to finish).
     pub fn in_background<T: Send + 'static>(
         &mut self,
         work: impl FnOnce() -> T + Send + 'static,
-        then: impl FnOnce(&mut NexTermApp, Option<T>) + 'static,
+        then: impl FnOnce(&mut RustermXApp, Option<T>) + 'static,
     ) {
         let task = Task::spawn(&self.egui_ctx, work);
         self.view.background.jobs.push(Pending2(step(task, then)));
@@ -69,7 +69,7 @@ impl NexTermApp {
     pub fn pick_path(
         &mut self,
         ask: impl FnOnce(rfd::FileDialog) -> Option<PathBuf> + Send + 'static,
-        then: impl FnOnce(&mut NexTermApp, PathBuf) + 'static,
+        then: impl FnOnce(&mut RustermXApp, PathBuf) + 'static,
     ) {
         if self.view.background.picking {
             self.notify(Level::Info, "A file dialog is already open.");
@@ -146,12 +146,12 @@ impl NexTermApp {
     pub(crate) fn vault_work<T: Send + 'static>(
         &mut self,
         work: impl FnOnce(&crate::security::vault::Vault) -> T + Send + 'static,
-        then: impl FnOnce(&mut NexTermApp, T) + 'static,
+        then: impl FnOnce(&mut RustermXApp, T) + 'static,
     ) {
         let vault = self.credentials.vault.clone();
         self.view.vault_busy = true;
         let task = Task::spawn(&self.egui_ctx, move || work(&vault));
-        let then = move |app: &mut NexTermApp, r: Option<T>| {
+        let then = move |app: &mut RustermXApp, r: Option<T>| {
             app.view.vault_busy = false;
             match r {
                 Some(r) => then(app, r),

@@ -47,13 +47,25 @@ pub fn paint_kind_icon(
     }
 }
 
-/// The NexTerm mark: a neutral tile with a `>_` prompt.
-pub fn logo(ui: &mut Ui, side: f32, t: &Tokens) -> Response {
+/// The RustermX mark, the same drawing as the window icon.
+pub fn logo(ui: &mut Ui, side: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), Sense::hover());
     if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(radius::CONTROL), t.bg_selected);
-        icons::paint(p, rect.shrink(side * 0.18), Icon::Terminal, t.text_primary);
+        let px = (side * ui.ctx().pixels_per_point())
+            .round()
+            .clamp(8.0, 512.0) as usize;
+        let key = egui::Id::unique(("rustermx_logo", px));
+        let cached = ui.data(|d| d.get_temp::<egui::TextureHandle>(key));
+        let texture = cached.unwrap_or_else(|| {
+            let img = egui::ColorImage::from_rgba_unmultiplied([px, px], &super::icon::render(px));
+            let t = ui
+                .ctx()
+                .load_texture("rustermx-logo", img, egui::TextureOptions::LINEAR);
+            ui.data_mut(|d| d.insert_temp(key, t.clone()));
+            t
+        });
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
     }
     resp
 }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-const FORMAT: &str = "nexterm.snippets";
+const FORMAT: &str = "rustermx.snippets";
 const VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,7 +133,7 @@ impl SnippetStore {
             Err(e) => return (Self::default(), vec![format!("{e:#}")]),
         };
         let problem = match serde_json::from_str::<File>(&text) {
-            Ok(f) if f.format == FORMAT && f.version <= VERSION => {
+            Ok(f) if crate::is_format(&f.format, FORMAT) && f.version <= VERSION => {
                 let mut list = f.snippets;
                 list.sort_by_key(|s| s.name.to_lowercase());
                 return (Self { list, dirty: false }, Vec::new());

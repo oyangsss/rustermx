@@ -1,4 +1,4 @@
-//! A local FTP + explicit FTPS server for trying NexTerm's FTP support by
+//! A local FTP + explicit FTPS server for trying RustermX's FTP support by
 //! hand.
 //!
 //! ```text
@@ -12,7 +12,7 @@
 //! which also demonstrates the certificate error with it on. A plain "FTP"
 //! session works too.
 //!
-//! Serves a folder (default: `nexterm-dev-ftp` in the temp folder, seeded
+//! Serves a folder (default: `rustermx-dev-ftp` in the temp folder, seeded
 //! with demo files). Loopback only; never expose it.
 
 #[path = "../tests/support/ftp_server.rs"]
@@ -27,18 +27,18 @@ async fn main() {
     let root = args
         .next()
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("nexterm-dev-ftp"));
+        .unwrap_or_else(|| std::env::temp_dir().join("rustermx-dev-ftp"));
     if !root.exists() {
         std::fs::create_dir_all(root.join("docs/nested")).unwrap();
         std::fs::write(
             root.join("readme.txt"),
-            "Hello from the NexTerm dev FTP server.\n",
+            "Hello from the RustermX dev FTP server.\n",
         )
         .unwrap();
         std::fs::write(root.join("docs/notes.md"), "# Notes\n\nSome text.\n").unwrap();
         std::fs::write(root.join("docs/nested/data.bin"), vec![42u8; 2_000_000]).unwrap();
     }
-    let certs_dir = std::env::temp_dir().join("nexterm-dev-ftp-certs");
+    let certs_dir = std::env::temp_dir().join("rustermx-dev-ftp-certs");
     std::fs::create_dir_all(&certs_dir).unwrap();
     let certs = ftp_server::make_certs(&certs_dir);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))

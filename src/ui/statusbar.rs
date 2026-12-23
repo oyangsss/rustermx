@@ -5,14 +5,14 @@
 use super::actions::Action;
 use super::icons::{self, Icon};
 use super::tokens::{size, Status};
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::workspace::TabKind;
 use crate::terminal::session::ConnState;
 use crate::utils::process_stats::format_bytes;
 use eframe::egui::{self, Align, Layout, RichText, Stroke};
 use std::time::Duration;
 
-pub fn show(ui: &mut egui::Ui, app: &mut NexTermApp, modal: bool) {
+pub fn show(ui: &mut egui::Ui, app: &mut RustermXApp, modal: bool) {
     let t = app.chrome;
     if app.settings.appearance.show_memory_in_status
         && app.stats.refresh_every(Duration::from_secs(2))
@@ -85,7 +85,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut NexTermApp, modal: bool) {
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(small(format!("NexTerm {}", crate::APP_VERSION)));
+                    ui.label(small(format!("RustermX {}", crate::APP_VERSION)));
                     if app.credentials.vault.exists() {
                         let sec = &app.settings.security;
                         let auto = if sec.lock_on_idle {

@@ -1,4 +1,4 @@
-# NexTerm
+# RustermX
 
 A lightweight native SSH / SFTP / FTP desktop client written in Rust (egui).
 
@@ -15,16 +15,16 @@ A lightweight native SSH / SFTP / FTP desktop client written in Rust (egui).
 
 | Platform | Package |
 |---|---|
-| Windows 10/11 x64 | `nexterm-<version>-windows-x86_64-setup.exe` (per-user installer, no admin rights) or `…-portable.zip` |
-| Ubuntu 22.04 / 24.04 / 26.04 | `sudo apt install ./nexterm_<version>_amd64.deb`, or `NexTerm-<version>-x86_64.AppImage`, or the `.tar.gz` with `install.sh` |
+| Windows 10/11 x64 | `rustermx-<version>-windows-x86_64-setup.exe` (per-user installer, no admin rights) or `…-portable.zip` |
+| Ubuntu 22.04 / 24.04 / 26.04 | `sudo apt install ./rustermx_<version>_amd64.deb`, or `RustermX-<version>-x86_64.AppImage`, or the `.tar.gz` with `install.sh` |
 
 Checksums are in `SHA256SUMS-*.txt`. The builds are not code-signed yet.
 Installing, first steps and troubleshooting: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
 ```text
-nexterm --version   # print the version
-nexterm --paths     # where settings, sessions and logs are stored
-nexterm --help
+rustermx --version   # print the version
+rustermx --paths     # where settings, sessions and logs are stored
+rustermx --help
 ```
 
 ## Build
@@ -41,7 +41,7 @@ Requirements: Rust 1.95 or newer (stable).
 
 ```sh
 cargo run                 # debug build
-cargo build --release     # target/release/nexterm(.exe)
+cargo build --release     # target/release/rustermx(.exe)
 cargo test                # unit + integration tests
 cargo fmt --check && cargo clippy --all-targets -- -D warnings
 cargo test --test os_credential_store -- --ignored   # writes to the real OS keyring
@@ -69,13 +69,19 @@ and the tests on Windows and Ubuntu; pushing a tag `vX.Y.Z` runs
 
 | OS | Config | Data |
 |---|---|---|
-| Windows | `%APPDATA%\NexTerm\NexTerm\config` | `%APPDATA%\NexTerm\NexTerm\data` |
-| Linux | `~/.config/nexterm` | `~/.local/share/nexterm` |
+| Windows | `%APPDATA%\RustermX\RustermX\config` | `%APPDATA%\RustermX\RustermX\data` |
+| Linux | `~/.config/rustermx` | `~/.local/share/rustermx` |
 
-**Portable mode:** put an empty file named `nexterm.portable` next to the
+RustermX was called NexTerm before. On its first start it copies the settings,
+sessions, themes, known hosts and vault of NexTerm; the old folders stay as they
+were and can be deleted once everything is in place. Passwords in the system's
+credential store move to the new name when they are first used. Backups made
+with NexTerm (`.nxbackup`, `.json`) can be imported.
+
+**Portable mode:** put an empty file named `rustermx.portable` next to the
 executable; all files then live in a `data` folder beside it.
 
-Logging: set `NEXTERM_LOG` (for example `NEXTERM_LOG=debug`). Logs never contain
+Logging: set `RUSTERMX_LOG` (for example `RUSTERMX_LOG=debug`). Logs never contain
 passwords, keys, passphrases or tokens.
 
 ## Keyboard shortcuts
@@ -163,7 +169,7 @@ The password is asked for when you connect (empty user name = anonymous).
 
 Sidebar → **📥 Import**:
 
-* **Backup or WindTerm file…** — pick a NexTerm backup or WindTerm's
+* **Backup or WindTerm file…** — pick a RustermX backup or WindTerm's
   `user.sessions`; the format is detected from the content.
 * **WindTerm folder…** — pick WindTerm's folder, its `profiles` folder or a
   `default.vN` profile; the newest profile's `terminal/user.sessions` is used,
@@ -173,7 +179,7 @@ The preview counts supported, to-review, duplicate and unsupported records,
 lists them by group with checkboxes, and lets you edit a record (name,
 protocol, host, port, user, group) before importing. Duplicates of saved
 sessions start unticked. Telnet, serial and raw records can be imported only by
-choosing a protocol NexTerm supports. WindTerm settings NexTerm has no field for
+choosing a protocol RustermX supports. WindTerm settings RustermX has no field for
 are kept with the session as `windterm_import` metadata.
 
 **Passwords and WindTerm saved logins (`session.autoLogin`) are never
@@ -191,18 +197,18 @@ chooses where it goes:
 
 * **OS credential store** (default): Windows Credential Manager, or the Secret
   Service on Linux (GNOME Keyring, KWallet). If no Secret Service is running,
-  Settings says so and NexTerm keeps asking instead.
-* **NexTerm vault**: a file in the config folder encrypted with a master
+  Settings says so and RustermX keeps asking instead.
+* **RustermX vault**: a file in the config folder encrypted with a master
   password (Argon2id + ChaCha20-Poly1305). Useful in portable mode or without
   a keyring. The master password is never stored and cannot be recovered.
-  With a master password set, NexTerm can also **lock when idle**.
+  With a master password set, RustermX can also **lock when idle**.
 * **Don't save**: always ask.
 
 The session editor shows which secrets a session has saved and can forget
 them; deleting a session deletes them too.
 
 **Moving to another machine:** Export › "Encrypt with a passphrase and include
-saved passwords" writes a `.nxbackup` file. Importing it asks for the
+saved passwords" writes a `.rxbackup` file. Importing it asks for the
 passphrase and puts the passwords into the new machine's store. A plain
 `.json` export never contains secrets.
 
@@ -225,12 +231,12 @@ passphrase and puts the passwords into the new machine's store. A plain
 `cargo run --example dev_ssh_server` starts a demo SSH server on 127.0.0.1:2222
 (user `tester`, password `secret`, throwaway test keys). Its pretend shell has
 commands for colours, Unicode, scrollback, the alternate screen, resize and
-mouse reporting. It also serves SFTP from a demo folder (`nexterm-dev-sftp` in
+mouse reporting. It also serves SFTP from a demo folder (`rustermx-dev-sftp` in
 the temp folder, or `cargo run --example dev_ssh_server -- 2222 <folder>`). It
 listens on loopback only and is not a real shell.
 
 `cargo run --example dev_ftp_server` starts an FTP server with explicit FTPS on
-127.0.0.1:2121 (user `tester`, password `secret`), serving `nexterm-dev-ftp` in
+127.0.0.1:2121 (user `tester`, password `secret`), serving `rustermx-dev-ftp` in
 the temp folder. Its certificate comes from a CA generated at start, so an FTPS
 session shows the "unknown authority" error until you turn off certificate
 verification for it.
@@ -244,5 +250,5 @@ verification for it.
 
 ## License
 
-NexTerm is licensed under either of the [MIT license](LICENSE-MIT) or the
+RustermX is licensed under either of the [MIT license](LICENSE-MIT) or the
 [Apache License 2.0](LICENSE-APACHE), at your option.

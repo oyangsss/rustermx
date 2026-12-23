@@ -6,7 +6,7 @@
 //! taken from WindTerm's own issue tracker and user scripts (WindTerm does not
 //! publish a schema):
 //!
-//! | WindTerm key               | NexTerm field                |
+//! | WindTerm key               | RustermX field                |
 //! |----------------------------|------------------------------|
 //! | `session.label`            | name                         |
 //! | `session.target`           | `user@host[:port]`           |
@@ -81,7 +81,7 @@ pub struct ImportItem {
     pub session: SessionConfig,
     /// The protocol name as written in the file.
     pub source_protocol: String,
-    /// `Some(reason)` when NexTerm cannot handle the protocol. The user may
+    /// `Some(reason)` when RustermX cannot handle the protocol. The user may
     /// pick a supported protocol instead, which clears it.
     pub unsupported: Option<String>,
     /// Things the user should check (guessed values, unresolved references).
@@ -562,12 +562,12 @@ fn map_protocol(name: &str) -> Result<Protocol, String> {
         "ftp" => Ok(Protocol::Ftp),
         "ftps" | "ftpes" => Ok(Protocol::FtpsExplicit),
         "shell" | "local" | "cmd" | "powershell" | "bash" | "wsl" => Ok(Protocol::LocalShell),
-        "telnet" => Err("Telnet is not supported by NexTerm".into()),
-        "serial" => Err("Serial connections are not supported by NexTerm".into()),
-        "raw" | "tcp" => Err("Raw TCP connections are not supported by NexTerm".into()),
-        "rlogin" => Err("Rlogin is not supported by NexTerm".into()),
+        "telnet" => Err("Telnet is not supported by RustermX".into()),
+        "serial" => Err("Serial connections are not supported by RustermX".into()),
+        "raw" | "tcp" => Err("Raw TCP connections are not supported by RustermX".into()),
+        "rlogin" => Err("Rlogin is not supported by RustermX".into()),
         "" => Err("The record has no protocol".into()),
-        other => Err(format!("Protocol \"{other}\" is not supported by NexTerm")),
+        other => Err(format!("Protocol \"{other}\" is not supported by RustermX")),
     }
 }
 
@@ -680,7 +680,7 @@ fn convert(obj: &Map<String, Value>, groups: &[String], source: &str) -> Option<
         if let Some(cmd) = &target_raw {
             s.notes = format!("WindTerm shell command: {cmd}");
             review.push(
-                "The shell command was not migrated; NexTerm opens the default shell.".into(),
+                "The shell command was not migrated; RustermX opens the default shell.".into(),
             );
         }
     } else {
@@ -853,7 +853,7 @@ fn convert(obj: &Map<String, Value>, groups: &[String], source: &str) -> Option<
         }
         if lower.contains("proxycommand") && has_value(value) {
             review.push(
-                "A proxy command was not migrated; NexTerm does not run proxy commands.".into(),
+                "A proxy command was not migrated; RustermX does not run proxy commands.".into(),
             );
         }
     }

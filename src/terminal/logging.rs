@@ -39,7 +39,7 @@ impl LogFile {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs() as i64),
         );
-        writeln!(out, "--- NexTerm session log: {title} — started {now} ---")?;
+        writeln!(out, "--- RustermX session log: {title} — started {now} ---")?;
         out.flush()?;
         Ok(Self {
             path: path.to_path_buf(),
@@ -195,7 +195,7 @@ mod tests {
         f.write(b"\x1b[1mhello\x1b[0m\r\n");
         f.finish();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("--- NexTerm session log: tester@host"));
+        assert!(text.starts_with("--- RustermX session log: tester@host"));
         assert!(text.contains("\nhello\n"));
         assert!(text.trim_end().ends_with("--- log ended ---"));
     }

@@ -11,7 +11,7 @@ use super::motion;
 use super::style;
 use super::tokens::{radius, size, Status, Tokens};
 use super::widgets;
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::session::{group_leaf, Protocol, SessionConfig};
 use crate::session::exporter::ExportSelection;
 use crate::session::manager::{SessionSort, SessionStore};
@@ -35,7 +35,7 @@ struct RowCtx<'a> {
     status: HashMap<Uuid, Status>,
 }
 
-pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
+pub fn show(ui: &mut Ui, app: &mut RustermXApp, modal: bool) {
     let t = app.chrome;
     let width = app.settings.appearance.sidebar_width;
     // Slides in and out (View › Sidebar).
@@ -69,7 +69,7 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
                 .show(ui, |ui| footer(ui, app));
 
             let status = app.session_statuses();
-            let NexTermApp {
+            let RustermXApp {
                 sessions,
                 actions,
                 view,
@@ -113,7 +113,7 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, modal: bool) {
 }
 
 /// When the sidebar was last shown or hidden (program time).
-fn toggled_at(ui: &Ui, app: &NexTermApp) -> f64 {
+fn toggled_at(ui: &Ui, app: &RustermXApp) -> f64 {
     let shown = app.settings.appearance.show_sidebar;
     let now = ui.input(|i| i.time);
     let id = Id::unique("sidebar_toggled");
@@ -126,7 +126,7 @@ fn toggled_at(ui: &Ui, app: &NexTermApp) -> f64 {
     })
 }
 
-fn header_row(ui: &mut Ui, app: &mut NexTermApp) {
+fn header_row(ui: &mut Ui, app: &mut RustermXApp) {
     let t = app.chrome;
     ui.horizontal(|ui| {
         ui.set_height(size::ICON_BUTTON);
@@ -163,7 +163,7 @@ fn header_row(ui: &mut Ui, app: &mut NexTermApp) {
     });
 }
 
-fn search_box(ui: &mut Ui, app: &mut NexTermApp) {
+fn search_box(ui: &mut Ui, app: &mut RustermXApp) {
     let t = app.chrome;
     let resp = widgets::flat_input(
         ui,
@@ -214,7 +214,7 @@ fn new_menu(ui: &mut Ui, actions: &mut Vec<Action>, group: &str) {
     }
 }
 
-fn footer(ui: &mut Ui, app: &mut NexTermApp) {
+fn footer(ui: &mut Ui, app: &mut RustermXApp) {
     let t = app.chrome;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -227,7 +227,7 @@ fn footer(ui: &mut Ui, app: &mut NexTermApp) {
                     app.actions.push(Action::ImportSshConfig);
                 }
                 if widgets::button(ui, "Backup or WindTerm file…")
-                    .on_hover_text("A NexTerm backup or a WindTerm user.sessions file")
+                    .on_hover_text("A RustermX backup or a WindTerm user.sessions file")
                     .clicked()
                 {
                     app.actions.push(Action::ImportBackup);
@@ -623,7 +623,7 @@ fn truncate_galley(
 }
 
 /// Floating label that follows the pointer while dragging a session.
-fn drag_preview(ctx: &egui::Context, app: &NexTermApp) {
+fn drag_preview(ctx: &egui::Context, app: &RustermXApp) {
     let Some(payload) = egui::DragAndDrop::payload::<SessionDrag>(ctx) else {
         return;
     };

@@ -1,6 +1,6 @@
 //! Noticing that a command has finished.
 //!
-//! Shells do not say so by themselves, and NexTerm does not change the
+//! Shells do not say so by themselves, and RustermX does not change the
 //! server's shell setup. So it compares: when Enter is pressed, the line
 //! with the cursor is remembered (prompt and command); once the cursor has
 //! left it and then waits behind the same prompt again, the command is done.

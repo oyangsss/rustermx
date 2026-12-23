@@ -4,7 +4,7 @@ use super::actions::Action;
 use super::icons::{self, Icon};
 use super::session_tab;
 use super::terminal_view::{self, TerminalRequest};
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::workspace::{SplitDir, Tab};
 use crate::terminal::links::{Hit, Kind};
 use eframe::egui::{self, Event, Popup, PopupCloseBehavior, Response, SetOpenCommand, Ui};
@@ -77,7 +77,7 @@ impl Items<'_> {
 /// Shows the menu for the terminal widget `resp`. `open` is set in the frame
 /// it was right-clicked, with what is under the pointer.
 pub fn show(
-    app: &mut NexTermApp,
+    app: &mut RustermXApp,
     tab: &Tab,
     session: Option<&crate::core::session::SessionConfig>,
     resp: &Response,
@@ -119,7 +119,7 @@ pub fn show(
 
 fn body(
     ui: &mut Ui,
-    app: &mut NexTermApp,
+    app: &mut RustermXApp,
     tab: &Tab,
     session: Option<&crate::core::session::SessionConfig>,
     state: &mut MenuState,
@@ -242,7 +242,7 @@ fn body(
 }
 
 /// Submenu with the saved commands.
-fn snippets(m: &mut Items, app: &mut NexTermApp, tab: u64, connected: bool, has_sel: bool) {
+fn snippets(m: &mut Items, app: &mut RustermXApp, tab: u64, connected: bool, has_sel: bool) {
     let list: Vec<_> = app
         .snippets
         .all()

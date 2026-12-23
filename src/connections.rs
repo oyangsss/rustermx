@@ -3,7 +3,7 @@
 //! readable; everything here runs on the UI thread and only hands work to
 //! the network runtime.
 
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::event::Level;
 use crate::core::session::{Protocol, SessionConfig};
 use crate::core::workspace::TabKind;
@@ -33,7 +33,7 @@ pub fn can_connect(p: Protocol) -> bool {
     )
 }
 
-impl NexTermApp {
+impl RustermXApp {
     fn new_terminal(&self) -> TerminalSession {
         let scrollback = self.settings.terminal.scrollback_lines as usize;
         let s = TerminalSession::new(Some(self.egui_ctx.clone()), scrollback);
@@ -295,7 +295,7 @@ impl NexTermApp {
                 .get_mut(&tab_id)
                 .expect("terminal present (checked above)")
         };
-        // An attempt made by NexTerm itself.
+        // An attempt made by RustermX itself.
         let attempt = sess.retry.as_ref().map(|r| r.attempt);
         if !fresh && attempt.unwrap_or(1) == 1 {
             let mut feeder = Feeder::default();
@@ -335,7 +335,7 @@ impl NexTermApp {
         self.mark_state_dirty();
     }
 
-    /// Starts the attempts that are due. While NexTerm is locked, or a saved
+    /// Starts the attempts that are due. While RustermX is locked, or a saved
     /// password is in the locked vault, they wait: the first one is made
     /// right after unlocking.
     fn retry_connections(&mut self) {
@@ -494,7 +494,7 @@ impl NexTermApp {
         }
     }
 
-    /// Terminals the user can see right now: none while NexTerm is locked or
+    /// Terminals the user can see right now: none while RustermX is locked or
     /// another window is in use.
     fn tabs_in_view(&self) -> Vec<u64> {
         let focused = self.egui_ctx.input(|i| {
@@ -730,7 +730,7 @@ impl NexTermApp {
 
 // ----- terminal tools (find, clear, save output, session log) ----------------------
 
-impl NexTermApp {
+impl RustermXApp {
     /// Name used in suggested file names and the log header.
     fn terminal_label(&self, tab_id: u64) -> (String, String) {
         let kind = self

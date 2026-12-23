@@ -1,11 +1,11 @@
 //! WindTerm importer against the synthetic fixtures in tests/fixtures/windterm.
 
-use nexterm::core::session::{AuthMethod, CredentialState, Protocol, ProxyKind, SessionConfig};
-use nexterm::session::exporter::{apply_import, ImportOptions};
-use nexterm::session::importers::windterm::{self, WindTermError, WindTermImport, METADATA_KEY};
-use nexterm::session::importers::{detect, json::parse_lenient, SourceFormat};
-use nexterm::session::manager::SessionStore;
-use nexterm::themes::manager::ThemeManager;
+use rustermx::core::session::{AuthMethod, CredentialState, Protocol, ProxyKind, SessionConfig};
+use rustermx::session::exporter::{apply_import, ImportOptions};
+use rustermx::session::importers::windterm::{self, WindTermError, WindTermImport, METADATA_KEY};
+use rustermx::session::importers::{detect, json::parse_lenient, SourceFormat};
+use rustermx::session::manager::SessionStore;
+use rustermx::themes::manager::ThemeManager;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -134,7 +134,7 @@ fn credentials_are_never_migrated() {
     assert!(!files.credentials_dropped);
     assert_eq!(files.session.credential, CredentialState::NotStored);
 
-    // The saved-login value appears nowhere in what NexTerm would store.
+    // The saved-login value appears nowhere in what RustermX would store.
     for it in &import.items {
         let json = serde_json::to_string(&it.session).unwrap();
         assert!(!json.contains("PLACEHOLDER"), "{json}");
@@ -292,8 +292,8 @@ fn format_detection() {
     let wt = parse_lenient(&std::fs::read_to_string(fixture("user.sessions")).unwrap()).unwrap();
     assert_eq!(detect(&wt), SourceFormat::WindTerm);
     let nx =
-        parse_lenient(r#"{"format": "nexterm.export", "version": 1, "sessions": []}"#).unwrap();
-    assert_eq!(detect(&nx), SourceFormat::NexTerm);
+        parse_lenient(r#"{"format": "rustermx.export", "version": 1, "sessions": []}"#).unwrap();
+    assert_eq!(detect(&nx), SourceFormat::RustermX);
     assert_eq!(
         detect(&parse_lenient("[1, 2]").unwrap()),
         SourceFormat::Unknown

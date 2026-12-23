@@ -1,5 +1,5 @@
 //! Notices when the operating system locks the screen or wakes from sleep,
-//! so NexTerm can lock itself too (Settings › Security).
+//! so RustermX can lock itself too (Settings › Security).
 //!
 //! A background thread checks every [`POLL`]:
 //! - sleep: the wall clock jumped much further than the thread slept;
@@ -9,7 +9,7 @@
 //!   by GNOME, KDE and other desktops when their screen locker is up.
 //!
 //! Only the moment the OS becomes locked (not "is locked") triggers, so an
-//! unlock in NexTerm is not undone while the OS screen is still locked.
+//! unlock in RustermX is not undone while the OS screen is still locked.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

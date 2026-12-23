@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-  Builds the Windows release packages of NexTerm into dist\:
-    nexterm-<version>-windows-x86_64-portable.zip   (unzip and run; data beside the exe)
-    nexterm-<version>-windows-x86_64-setup.exe      (Inno Setup installer, if ISCC is found)
+  Builds the Windows release packages of RustermX into dist\:
+    rustermx-<version>-windows-x86_64-portable.zip   (unzip and run; data beside the exe)
+    rustermx-<version>-windows-x86_64-setup.exe      (Inno Setup installer, if ISCC is found)
     SHA256SUMS-windows.txt
 
 .PARAMETER SkipBuild
-  Use an existing target\release\nexterm.exe instead of running cargo.
+  Use an existing target\release\rustermx.exe instead of running cargo.
 
 .PARAMETER TargetDir
   Cargo target directory (default: target, or $env:CARGO_TARGET_DIR).
@@ -27,18 +27,18 @@ $root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Set-Location $root
 
 $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-Write-Host "NexTerm $version"
+Write-Host "RustermX $version"
 
 if (-not $SkipBuild) {
-    cargo build --release --locked --bin nexterm
+    cargo build --release --locked --bin rustermx
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 }
-$exe = Join-Path $TargetDir "release\nexterm.exe"
+$exe = Join-Path $TargetDir "release\rustermx.exe"
 if (-not (Test-Path $exe)) { throw "not found: $exe" }
 
 $dist = Join-Path $root "dist"
 $staging = Join-Path $dist "staging"
-$portable = Join-Path $dist "portable\NexTerm"
+$portable = Join-Path $dist "portable\RustermX"
 Remove-Item -Recurse -Force $staging, (Join-Path $dist "portable") -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $staging, $portable | Out-Null
 
@@ -52,7 +52,7 @@ New-Item -ItemType Directory -Force (Join-Path $staging "font-licenses") | Out-N
 Copy-Item assets\fonts\terminal\*.txt, assets\fonts\terminal\*.md (Join-Path $staging "font-licenses")
 Copy-Item docs\USER_GUIDE.md $staging
 @"
-NexTerm is dual-licensed under the MIT license or the Apache License 2.0,
+RustermX is dual-licensed under the MIT license or the Apache License 2.0,
 at your option. The full texts follow and are also installed as
 LICENSE-MIT and LICENSE-APACHE.
 
@@ -62,11 +62,11 @@ $(Get-Content -Raw LICENSE-MIT)
 $(Get-Content -Raw LICENSE-APACHE)
 "@ | Set-Content -Encoding utf8 (Join-Path $staging "LICENSE.txt")
 
-# Portable ZIP: the marker file makes NexTerm keep its data in .\data.
+# Portable ZIP: the marker file makes RustermX keep its data in .\data.
 Copy-Item (Join-Path $staging "*") $portable
-"NexTerm portable mode: settings, sessions and logs are stored in the 'data' folder next to nexterm.exe." |
-    Set-Content -Encoding ascii (Join-Path $portable "nexterm.portable")
-$zip = Join-Path $dist "nexterm-$version-windows-x86_64-portable.zip"
+"RustermX portable mode: settings, sessions and logs are stored in the 'data' folder next to rustermx.exe." |
+    Set-Content -Encoding ascii (Join-Path $portable "rustermx.portable")
+$zip = Join-Path $dist "rustermx-$version-windows-x86_64-portable.zip"
 Remove-Item $zip -ErrorAction SilentlyContinue
 Compress-Archive -Path $portable -DestinationPath $zip
 Write-Host "portable: $zip"
@@ -84,9 +84,9 @@ if (-not $Iscc) {
 }
 $setup = $null
 if ($Iscc) {
-    & $Iscc /Q "/DAppVersion=$version" "/DSourceDir=$staging" "/DOutputDir=$dist" (Join-Path $PSScriptRoot "nexterm.iss")
+    & $Iscc /Q "/DAppVersion=$version" "/DSourceDir=$staging" "/DOutputDir=$dist" (Join-Path $PSScriptRoot "rustermx.iss")
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
-    $setup = Join-Path $dist "nexterm-$version-windows-x86_64-setup.exe"
+    $setup = Join-Path $dist "rustermx-$version-windows-x86_64-setup.exe"
     Write-Host "installer: $setup"
 } else {
     Write-Warning "Inno Setup (ISCC.exe) not found: installer skipped. Install it with: winget install JRSoftware.InnoSetup"

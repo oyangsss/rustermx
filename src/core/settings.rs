@@ -115,7 +115,7 @@ pub struct GeneralSettings {
     pub ask_download_location: bool,
     pub confirm_close_with_connections: bool,
     pub new_tab: NewTabBehavior,
-    /// Draw the operating system's title bar instead of NexTerm's own.
+    /// Draw the operating system's title bar instead of RustermX's own.
     pub native_decorations: bool,
     /// Windows: keep the window out of screenshots, recordings and screen
     /// sharing (it shows as a black area).
@@ -196,8 +196,8 @@ pub const DEFAULT_UI_FONT_SIZE: f32 = 12.5;
 /// Custom accent when it is not taken from the terminal theme.
 pub const DEFAULT_ACCENT: Rgb = Rgb::from_hex(0xc8a96a);
 
-/// Stored as a default theme: use NexTerm's own theme for the interface
-/// mode (NexTerm Dark or NexTerm Light).
+/// Stored as a default theme: use RustermX's own theme for the interface
+/// mode (RustermX Dark or RustermX Light).
 pub const FOLLOW_INTERFACE_THEME: &str = "follow-interface";
 
 impl TerminalSettings {
@@ -525,7 +525,7 @@ pub enum CredentialStorage {
     /// Windows Credential Manager / Linux Secret Service.
     #[default]
     OsStore,
-    /// NexTerm's own file, encrypted with the master password.
+    /// RustermX's own file, encrypted with the master password.
     Vault,
     /// Never save; always ask.
     Never,
@@ -541,7 +541,7 @@ impl CredentialStorage {
     pub fn label(self) -> &'static str {
         match self {
             CredentialStorage::OsStore => "OS credential store",
-            CredentialStorage::Vault => "NexTerm vault (master password)",
+            CredentialStorage::Vault => "RustermX vault (master password)",
             CredentialStorage::Never => "Don't save, always ask",
         }
     }
@@ -558,7 +558,7 @@ pub struct SecuritySettings {
     pub lock_on_os_lock: bool,
     /// Lock when the window is minimised.
     pub lock_on_minimize: bool,
-    /// Start locked: the master password is asked every time NexTerm opens.
+    /// Start locked: the master password is asked every time RustermX opens.
     pub lock_on_start: bool,
 }
 
@@ -679,6 +679,9 @@ impl AppSettings {
         t.background_opacity = finite_or(t.background_opacity, 1.0).clamp(0.3, 1.0);
         if t.default_terminal_type.trim().is_empty() {
             t.default_terminal_type = "xterm-256color".into();
+        }
+        for id in [&mut t.default_theme, &mut t.default_light_theme] {
+            *id = crate::themes::manager::current_id(id).to_string();
         }
         if t.default_theme.trim().is_empty() {
             t.default_theme = DEFAULT_THEME_ID.into();

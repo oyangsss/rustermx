@@ -19,7 +19,7 @@ impl<T: Send + 'static> Task<T> {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new()
-            .name("nexterm-task".into())
+            .name("rustermx-task".into())
             .spawn(move || {
                 let _ = tx.send(work());
                 ctx.request_repaint();

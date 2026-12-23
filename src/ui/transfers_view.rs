@@ -386,7 +386,7 @@ pub fn header(
 }
 
 /// The Transfers window: every transfer of every tab.
-pub fn window(ctx: &egui::Context, app: &mut crate::app::NexTermApp) {
+pub fn window(ctx: &egui::Context, app: &mut crate::app::RustermXApp) {
     if !app.view.show_transfers {
         return;
     }

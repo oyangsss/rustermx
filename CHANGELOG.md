@@ -1,10 +1,21 @@
 # Changelog
 
-All notable changes to NexTerm are listed here. The format follows
+All notable changes to RustermX are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+### New name: RustermX
+
+- NexTerm is now called **RustermX**, with a new logo: two prompt chevrons that
+  meet as an X. The program file is `rustermx`, and the log level is set with
+  `RUSTERMX_LOG`. Older entries below use the new name too; screenshots taken
+  before still show the old one.
+- Settings, sessions, themes, known hosts, the vault and passwords saved by
+  NexTerm are taken over on the first start. The old folders are not changed.
+- The Windows installer and the `.deb` replace an installed NexTerm.
+- Encrypted backups are now `.rxbackup` files; `.nxbackup` still opens.
 
 ### Port forwarding and everyday work
 
@@ -23,7 +34,7 @@ Screenshots: `docs/screenshots/productivity/`.
   in the command palette, the terminal's right-click menu and their own window.
 - **Edit files on the server** (F4 or right-click › Edit in the file panel):
   the file opens in your editor and each save is sent back. If the file changed
-  on the server meanwhile, NexTerm asks instead of overwriting it.
+  on the server meanwhile, RustermX asks instead of overwriting it.
 - **Interrupted transfers continue** where they stopped, by themselves once
   the tab is connected again, over SFTP and FTP. The last part of what is
   already there is compared first; if it differs, the file starts over.
@@ -31,7 +42,7 @@ Screenshots: `docs/screenshots/productivity/`.
   … menu adds it to `authorized_keys` on the server and to the session.
 - **Finished commands**: when a command ran for 10 s or more in a tab you are
   not looking at, its tab gets a dot and a message appears, or a system
-  notification when NexTerm is in the background. The command itself is not
+  notification when RustermX is in the background. The command itself is not
   shown. Settings › Terminal changes the time or turns it off.
 
 #### Fixed
@@ -40,7 +51,7 @@ Screenshots: `docs/screenshots/productivity/`.
 - Reconnects and transfers also go on while the window is minimised.
 
 #### Known limits
-- What is needed to continue a transfer is kept until NexTerm closes, not
+- What is needed to continue a transfer is kept until RustermX closes, not
   longer.
 - Commands inside tmux or screen are not noticed when they end.
 - Snippets are not part of exports and backups.
@@ -56,7 +67,7 @@ Screenshot: `docs/screenshots/reconnect/`.
   what a full-screen program left switched on (its screen, mouse reports) is
   undone.
 - Only network failures are retried. A shell that ended, *Disconnect*, a
-  refused login and a changed host key are not. While NexTerm is locked the
+  refused login and a changed host key are not. While RustermX is locked the
   attempts wait, and start right after unlocking.
 - After the computer slept, the server is asked for a sign of life at once,
   so a dead connection is noticed in seconds instead of minutes.
@@ -141,7 +152,7 @@ Screenshots are in `docs/screenshots/appearance-lock/`.
   in the settings). *This session* (saved with the session) and *This tab*
   (until it closes, not saved) are chosen at the top of the menu, which says
   when a session or tab theme hides the default. Every open tab without its
-  own theme changes at once. *Follow interface* (NexTerm Dark or Light, as the
+  own theme changes at once. *Follow interface* (RustermX Dark or Light, as the
   interface) is one of the choices and is saved too. Older settings files open
   with their theme kept and defaults for new values; settings, sessions and
   state are written to a temporary file and renamed (no half-written files
@@ -153,13 +164,13 @@ Screenshots are in `docs/screenshots/appearance-lock/`.
   password; without one, Lock offers to set it. While locked, nothing of the
   workspace is drawn (no terminal text, tab titles, sessions or files),
   keyboard input and dropped files are refused, the window title is
-  "NexTerm — Locked", and connections, keepalives and transfers keep running;
+  "RustermX — Locked", and connections, keepalives and transfers keep running;
   their output is kept. The decrypted vault and the passwords typed during
   connections are wiped from memory and read again after unlock. After five
   wrong passwords, attempts wait 5 s, then 15 s, then 30 s.
 - Automatic lock (Settings › Security): after 5–60 minutes idle, when the
   computer locks its screen or sleeps (Windows session state, logind on
-  Linux), when minimised, and *every time NexTerm starts*.
+  Linux), when minimised, and *every time RustermX starts*.
 - **Terminal fonts bundled** (regular and bold): JetBrains Mono, Fira Code,
   Cascadia Code, Cascadia Mono, Source Code Pro, IBM Plex Mono, Hack, Ubuntu
   Mono, Roboto Mono, Inconsolata, Victor Mono, Geist Mono and Commit Mono,
@@ -187,7 +198,7 @@ Screenshots are in `docs/screenshots/appearance-lock/`.
 - Iosevka Term (its release package is 178 MB) and a Nerd Font download:
   installed copies of either are listed under *Installed*.
 - Italic faces: italics are slanted by the renderer.
-- Clearing the clipboard after copying a password: NexTerm never copies
+- Clearing the clipboard after copying a password: RustermX never copies
   saved passwords to the clipboard.
 
 ### Phase 8 (continued): Bugfix & Polish
@@ -198,12 +209,12 @@ window frame. Screenshots are in `docs/screenshots/bugfix/`.
 #### Fixed
 - **SFTP upload by drag and drop did nothing.** On Wayland the windowing
   library (winit 0.30) has no file drag-and-drop, so drops never reached
-  NexTerm. On Windows and X11 a drop was ignored unless the (now hidden by
+  RustermX. On Windows and X11 a drop was ignored unless the (now hidden by
   default) file panel was open and the last known pointer position was
   inside it; the OS sends no pointer moves during a drag, so that position
   was stale. Files dropped anywhere on the window of an SSH, SFTP or FTP tab
   now upload to the remote folder shown, opening the file panel (and SFTP)
-  when needed. On Wayland desktops NexTerm runs through XWayland by default
+  when needed. On Wayland desktops RustermX runs through XWayland by default
   so drops work (Settings › General; off for native Wayland, without drops).
 - **Unclear download location.** Downloads went to the hidden local pane's
   folder. They now go to Settings › General › Default download folder (the
@@ -238,7 +249,7 @@ window frame. Screenshots are in `docs/screenshots/bugfix/`.
   panel; the panel's width or height is remembered.
 - A Transfers window, opened by clicking "Transfers" in the status bar, which
   now shows the active count, overall progress and failures.
-- NexTerm's own title bar: logo, menus, drag area and minimise / maximise /
+- RustermX's own title bar: logo, menus, drag area and minimise / maximise /
   close (46 × 36, close turns red). Double-click the title bar or the empty
   tab bar to maximise or restore; edges resize the window. *Use native window
   decorations* (Settings › General) brings back the system's.
@@ -283,7 +294,7 @@ changed. Before / after screenshots are in `docs/screenshots/design/`.
   preview it). It replaces the tab switcher.
 - **Terminal gutter** (View › Terminal, or Settings › Terminal): an optional
   `[HH:MM:SS]` arrival-time column and / or line numbers, off by default.
-  Times are when NexTerm received each line.
+  Times are when RustermX received each line.
 - **Operating system** per session (session editor), with *Auto* guessing it
   from the name, group, tags and host.
 - New settings: *Compact mono UI*, *Show user@host under each session*,
@@ -391,11 +402,11 @@ changed. Before / after screenshots are in `docs/screenshots/design/`.
 - **File manager:** dual-pane SFTP, FTP and FTPS (explicit and implicit TLS)
   browser with a transfer queue, parallel transfers, drag and drop from the
   desktop, rename, delete, new folder, permissions and progress reporting.
-- **Import / export:** NexTerm JSON backups and WindTerm session files with a
+- **Import / export:** RustermX JSON backups and WindTerm session files with a
   preview; passwords are never read from WindTerm.
 - **Saved passwords:** Windows Credential Manager or the Linux Secret
   Service, or an Argon2id + ChaCha20-Poly1305 vault behind a master password;
-  idle lock; encrypted `.nxbackup` exports that can carry saved passwords.
+  idle lock; encrypted `.rxbackup` exports that can carry saved passwords.
 - **Diagnostics:** memory, CPU, connections, transfers, background tasks and
   startup time, with a copyable report.
 - **Packaging:** Windows installer and portable zip; Ubuntu `.deb`, AppImage

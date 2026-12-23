@@ -1,7 +1,7 @@
 //! Saved-session store: CRUD, groups, search, persistence and tolerance.
 
-use nexterm::core::session::{Protocol, SessionConfig};
-use nexterm::session::manager::{SessionSort, SessionStore};
+use rustermx::core::session::{Protocol, SessionConfig};
+use rustermx::session::manager::{SessionSort, SessionStore};
 
 fn session(name: &str, host: &str, group: &str) -> SessionConfig {
     let mut s = SessionConfig::new(name, Protocol::Ssh);
@@ -117,7 +117,7 @@ fn tolerant_loading() {
     // One good entry, one with a wrong type, unknown fields, missing fields.
     std::fs::write(
         &path,
-        r#"{"format":"nexterm.sessions","version":1,"sessions":[
+        r#"{"format":"rustermx.sessions","version":1,"sessions":[
             {"name":"ok","host":"h","from_the_future":true},
             {"name":"bad","port":"not a number"}
         ]}"#,
@@ -160,6 +160,6 @@ fn missing_port_uses_protocol_default() {
 
 #[test]
 fn newer_format_is_refused() {
-    let r = SessionStore::parse(r#"{"format":"nexterm.sessions","version":99,"sessions":[]}"#);
+    let r = SessionStore::parse(r#"{"format":"rustermx.sessions","version":99,"sessions":[]}"#);
     assert!(r.is_err());
 }

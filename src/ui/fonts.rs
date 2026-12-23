@@ -48,7 +48,7 @@ pub fn ensure_fallback(ctx: &egui::Context) {
     }
     let ctx = ctx.clone();
     let spawned = std::thread::Builder::new()
-        .name("nexterm-fonts".into())
+        .name("rustermx-fonts".into())
         .spawn(move || {
             let mut added = 0;
             let mut loaded = Vec::new();
@@ -76,13 +76,13 @@ pub fn ensure_fallback(ctx: &egui::Context) {
 // ----- font state ------------------------------------------------------------------
 
 /// The egui font family the terminal draws with.
-pub const TERMINAL_FAMILY: &str = "nexterm-terminal";
+pub const TERMINAL_FAMILY: &str = "rustermx-terminal";
 /// Settings value for egui's own monospace font (Hack).
 pub const BUILTIN: &str = "Built-in monospace";
 /// Settings value for the bundled JetBrains Mono (the default).
 pub const BUNDLED_MONO: &str = crate::core::settings::DEFAULT_TERMINAL_FONT;
 /// Medium-weight UI face, for titles and the active tab.
-pub const UI_MEDIUM_FAMILY: &str = "nexterm-ui-medium";
+pub const UI_MEDIUM_FAMILY: &str = "rustermx-ui-medium";
 
 // Fonts bundled with the application (SIL Open Font License 1.1, see
 // assets/fonts/*-OFL.txt). No network access is needed at runtime.
@@ -399,12 +399,12 @@ fn installed_in(ctx: &egui::Context) -> bool {
 }
 
 fn installed_id() -> egui::Id {
-    egui::Id::unique("nexterm_terminal_fonts_installed")
+    egui::Id::unique("rustermx_terminal_fonts_installed")
 }
 
 // ----- terminal fonts: bundled catalogue and per-font families ---------------------
 
-/// A terminal font bundled with NexTerm (regular and bold faces).
+/// A terminal font bundled with RustermX (regular and bold faces).
 pub struct Bundled {
     pub name: &'static str,
     regular: &'static [u8],
@@ -702,7 +702,7 @@ pub fn system_fonts(ctx: &egui::Context) -> Option<&'static [SystemFont]> {
     if !SCAN_STARTED.swap(true, Ordering::Relaxed) {
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new()
-            .name("nexterm-font-scan".into())
+            .name("rustermx-font-scan".into())
             .spawn(move || {
                 let _ = SCAN.get_or_init(scan_system_fonts);
                 ctx.request_repaint();

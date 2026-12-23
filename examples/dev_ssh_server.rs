@@ -1,4 +1,4 @@
-//! A small SSH server for trying NexTerm by hand without a real server.
+//! A small SSH server for trying RustermX by hand without a real server.
 //!
 //! ```text
 //! cargo run --example dev_ssh_server            # listens on 127.0.0.1:2222
@@ -9,7 +9,7 @@
 //! `help` for commands that exercise colours, Unicode, scrollback, the
 //! alternate screen, resize and mouse reporting.
 //!
-//! SFTP serves a folder (default: `nexterm-dev-sftp` in the temp folder,
+//! SFTP serves a folder (default: `rustermx-dev-sftp` in the temp folder,
 //! seeded with demo files; or `cargo run --example dev_ssh_server -- 2222 <folder>`).
 //!
 //! The host key and credentials are throwaway test fixtures. Only listen on
@@ -137,7 +137,7 @@ fn unicode() -> String {
 fn draw_fullscreen(sh: &Shell) -> String {
     let (w, h) = (sh.cols.max(10) as usize, sh.rows.max(4) as usize);
     let mut s = String::from("\x1b[H\x1b[2J\x1b[44;97m");
-    let title = format!(" NexTerm dev server — full-screen demo  {w}x{h} ");
+    let title = format!(" RustermX dev server — full-screen demo  {w}x{h} ");
     s.push_str(&format!("{title:<w$}", w = w));
     s.push_str("\x1b[0m");
     // Frame
@@ -439,7 +439,7 @@ impl server::Handler for DevServer {
         session.channel_success(channel)?;
         self.shells.entry(channel).or_default();
         let hello = format!(
-            "Welcome to the NexTerm development server (not a real shell).\r\n\
+            "Welcome to the RustermX development server (not a real shell).\r\n\
              Type \x1b[1mhelp\x1b[0m for demo commands.\r\n\r\n{PROMPT}"
         );
         session.data(channel, hello.into_bytes())?;
@@ -555,9 +555,9 @@ async fn main() -> anyhow::Result<()> {
     let sftp_root = std::env::args()
         .nth(2)
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("nexterm-dev-sftp"));
+        .unwrap_or_else(|| std::env::temp_dir().join("rustermx-dev-sftp"));
     seed_sftp_root(&sftp_root)?;
-    println!("NexTerm dev SSH server on {addr} — user tester, password secret");
+    println!("RustermX dev SSH server on {addr} — user tester, password secret");
     println!("SFTP serves {}", sftp_root.display());
     DevServer {
         sftp_root,
@@ -577,7 +577,7 @@ fn seed_sftp_root(root: &std::path::Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(root.join("logs"))?;
     std::fs::write(
         root.join("README.txt"),
-        "Files served by the NexTerm dev server.\n",
+        "Files served by the RustermX dev server.\n",
     )?;
     std::fs::write(root.join(".profile"), "# hidden file\n")?;
     std::fs::write(

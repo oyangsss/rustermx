@@ -1,7 +1,7 @@
 //! Diagnostics window: memory, CPU and resource counters. Sampling only
 //! happens while the window is open, so it costs nothing otherwise.
 
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::session::Protocol;
 use crate::core::workspace::TabKind;
 use crate::sftp::transfer::JobState;
@@ -12,7 +12,7 @@ use eframe::egui::{self, RichText};
 use std::time::Duration;
 
 /// Everything the window shows, as label/value pairs (also used for "Copy").
-fn rows(app: &NexTermApp) -> Vec<(&'static str, String)> {
+fn rows(app: &RustermXApp) -> Vec<(&'static str, String)> {
     let na = || "n/a".to_string();
     let mut ssh = 0;
     let mut sftp = 0;
@@ -129,7 +129,7 @@ fn rows(app: &NexTermApp) -> Vec<(&'static str, String)> {
     ]
 }
 
-pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
+pub fn show(ctx: &egui::Context, app: &mut RustermXApp) {
     if !app.view.show_diagnostics {
         return;
     }
@@ -164,7 +164,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
                 {
                     let text: String = rows.iter().map(|(k, v)| format!("{k}: {v}\n")).collect();
                     ui.ctx().copy_text(format!(
-                        "NexTerm {} diagnostics\n{text}",
+                        "RustermX {} diagnostics\n{text}",
                         crate::APP_VERSION
                     ));
                 }

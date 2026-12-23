@@ -1,7 +1,7 @@
 //! Theme presets, JSON import/export and custom theme storage.
 
-use nexterm::themes::manager::{parse_theme, ThemeManager, DEFAULT_THEME_ID};
-use nexterm::themes::palette::{Rgb, TerminalTheme};
+use rustermx::themes::manager::{parse_theme, ThemeManager, DEFAULT_THEME_ID};
+use rustermx::themes::palette::{Rgb, TerminalTheme};
 use std::collections::HashSet;
 
 #[test]

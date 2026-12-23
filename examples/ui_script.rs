@@ -1,4 +1,4 @@
-//! Drives the real NexTerm window from a small script, for reproducing bugs
+//! Drives the real RustermX window from a small script, for reproducing bugs
 //! and taking screenshots. It runs with a throw-away profile (passwords are
 //! never stored) and a "Dev server" session pointing at
 //! `examples/dev_ssh_server.rs` (account `tester` / `secret`, typed into the
@@ -43,13 +43,13 @@
 //! ```
 
 use eframe::egui;
-use nexterm::app::{Bootstrap, NexTermApp};
-use nexterm::core::session::{AuthMethod, Protocol, SessionConfig};
-use nexterm::core::settings::{CredentialStorage, StartupBehavior, UiMode};
-use nexterm::terminal::session::{ConnState, PromptAnswer, PromptKind};
-use nexterm::ui::actions::Action;
-use nexterm::utils::clipboard::Clipboard;
-use nexterm::utils::paths::AppPaths;
+use rustermx::app::{Bootstrap, RustermXApp};
+use rustermx::core::session::{AuthMethod, Protocol, SessionConfig};
+use rustermx::core::settings::{CredentialStorage, StartupBehavior, UiMode};
+use rustermx::terminal::session::{ConnState, PromptAnswer, PromptKind};
+use rustermx::ui::actions::Action;
+use rustermx::utils::clipboard::Clipboard;
+use rustermx::utils::paths::AppPaths;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,7 +57,7 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 struct Driver {
-    app: NexTermApp,
+    app: RustermXApp,
     out: PathBuf,
     session: uuid::Uuid,
     script: VecDeque<String>,
@@ -288,7 +288,7 @@ impl Driver {
             }
             "snippet" => {
                 let (name, command) = rest.split_once('|').expect("Name|command");
-                self.app.snippets.save(nexterm::core::snippets::Snippet {
+                self.app.snippets.save(rustermx::core::snippets::Snippet {
                     name: name.into(),
                     command: command.into(),
                     ..Default::default()
@@ -301,7 +301,7 @@ impl Driver {
                 20
             }
             "forward" => {
-                use nexterm::core::forward::{ForwardKind, PortForward};
+                use rustermx::core::forward::{ForwardKind, PortForward};
                 let p: Vec<&str> = rest.split_whitespace().collect();
                 let mut s = self.app.sessions.get(self.session).unwrap().clone();
                 s.forwards.push(PortForward {
@@ -319,7 +319,7 @@ impl Driver {
                 1
             }
             "show" => {
-                use nexterm::ui::key_dialog::Purpose;
+                use rustermx::ui::key_dialog::Purpose;
                 let tab = self.app.workspace.active_id().unwrap_or_default();
                 let session = self.session;
                 match rest {
@@ -512,17 +512,17 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         clipboard_shortcuts: false,
         viewport: egui::ViewportBuilder::default()
-            .with_title("NexTerm — ui script")
+            .with_title("RustermX — ui script")
             .with_inner_size([1280.0, 768.0])
             .with_decorations(false),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
     eframe::run_native(
-        "nexterm-ui-script",
+        "rustermx-ui-script",
         options,
         Box::new(move |cc| {
-            let mut app = NexTermApp::new(cc, boot);
+            let mut app = RustermXApp::new(cc, boot);
             // The user's clipboard is left alone unless the test is about it.
             if std::env::var_os("UI_SCRIPT_SYSTEM_CLIPBOARD").is_none() {
                 app.clipboard = Clipboard::in_memory(cc.egui_ctx.clone());

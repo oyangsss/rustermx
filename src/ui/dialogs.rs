@@ -4,7 +4,7 @@ use super::actions::Action;
 use super::session_editor::{self, SessionEditor};
 use super::tokens::Tokens;
 use super::widgets;
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::session::{normalize_group, parent_group};
 use crate::core::settings::AppSettings;
 use crate::session::exporter::{ExportBundle, ExportSelection, ImportOptions};
@@ -96,7 +96,7 @@ enum Outcome {
     ConfirmWindTerm,
 }
 
-pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
+pub fn show(ctx: &egui::Context, app: &mut RustermXApp) {
     let Some(mut dialog) = app.view.dialog.take() else {
         return;
     };
@@ -250,7 +250,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
         Dialog::ConfirmQuit { open } => confirm(
             ctx,
             &dc.chrome,
-            "Quit NexTerm",
+            "Quit RustermX",
             &format!("{open} connection(s) are still open. Quitting closes them."),
             "Quit",
         )
@@ -443,7 +443,7 @@ fn export_options(
                 ui.label(
                 RichText::new(
                     "The file is encrypted (Argon2id + ChaCha20-Poly1305). Without the passphrase \
-                     it cannot be opened, and NexTerm cannot recover it.",
+                     it cannot be opened, and RustermX cannot recover it.",
                 )
                 .small()
                 .color(chrome.text_secondary),
@@ -520,7 +520,7 @@ fn import_preview(ctx: &egui::Context, dc: &DialogCtx, p: &mut ImportPreview) ->
         .frame(widgets::dialog_frame(ctx))
         .show(ctx, |ui| {
             ui.set_width(560.0);
-            ui.label(RichText::new("Import NexTerm backup").heading().strong());
+            ui.label(RichText::new("Import RustermX backup").heading().strong());
             ui.label(RichText::new(&p.file_name).color(chrome.text_secondary));
             ui.add_space(8.0);
             egui::Grid::new("import_summary")
@@ -559,7 +559,7 @@ fn import_preview(ctx: &egui::Context, dc: &DialogCtx, p: &mut ImportPreview) ->
                             ui,
                             &chrome,
                             "Created by",
-                            format!("NexTerm {}", p.bundle.app_version),
+                            format!("RustermX {}", p.bundle.app_version),
                         );
                     }
                 });
@@ -619,9 +619,9 @@ fn about(ctx: &egui::Context, chrome: &Tokens) -> Outcome {
         .show(ctx, |ui| {
             ui.set_width(400.0);
             ui.horizontal(|ui| {
-                widgets::logo(ui, 44.0, chrome);
+                widgets::logo(ui, 44.0);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("NexTerm").heading().strong());
+                    ui.label(RichText::new("RustermX").heading().strong());
                     ui.label(
                         RichText::new(format!("Version {}", crate::APP_VERSION))
                             .color(chrome.text_secondary),

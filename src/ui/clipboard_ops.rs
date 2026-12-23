@@ -5,7 +5,7 @@
 use super::keys::Combo;
 use super::terminal_view::{self, TerminalRequest};
 use super::{style, widgets};
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::event::Level;
 use crate::terminal::paste::{self, Concerns};
 use crate::utils::clipboard::{Answer, Target};
@@ -59,7 +59,7 @@ fn clip_key(key: Key, m: Modifiers) -> Option<Clip> {
     }
 }
 
-impl NexTermApp {
+impl RustermXApp {
     /// The windowing layer reads the clipboard on the UI thread for these
     /// shortcuts, which freezes the window while another application is slow
     /// to answer. That is switched off (`clipboard_shortcuts: false`), so
@@ -280,7 +280,7 @@ impl NexTermApp {
 }
 
 /// "Paste 12 lines?"
-pub fn paste_dialog(ctx: &egui::Context, app: &mut NexTermApp) {
+pub fn paste_dialog(ctx: &egui::Context, app: &mut RustermXApp) {
     let chrome = app.chrome;
     let Some(p) = app.view.paste_prompt.as_mut() else {
         return;
@@ -404,7 +404,7 @@ fn preview_line(l: &str) -> String {
 }
 
 /// "Copied" and paste progress over a terminal's top-right corner.
-pub fn overlays(ui: &egui::Ui, app: &mut NexTermApp, tab: u64, rect: egui::Rect) {
+pub fn overlays(ui: &egui::Ui, app: &mut RustermXApp, tab: u64, rect: egui::Rect) {
     const SHOW: f32 = 0.9;
     let text = if let Some(done) = app.terminals.get(&tab).and_then(|t| t.pasting()) {
         ui.ctx()

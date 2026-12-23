@@ -32,8 +32,36 @@ impl OsKeyring {
         Ok(Self { store })
     }
 
-    fn entry(&self, account: &str) -> Result<Entry, StoreError> {
-        Entry::new_in_store(&self.store, SERVICE, account).map_err(|e| fail(&e))
+    fn entry(&self, service: &str, account: &str) -> Result<Entry, StoreError> {
+        Entry::new_in_store(&self.store, service, account).map_err(|e| fail(&e))
+    }
+
+    /// Saves as the application did under its old name (tests).
+    #[doc(hidden)]
+    pub fn set_old(&self, account: &str, secret: &str) -> Result<(), StoreError> {
+        self.entry(crate::OLD_NAME, account)?
+            .set_password(secret)
+            .map_err(|e| fail(&e))
+    }
+
+    #[doc(hidden)]
+    pub fn has_old(&self, account: &str) -> Result<bool, StoreError> {
+        Ok(self.read(crate::OLD_NAME, account)?.is_some())
+    }
+
+    fn read(&self, service: &str, account: &str) -> Result<Option<Zeroizing<String>>, StoreError> {
+        match self.entry(service, account)?.get_password() {
+            Ok(p) => Ok(Some(Zeroizing::new(p))),
+            Err(Error::NoEntry) => Ok(None),
+            Err(e) => Err(fail(&e)),
+        }
+    }
+
+    fn remove(&self, service: &str, account: &str) -> Result<(), StoreError> {
+        match self.entry(service, account)?.delete_credential() {
+            Ok(()) | Err(Error::NoEntry) => Ok(()),
+            Err(e) => Err(fail(&e)),
+        }
     }
 }
 
@@ -47,24 +75,30 @@ impl SecretBackend for OsKeyring {
     }
 
     fn get(&self, account: &str) -> Result<Option<Zeroizing<String>>, StoreError> {
-        match self.entry(account)?.get_password() {
-            Ok(p) => Ok(Some(Zeroizing::new(p))),
-            Err(Error::NoEntry) => Ok(None),
-            Err(e) => Err(fail(&e)),
+        if let Some(p) = self.read(SERVICE, account)? {
+            return Ok(Some(p));
         }
+        // Saved under the application's old name: found there, and moved.
+        let old = self.read(crate::OLD_NAME, account)?;
+        if let Some(p) = &old {
+            if let Err(e) = self.set(account, p) {
+                tracing::warn!("a saved secret keeps its old name: {e}");
+            }
+        }
+        Ok(old)
     }
 
     fn set(&self, account: &str, secret: &str) -> Result<(), StoreError> {
-        self.entry(account)?
+        self.entry(SERVICE, account)?
             .set_password(secret)
-            .map_err(|e| fail(&e))
+            .map_err(|e| fail(&e))?;
+        // Only one copy, so that forgetting it later forgets it everywhere.
+        self.remove(crate::OLD_NAME, account)
     }
 
     fn delete(&self, account: &str) -> Result<(), StoreError> {
-        match self.entry(account)?.delete_credential() {
-            Ok(()) | Err(Error::NoEntry) => Ok(()),
-            Err(e) => Err(fail(&e)),
-        }
+        let old = self.remove(crate::OLD_NAME, account);
+        self.remove(SERVICE, account).and(old)
     }
 }
 

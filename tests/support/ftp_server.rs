@@ -52,7 +52,7 @@ pub fn make_certs(dir: &Path) -> TestCerts {
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca_params
         .distinguished_name
-        .push(rcgen::DnType::CommonName, "NexTerm test CA");
+        .push(rcgen::DnType::CommonName, "RustermX test CA");
     let ca = CertifiedIssuer::self_signed(ca_params, KeyPair::generate().unwrap()).unwrap();
     let leaf_key = KeyPair::generate().unwrap();
     let leaf = CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
@@ -93,7 +93,7 @@ pub async fn start_on(
         Box::new(move || Filesystem::new(root.clone()).unwrap()),
         Arc::new(PasswordAuth),
     )
-    .greeting("NexTerm test FTP server");
+    .greeting("RustermX test FTP server");
     if let Some(t) = opts.tls {
         builder = builder.ftps(t.cert_file.clone(), t.key_file.clone());
         if opts.require_tls {

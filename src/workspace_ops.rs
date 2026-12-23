@@ -1,4 +1,4 @@
-//! Tab, split, panel and zoom actions of [`NexTermApp`].
+//! Tab, split, panel and zoom actions of [`RustermXApp`].
 //!
 //! Every action here works on tab ids. A tab's terminal, connection and file
 //! manager are keyed by that id in the app, so moving, pinning, hiding,
@@ -6,7 +6,7 @@
 //! only closing it (the tab leaving the workspace) does, through
 //! `prune_terminals`.
 
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::event::Level;
 use crate::core::session::{Protocol, SessionConfig};
 use crate::core::settings::{LayoutPreset, NewTabBehavior, ZoomScope, DEFAULT_FONT_SIZE};
@@ -19,7 +19,7 @@ use uuid::Uuid;
 /// Group that Quick connect puts its sessions in.
 pub const QUICK_CONNECT_GROUP: &str = "Quick connect";
 
-impl NexTermApp {
+impl RustermXApp {
     /// Handles the tab / workspace / view actions (see `ui::actions`).
     pub(crate) fn apply_workspace(&mut self, action: Action) {
         match action {
@@ -499,7 +499,7 @@ pub fn parse_target(input: &str) -> Option<(Option<String>, String, Option<u16>)
     valid.then_some((user, host, port))
 }
 
-impl NexTermApp {
+impl RustermXApp {
     /// The saved session a tab shows, if any.
     pub fn session_of(&self, tab: &Tab) -> Option<&crate::core::session::SessionConfig> {
         match tab.kind {

@@ -8,7 +8,7 @@
 
 use super::tokens::Tokens;
 use super::widgets;
-use crate::app::NexTermApp;
+use crate::app::RustermXApp;
 use crate::core::event::Level;
 use crate::core::session::SecretKind;
 use crate::core::settings::CredentialStorage;
@@ -150,7 +150,7 @@ fn vault_error(e: VaultError) -> String {
 }
 
 /// Shows the open vault dialog, if any.
-pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
+pub fn show(ctx: &egui::Context, app: &mut RustermXApp) {
     let Some(mut dialog) = app.view.vault_dialog.take() else {
         return;
     };
@@ -173,7 +173,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
                     ui.label(RichText::new("Set master password").heading().strong());
                     ui.add_space(6.0);
                     ui.label(
-                    "The master password encrypts the NexTerm vault and unlocks the idle lock. \
+                    "The master password encrypts the RustermX vault and unlocks the idle lock. \
                      It is not stored anywhere and cannot be recovered: if you forget it, the \
                      passwords saved in the vault are lost.",
                 );
@@ -229,7 +229,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
                     ui.label(RichText::new("Remove master password").heading().strong());
                     ui.add_space(6.0);
                     ui.label(
-                    "This deletes the NexTerm vault with every password saved in it, and turns \
+                    "This deletes the RustermX vault with every password saved in it, and turns \
                      off the idle lock. Sessions will ask for their passwords again.",
                 );
                     ui.add_space(8.0);
@@ -354,7 +354,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
 /// (no terminal text, tab titles, session names or files exist in the frame),
 /// and no input reaches a terminal. Connections and transfers keep running
 /// underneath; their output is kept in the terminal buffers.
-pub fn lock_screen(ctx: &egui::Context, app: &mut NexTermApp) {
+pub fn lock_screen(ctx: &egui::Context, app: &mut RustermXApp) {
     let chrome = app.chrome;
     // OS drops are refused while locked.
     ctx.input_mut(|i| {
@@ -391,9 +391,9 @@ pub fn lock_screen(ctx: &egui::Context, app: &mut NexTermApp) {
             let area = egui::Rect::from_center_size(rect.center(), egui::vec2(width, 260.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
                 ui.vertical_centered(|ui| {
-                    widgets::logo(ui, 36.0, &chrome);
+                    widgets::logo(ui, 36.0);
                     ui.add_space(10.0);
-                    ui.label(RichText::new("NexTerm is locked").heading().strong());
+                    ui.label(RichText::new("RustermX is locked").heading().strong());
                     let lock = &mut app.view.lock;
                     let when = lock
                         .locked_at
@@ -451,7 +451,7 @@ pub fn lock_screen(ctx: &egui::Context, app: &mut NexTermApp) {
         });
 }
 
-impl NexTermApp {
+impl RustermXApp {
     /// Status line for the Settings page and prompts.
     pub fn credential_status(&self) -> StoreStatus {
         self.credentials.status(self.settings.security.credentials)
@@ -707,7 +707,7 @@ impl NexTermApp {
         } else {
             self.notify(
                 Level::Info,
-                "Set a master password to lock NexTerm. Locking hides the window \
+                "Set a master password to lock RustermX. Locking hides the window \
                  content until the password is entered again.",
             );
             self.view.vault_dialog = Some(VaultDialog::Create {

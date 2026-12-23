@@ -1,6 +1,6 @@
 //! Whether the system asks applications to leave out animations (Windows:
 //! Accessibility › Visual effects › Animation effects; GNOME: Reduce
-//! Animation). Read once, when NexTerm starts.
+//! Animation). Read once, when RustermX starts.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;

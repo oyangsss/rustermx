@@ -2,14 +2,14 @@
 //! (russh's server side) on 127.0.0.1. Nothing here touches the network or
 //! the user's own known_hosts.
 
-use nexterm::core::session::{AuthMethod, Protocol, SessionConfig};
-use nexterm::core::settings::HostKeyPolicy;
-use nexterm::ssh::client::{self, SshParams};
-use nexterm::ssh::known_hosts::KnownHosts;
-use nexterm::terminal::emulator::{screen_text, GridSize};
-use nexterm::terminal::session::{ConnState, PromptAnswer, PromptKind, TerminalSession};
 use russh::server::{self, Auth, Msg, Server as _, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId, MethodKind, MethodSet};
+use rustermx::core::session::{AuthMethod, Protocol, SessionConfig};
+use rustermx::core::settings::HostKeyPolicy;
+use rustermx::ssh::client::{self, SshParams};
+use rustermx::ssh::known_hosts::KnownHosts;
+use rustermx::terminal::emulator::{screen_text, GridSize};
+use rustermx::terminal::session::{ConnState, PromptAnswer, PromptKind, TerminalSession};
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -626,9 +626,9 @@ async fn unreachable_host_reports_error() {
 
 // ----- SFTP -----------------------------------------------------------------------
 
-use nexterm::sftp;
-use nexterm::sftp::transfer::{self, Direction, JobSpec, JobState, TransferQueue};
-use nexterm::sftp::Remote;
+use rustermx::sftp;
+use rustermx::sftp::transfer::{self, Direction, JobSpec, JobState, TransferQueue};
+use rustermx::sftp::Remote;
 
 /// Connects an SFTP-only session (no shell) to a server serving `root`.
 async fn sftp_connect(root: &std::path::Path) -> (TerminalSession, Remote) {
@@ -856,7 +856,7 @@ async fn transfer_queue_runs_limits_cancels_and_retries() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_log_records_plain_output() {
-    use nexterm::terminal::logging::LogFile;
+    use rustermx::terminal::logging::LogFile;
     let addr = start_server("host_ed25519").await;
     let dir = tempfile::tempdir().unwrap();
     let kh = KnownHosts::new(dir.path().join("known_hosts"), vec![]);
@@ -880,7 +880,7 @@ async fn session_log_records_plain_output() {
     drive(&mut sess, |_| PromptAnswer::Cancel, shows("not logged")).await;
 
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.starts_with("--- NexTerm session log: tester@test"));
+    assert!(text.starts_with("--- RustermX session log: tester@test"));
     assert!(text.contains("logged line"), "{text}");
     assert!(!text.contains("not logged"));
     assert!(!text.contains('\x1b') && !text.contains('\r'));
@@ -889,8 +889,8 @@ async fn session_log_records_plain_output() {
 
 // ----- port forwarding ----------------------------------------------------------
 
-use nexterm::core::forward::{ForwardKind, PortForward};
-use nexterm::ssh::forward::ForwardState;
+use rustermx::core::forward::{ForwardKind, PortForward};
+use rustermx::ssh::forward::ForwardState;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -1083,7 +1083,7 @@ async fn a_program_that_does_not_read_does_not_freeze_the_shell() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_is_added_without_touching_the_others() {
-    use nexterm::ssh::keys;
+    use rustermx::ssh::keys;
     let root = tempfile::tempdir().unwrap();
     let addr = serve("host_ed25519", Some(root.path().to_path_buf())).await;
     let dir = tempfile::tempdir().unwrap();
@@ -1096,7 +1096,7 @@ async fn a_key_is_added_without_touching_the_others() {
     drive(&mut sess, trust_and_password, shows("WELCOME")).await;
     sess.request_sftp();
     drive(&mut sess, trust_and_password, |s| s.sftp.is_some()).await;
-    let Some(nexterm::sftp::Remote::Sftp(sftp)) = sess.sftp.clone() else {
+    let Some(rustermx::sftp::Remote::Sftp(sftp)) = sess.sftp.clone() else {
         panic!("no sftp: {:?}", sess.sftp_error);
     };
     let a = keys::create(&dir.path().join("a"), "first", "").unwrap();
@@ -1303,7 +1303,7 @@ async fn giving_up_a_waiting_transfer_removes_the_part() {
 
 // ----- editing files of the server ------------------------------------------------
 
-use nexterm::sftp::edit::{EditEvent, EditState, Edits};
+use rustermx::sftp::edit::{EditEvent, EditState, Edits};
 
 /// Polls until something is reported.
 async fn next_event(edits: &mut Edits, sftp: &Option<Remote>) -> EditEvent {

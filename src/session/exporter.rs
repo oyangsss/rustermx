@@ -1,7 +1,7 @@
-//! NexTerm backup / export format (`*.nexterm.json`).
+//! RustermX backup / export format (`*.rustermx.json`).
 //!
 //! ```json
-//! { "format": "nexterm.export", "version": 1,
+//! { "format": "rustermx.export", "version": 1,
 //!   "app_version": "0.1.0", "exported_at": 1760000000,
 //!   "sessions": [...], "groups": [...], "themes": [...],
 //!   "settings": { ... } }      // optional
@@ -25,16 +25,16 @@ use std::path::Path;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-pub const EXPORT_FORMAT: &str = "nexterm.export";
+pub const EXPORT_FORMAT: &str = "rustermx.export";
 pub const EXPORT_VERSION: u32 = 1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
     #[error("the file is not valid JSON: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("the file is not a NexTerm export")]
-    NotNexTerm,
-    #[error("the file was created by a newer NexTerm (format version {0})")]
+    #[error("the file is not a RustermX export")]
+    NotRustermX,
+    #[error("the file was created by a newer RustermX (format version {0})")]
     Newer(u64),
     #[error("wrong passphrase, or the file is damaged")]
     WrongPassphrase,
@@ -138,13 +138,13 @@ pub fn read_export(path: &Path) -> Result<ExportBundle, ExportError> {
     parse_export(&text)
 }
 
-/// File signature of an encrypted export (`*.nxbackup`).
+/// File signature of an encrypted export (`*.rxbackup`).
 pub const SECURE_MAGIC: &[u8; 8] = b"NXEXPRT1";
 
 /// Shortest passphrase accepted for an encrypted export.
 pub const MIN_PASSPHRASE_LEN: usize = 8;
 
-/// Is this file an encrypted NexTerm export?
+/// Is this file an encrypted RustermX export?
 pub fn is_encrypted(data: &[u8]) -> bool {
     crypto::has_magic(SECURE_MAGIC, data)
 }
@@ -173,9 +173,9 @@ pub fn open_export(data: &[u8], passphrase: &str) -> Result<ExportBundle, Export
         crypto::open_with_password(SECURE_MAGIC, passphrase, data).map_err(|e| match e {
             CryptoError::WrongPassword => ExportError::WrongPassphrase,
             CryptoError::Newer => ExportError::Newer(0),
-            _ => ExportError::NotNexTerm,
+            _ => ExportError::NotRustermX,
         })?;
-    let text = std::str::from_utf8(&plain).map_err(|_| ExportError::NotNexTerm)?;
+    let text = std::str::from_utf8(&plain).map_err(|_| ExportError::NotRustermX)?;
     let mut bundle = parse_export(text)?;
     let root: Value = serde_json::from_str(text)?;
     if let Some(m) = root.get("secrets").and_then(Value::as_object) {
@@ -200,9 +200,10 @@ fn parse_account(account: &str) -> Option<(Uuid, SecretKind)> {
 /// warning instead of failing the whole import.
 pub fn parse_export(text: &str) -> Result<ExportBundle, ExportError> {
     let root: Value = serde_json::from_str(text)?;
-    let obj = root.as_object().ok_or(ExportError::NotNexTerm)?;
-    if obj.get("format").and_then(Value::as_str) != Some(EXPORT_FORMAT) {
-        return Err(ExportError::NotNexTerm);
+    let obj = root.as_object().ok_or(ExportError::NotRustermX)?;
+    let format = obj.get("format").and_then(Value::as_str);
+    if !format.is_some_and(|f| crate::is_format(f, EXPORT_FORMAT)) {
+        return Err(ExportError::NotRustermX);
     }
     let version = obj.get("version").and_then(Value::as_u64).unwrap_or(0);
     if version > EXPORT_VERSION as u64 {
