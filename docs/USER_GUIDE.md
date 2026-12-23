@@ -62,7 +62,8 @@ RustermX may use its own entries; choose **Always Allow**. macOS may also ask fo
 access to your local network, which servers there need.
 
 Shortcuts use **Cmd** where this guide says Ctrl, except Ctrl+Tab; full screen is
-Ctrl+Cmd+F. In a terminal Cmd+C and Cmd+V copy and paste, and Ctrl+C interrupts.
+Ctrl+Cmd+F, and Cmd+Shift+. shows hidden files. In a terminal
+Cmd+C and Cmd+V copy and paste, and Ctrl+C interrupts.
 To update, drag the new version over the old one; to remove it, move it to the
 Trash.
 

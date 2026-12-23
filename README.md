@@ -140,8 +140,8 @@ passwords, keys, passphrases or tokens.
 
 On macOS use **Cmd** instead of Ctrl, except Ctrl+Tab. There Cmd+C and Cmd+V copy
 and paste in the terminal, Ctrl+letter always goes to the remote program, full
-screen is Ctrl+Cmd+F, and Option types special characters unless *Option is the
-Meta key* is on in Settings › Keyboard & clipboard.
+screen is Ctrl+Cmd+F, hidden files are Cmd+Shift+., and Option types special
+characters unless *Option is the Meta key* is on in Settings › Keyboard & clipboard.
 
 | Keys | Action |
 |---|---|

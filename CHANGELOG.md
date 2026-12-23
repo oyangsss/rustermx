@@ -6,6 +6,8 @@ All notable changes to RustermX are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-23
+
 ### Added
 - **macOS**: a disk image for Apple Silicon and Intel (macOS 11 or newer), with
   Cmd shortcuts, passwords in the Keychain and system notifications. Not

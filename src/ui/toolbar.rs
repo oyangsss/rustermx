@@ -103,7 +103,7 @@ fn new_split_button(ui: &mut egui::Ui, app: &mut RustermXApp) {
                 })
                 .min_size(egui::vec2(0.0, size::ICON_BUTTON)),
         )
-        .on_hover_text("New SSH session (Ctrl+N)");
+        .on_hover_text(super::keys::shown("New SSH session (Ctrl+N)"));
         if main.clicked() {
             app.actions.push(Action::NewSession {
                 protocol: Protocol::Ssh,
@@ -175,14 +175,16 @@ fn palette_button(ui: &mut egui::Ui, app: &mut RustermXApp) {
         p.text(
             egui::pos2(rect.right() - 8.0, rect.center().y),
             egui::Align2::RIGHT_CENTER,
-            "Ctrl+K",
+            super::keys::shown("Ctrl+K"),
             super::style::font_meta(ui),
             t.text_muted,
         );
     }
     if resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Command palette (Ctrl+K or Ctrl+Shift+P)")
+        .on_hover_text(super::keys::shown(
+            "Command palette (Ctrl+K or Ctrl+Shift+P)",
+        ))
         .clicked()
     {
         app.actions.push(Action::OpenTabSwitcher);

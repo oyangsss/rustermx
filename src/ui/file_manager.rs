@@ -1709,11 +1709,14 @@ fn pane_ui(
                     _ => {}
                 }
                 let (eye, tip) = if pane.show_hidden {
-                    (Icon::Eye, "Hidden files shown (Ctrl+H)")
+                    (Icon::Eye, format!("Hidden files shown ({HIDDEN_KEYS})"))
                 } else {
-                    (Icon::EyeOff, "Hidden files not shown (Ctrl+H)")
+                    (
+                        Icon::EyeOff,
+                        format!("Hidden files not shown ({HIDDEN_KEYS})"),
+                    )
                 };
-                if icons::toggle_button(ui, chrome, eye, tip, pane.show_hidden).clicked() {
+                if icons::toggle_button(ui, chrome, eye, &tip, pane.show_hidden).clicked() {
                     cmds.push(Cmd::ToggleHidden(side));
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -2317,11 +2320,20 @@ fn keyboard(ui: &mut Ui, pane: &mut Pane, side: Side, cmds: &mut Vec<Cmd>) {
                     .map(|&i| pane.entries[i].name.clone())
                     .collect();
             }
-            Key::H if mods.command => cmds.push(Cmd::ToggleHidden(side)),
+            // Cmd+H hides the whole program on macOS; this is the Finder's key.
+            Key::Period if mods.mac_cmd && mods.shift => cmds.push(Cmd::ToggleHidden(side)),
+            Key::H if mods.command && !mods.mac_cmd => cmds.push(Cmd::ToggleHidden(side)),
             _ => {}
         }
     }
 }
+
+/// Shows or hides hidden files.
+const HIDDEN_KEYS: &str = if cfg!(target_os = "macos") {
+    "Cmd+Shift+."
+} else {
+    "Ctrl+H"
+};
 
 /// The folder path as clickable segments; click the empty space (or press
 /// Ctrl+L while the pane has focus) to type a path instead.
