@@ -236,6 +236,11 @@ pub fn screen_text(term: &SharedTerm) -> String {
     out
 }
 
+/// Undoes what a program that lost its connection left switched on: full
+/// screen, mouse reports, bracketed paste, colours, a hidden cursor.
+pub const RESET_MODES: &[u8] = b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\
+\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\x1b[?25h\x1b[?7h\x1b7\x1b[r\x1b8\x1b(B\x0f\x1b[0m";
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -87,12 +87,89 @@ async fn run(
         }
         Err(e) => {
             tracing::info!("ssh session to {target} ended: {e:#}");
+            if is_interruption(&e) {
+                events.send(ConnEvent::Interrupted);
+            }
             ConnState::Closed {
                 error: Some(format!("{e:#}")),
             }
         }
     };
     events.state(state);
+}
+
+// ----- interruptions ----------------------------------------------------------
+
+/// A failure of the network rather than an answer of the server: trying
+/// again can help. Shows only its message.
+#[derive(Debug)]
+struct Interruption(String);
+
+impl std::fmt::Display for Interruption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Interruption {}
+
+fn interruption(message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(Interruption(message.into()))
+}
+
+fn is_interruption(e: &anyhow::Error) -> bool {
+    use std::io::ErrorKind as K;
+    let network = |e: &std::io::Error| {
+        matches!(
+            e.kind(),
+            K::ConnectionRefused
+                | K::ConnectionReset
+                | K::ConnectionAborted
+                | K::HostUnreachable
+                | K::NetworkUnreachable
+                | K::NetworkDown
+                | K::NotConnected
+                | K::BrokenPipe
+                | K::TimedOut
+                | K::UnexpectedEof
+        )
+    };
+    e.chain().any(|c| {
+        c.is::<Interruption>()
+            || c.downcast_ref::<std::io::Error>().is_some_and(network)
+            || matches!(c.downcast_ref::<russh::Error>(), Some(russh::Error::IO(e)) if network(e))
+    })
+}
+
+/// How often to look whether the computer has slept.
+const SLEEP_CHECK: Duration = Duration::from_secs(5);
+/// How long the server may take to answer after that.
+const WAKE_ANSWER: Duration = Duration::from_secs(10);
+
+/// More time passed than the check itself takes: the computer was asleep.
+fn has_slept(passed: Duration) -> bool {
+    passed > SLEEP_CHECK + Duration::from_secs(15)
+}
+
+/// Ends when the server no longer answers after the computer woke up. (The
+/// keepalive finds a dead connection too, but takes minutes.)
+async fn lost_in_sleep(handle: &Handle<ClientHandler>) {
+    // The wall clock, because a monotonic one may stop during sleep.
+    let mut last = std::time::SystemTime::now();
+    loop {
+        tokio::time::sleep(SLEEP_CHECK).await;
+        let now = std::time::SystemTime::now();
+        let passed = now.duration_since(last).unwrap_or_default();
+        last = now;
+        if has_slept(passed)
+            && !matches!(
+                tokio::time::timeout(WAKE_ANSWER, handle.send_ping()).await,
+                Ok(Ok(()))
+            )
+        {
+            return;
+        }
+    }
 }
 
 // ----- prompts ----------------------------------------------------------------
@@ -171,7 +248,10 @@ async fn timed<T>(
                 if !p.prompting.load(Ordering::SeqCst) {
                     waited += tick;
                     if waited >= limit {
-                        bail!("timed out after {} s", limit.as_secs());
+                        return Err(interruption(format!(
+                            "timed out after {} s",
+                            limit.as_secs()
+                        )));
                     }
                 }
             }
@@ -345,11 +425,10 @@ async fn establish(
             )
             .await?
             .map_err(|e| {
-                anyhow!(
+                interruption(format!(
                     "the jump host could not reach {}:{}: {e}",
-                    cfg.host,
-                    cfg.port
-                )
+                    cfg.host, cfg.port
+                ))
             })?;
             let (stream, waiting) = Buffered::new(channel.into_stream());
             backlog = waiting;
@@ -382,8 +461,18 @@ async fn establish(
                     Err(_) => slot.rejected(&params.secrets),
                 }
             }
-            let tcp =
-                reached.with_context(|| format!("could not reach {}:{}", cfg.host, cfg.port))?;
+            let tcp = reached.map_err(|e| {
+                let direct = cfg.proxy.kind == ProxyKind::None;
+                let e = anyhow::Error::new(e)
+                    .context(format!("could not reach {}:{}", cfg.host, cfg.port));
+                // With a proxy it may be an answer, such as a wrong password;
+                // `is_interruption` tells by the kind of error.
+                if direct {
+                    interruption(format!("{e:#}"))
+                } else {
+                    e
+                }
+            })?;
             let (stream, waiting) = Buffered::new(tcp);
             backlog = waiting;
             timed(
@@ -416,7 +505,10 @@ async fn establish(
                     Some(Refusal::Declined) => {
                         anyhow!("host key not trusted; connection cancelled")
                     }
-                    None => anyhow!("SSH handshake with {}:{} failed: {e}", cfg.host, cfg.port),
+                    None => interruption(format!(
+                        "SSH handshake with {}:{} failed: {e}",
+                        cfg.host, cfg.port
+                    )),
                 });
             }
         };
@@ -869,8 +961,11 @@ async fn sftp_only(
     events.send(ConnEvent::Sftp(Ok(crate::sftp::Remote::Sftp(sftp))));
     events.state(ConnState::Connected);
     let mut check = tokio::time::interval(Duration::from_secs(1));
+    let asleep = lost_in_sleep(handle);
+    tokio::pin!(asleep);
     loop {
         tokio::select! {
+            _ = &mut asleep => return Err(interruption("connection lost")),
             cmd = rx.recv() => match cmd {
                 Some(ConnCommand::OpenSftp) => send_sftp(handle, events).await,
                 Some(ConnCommand::Input(_) | ConnCommand::Paste(_) | ConnCommand::Resize(_)) => {}
@@ -883,7 +978,7 @@ async fn sftp_only(
             },
             _ = check.tick() => {
                 if handle.is_closed() {
-                    bail!("connection lost");
+                    return Err(interruption("connection lost"));
                 }
             }
         }
@@ -987,6 +1082,8 @@ async fn session(
     let mut can_write = true;
     let mut writing = tokio::spawn(write_input(writer, backlog, input_rx, events.clone()));
 
+    let asleep = lost_in_sleep(handle);
+    tokio::pin!(asleep);
     let mut feeder = Feeder::default();
     let mut closed_by_server = false;
     let mut exit_status = None;
@@ -1025,6 +1122,7 @@ async fn session(
                     return Ok(());
                 }
             },
+            _ = &mut asleep => break,
             // Writing failed: the connection is going away. What the server
             // still sent (an exit status, say) is read before ending.
             _ = &mut writing, if can_write => can_write = false,
@@ -1045,13 +1143,29 @@ async fn session(
         }
         Ok(())
     } else {
-        bail!("connection lost")
+        Err(interruption("connection lost"))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_network_failures_are_interruptions() {
+        let io = |k| anyhow::Error::new(std::io::Error::from(k)).context("could not reach x");
+        assert!(is_interruption(&io(std::io::ErrorKind::ConnectionReset)));
+        assert!(is_interruption(&interruption("lost").context("outer")));
+        // A missing key file, a refused login.
+        assert!(!is_interruption(&io(std::io::ErrorKind::NotFound)));
+        assert!(!is_interruption(&anyhow!("the server refused the login")));
+    }
+
+    #[test]
+    fn sleep_is_told_from_a_late_timer() {
+        assert!(!has_slept(SLEEP_CHECK + Duration::from_secs(3)));
+        assert!(has_slept(Duration::from_secs(600)));
+    }
 
     #[test]
     fn quoting_keeps_tilde_expansion() {

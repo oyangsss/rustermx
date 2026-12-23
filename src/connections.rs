@@ -8,12 +8,13 @@ use crate::core::event::Level;
 use crate::core::session::{Protocol, SessionConfig};
 use crate::core::workspace::TabKind;
 use crate::ssh::client::{self, SshParams};
-use crate::terminal::emulator::Feeder;
+use crate::terminal::emulator::{Feeder, RESET_MODES};
 use crate::terminal::local;
 use crate::terminal::session::{ConnState, TerminalSession};
 use crate::ui::file_manager::FileManager;
 use crate::ui::tokens::Status;
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Longest jump-host chain followed.
@@ -162,6 +163,9 @@ impl NexTermApp {
         if !self.within_session_limit(tab_id) {
             return;
         }
+        if let Some(t) = self.terminals.get_mut(&tab_id) {
+            t.stop_retrying();
+        }
         match tab.kind {
             TabKind::LocalShell => self.start_local(tab_id),
             TabKind::Session(id) => {
@@ -270,6 +274,13 @@ impl NexTermApp {
             Err(e) => {
                 self.toasts
                     .push(Level::Error, format!("Cannot connect: {e}"));
+                if let Some(t) = self
+                    .terminals
+                    .get_mut(&tab_id)
+                    .filter(|t| t.retry.is_some())
+                {
+                    t.disconnect();
+                }
                 return;
             }
         };
@@ -284,8 +295,11 @@ impl NexTermApp {
                 .get_mut(&tab_id)
                 .expect("terminal present (checked above)")
         };
-        if !fresh {
+        // An attempt made by NexTerm itself.
+        let attempt = sess.retry.as_ref().map(|r| r.attempt);
+        if !fresh && attempt.unwrap_or(1) == 1 {
             let mut feeder = Feeder::default();
+            feeder.feed(&sess.term, RESET_MODES);
             feeder.feed(&sess.term, b"\r\n\x1b[2m--- reconnecting ---\x1b[0m\r\n");
         }
         if let Ok(mut c) = sess.secrets.lock() {
@@ -310,10 +324,61 @@ impl NexTermApp {
         );
         sess.attach_ssh(tx);
         sess.sftp_pending = open_sftp;
+        if attempt.is_some() {
+            return;
+        }
         sess.focus_requested = true;
         self.sessions.mark_connected(id);
         self.state.push_recent(id);
         self.mark_state_dirty();
+    }
+
+    /// Starts the attempts that are due. While NexTerm is locked, or a saved
+    /// password is in the locked vault, they wait: the first one is made
+    /// right after unlocking.
+    fn retry_connections(&mut self) {
+        let now = Instant::now();
+        let waiting: Vec<(u64, Instant)> = self
+            .terminals
+            .iter()
+            .filter_map(|(id, t)| Some((*id, t.retry.as_ref()?.due?)))
+            .collect();
+        for (tab_id, due) in waiting {
+            let session = self
+                .workspace
+                .tabs()
+                .iter()
+                .find(|t| t.id == tab_id)
+                .and_then(|t| match t.kind {
+                    TabKind::Session(id) => self.sessions.get(id),
+                    _ => None,
+                })
+                .map(|s| (s.id, s.protocol == Protocol::Ssh));
+            let paused =
+                self.view.lock.locked || session.is_some_and(|(id, _)| self.needs_vault_unlock(id));
+            let Some(t) = self.terminals.get_mut(&tab_id) else {
+                continue;
+            };
+            let Some((id, shell)) = session else {
+                // The saved session was deleted.
+                t.disconnect();
+                continue;
+            };
+            if paused {
+                t.state = ConnState::Connecting("Reconnecting after unlock".into());
+            } else if now < due {
+                let left = due - now;
+                let secs = left.as_secs() + 1;
+                t.state = ConnState::Connecting(format!("Reconnecting in {secs} s"));
+                self.egui_ctx
+                    .request_repaint_after(left.min(Duration::from_millis(250)));
+            } else {
+                if let Some(r) = &mut t.retry {
+                    r.due = None;
+                }
+                self.start_ssh(tab_id, id, shell);
+            }
+        }
     }
 
     pub fn disconnect_tab(&mut self, tab_id: u64) {
@@ -348,6 +413,8 @@ impl NexTermApp {
 
     /// Drains connection and terminal events. Runs every frame.
     pub fn poll_terminals(&mut self) {
+        self.retry_connections();
+        let auto = self.settings.ssh.auto_reconnect;
         let active = self.workspace.active().map(|t| t.id);
         let mut notices = Vec::new();
         let mut credentials = Vec::new();
@@ -361,6 +428,19 @@ impl NexTermApp {
                 let mut text = banner.replace("\r\n", "\n").replace('\n', "\r\n");
                 text.push_str("\r\n");
                 Feeder::default().feed(&sess.term, text.as_bytes());
+            }
+            if let (Some(before), ConnState::Closed { error: Some(e) }) =
+                (out.interrupted, sess.state.clone())
+            {
+                if auto {
+                    if before == 0 && Some(*tab_id) != active {
+                        notices.push(format!("A background session is reconnecting: {e}"));
+                    }
+                    sess.schedule_retry(before, e);
+                    self.egui_ctx.request_repaint();
+                } else {
+                    sess.stop_retrying();
+                }
             }
             if out.state_changed && Some(*tab_id) != active {
                 if let ConnState::Closed { error: Some(e) } = &sess.state {

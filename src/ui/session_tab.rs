@@ -241,6 +241,7 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
     };
     let state = term.state.clone();
     let mismatch = term.mismatch.clone();
+    let retry = term.retry.clone();
     let title = term.title.clone();
     let size = term.size;
     let can_log = term.can_log();
@@ -402,6 +403,39 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                             .color(chrome.text_secondary),
                         );
                     }
+                });
+            });
+    } else if let (Some(r), ConnState::Connecting(step)) = (&retry, &state) {
+        egui::Frame::NONE
+            .fill(chrome.bg_panel)
+            .inner_margin(egui::Margin::symmetric(14, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    icons::show(ui, Icon::Alert, chrome.warn);
+                    ui.label(RichText::new("Connection lost.").color(chrome.warn))
+                        .on_hover_text(&r.error);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::button(ui, "Stop")
+                            .on_hover_text("Do not try again")
+                            .clicked()
+                        {
+                            app.actions.push(Action::Disconnect(tab.id));
+                        }
+                        // Always there, so the buttons do not jump.
+                        let waiting = r.due.is_some();
+                        let now = egui::Button::new("Reconnect now");
+                        if widgets::add_button_enabled(ui, waiting, now).clicked() {
+                            app.actions.push(Action::Connect(tab.id));
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let text = format!("{step} (attempt {})", r.attempt);
+                            ui.add(
+                                egui::Label::new(RichText::new(text).color(chrome.text_secondary))
+                                    .truncate(),
+                            );
+                        });
+                    });
                 });
             });
     } else if let ConnState::Closed { error } = &state {

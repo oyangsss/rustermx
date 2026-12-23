@@ -102,7 +102,7 @@ impl Driver {
         for sess in self.app.terminals.values_mut() {
             while let Some(p) = sess.prompts.pop_front() {
                 let a = match &p.kind {
-                    PromptKind::HostKey { .. } => PromptAnswer::TrustOnce,
+                    PromptKind::HostKey { .. } => PromptAnswer::TrustAndSave,
                     PromptKind::Secret { .. } => {
                         PromptAnswer::Values(vec![Zeroizing::new("secret".to_string())])
                     }

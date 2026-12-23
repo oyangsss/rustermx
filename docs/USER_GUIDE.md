@@ -136,6 +136,12 @@ key and reconnect** in the tab.
   default), the step and which inputs zoom are set there too. Zooming never
   reconnects: the remote program is told the new size, and scrollback is kept.
 
+* **Lost connections:** when the network drops an SSH or SFTP tab, it connects
+  again by itself. *Stop* in the bar above the terminal ends the attempts;
+  Settings › SSH › *Reconnect automatically* turns them off. The server starts
+  a new shell, so run long jobs in `tmux` or `screen`; with `tmux new -A -s main`
+  as the session's start-up command you return to where you were.
+
 ### Tabs, hidden tabs and split view
 
 * **New tab** (**+**, Ctrl+Shift+T) opens an empty page. From there choose a

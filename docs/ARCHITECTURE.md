@@ -127,6 +127,11 @@ UI thread ──ConnCommand (unbounded mpsc)──▶ SSH task (one per terminal
   Connect timeouts pause while a prompt is open.
 * **Generations.** Each connection attempt gets a generation number; events of an
   older attempt are dropped, so a late "closed" cannot clobber a reconnect.
+* **Automatic reconnect** (`terminal::reconnect`). The SSH task marks failures of
+  the network (`ConnEvent::Interrupted`) before it reports the end; only those
+  are retried, by `retry_connections` in the frame loop. A waiting tab counts as
+  connecting. The task also compares wall-clock time to notice that the computer
+  slept, and then pings the server.
 * **Local shell** uses alacritty_terminal's own PTY layer (ConPTY on Windows,
   openpty on Linux) and event loop thread.
 

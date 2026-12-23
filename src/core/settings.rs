@@ -372,6 +372,8 @@ impl ZoomSettings {
 pub struct SshSettings {
     pub connect_timeout_secs: u32,
     pub keepalive_secs: u32,
+    /// Connect again when the network dropped a connection.
+    pub auto_reconnect: bool,
     pub default_port: u16,
     pub default_auth: AuthMethod,
     pub host_key_policy: HostKeyPolicy,
@@ -383,6 +385,7 @@ impl Default for SshSettings {
         Self {
             connect_timeout_secs: 15,
             keepalive_secs: 30,
+            auto_reconnect: true,
             default_port: 22,
             default_auth: AuthMethod::Password,
             host_key_policy: HostKeyPolicy::Ask,

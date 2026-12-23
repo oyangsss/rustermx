@@ -8,5 +8,6 @@ pub mod links;
 pub mod local;
 pub mod logging;
 pub mod paste;
+pub mod reconnect;
 pub mod search;
 pub mod session;

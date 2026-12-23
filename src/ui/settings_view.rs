@@ -534,6 +534,13 @@ fn ssh(ui: &mut Ui, app: &mut NexTermApp) {
                 .suffix(" s"),
         );
         ui.end_row();
+        ui.label("Lost connections");
+        ui.checkbox(&mut s.auto_reconnect, "Reconnect automatically")
+            .on_hover_text(
+                "When the network drops a connection. The server starts a new shell; use tmux or \
+                 screen to keep programs running.",
+            );
+        ui.end_row();
         ui.label("Unknown host keys");
         enum_combo(
             ui,

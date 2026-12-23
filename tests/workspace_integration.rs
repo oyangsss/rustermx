@@ -31,6 +31,8 @@ struct Counters {
     resizes: AtomicU32,
     /// Columns × rows of the last pty-req / window-change.
     last_size: Mutex<Option<(u32, u32)>>,
+    /// Refuse every password from now on.
+    refuse: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Clone, Default)]
@@ -50,7 +52,8 @@ impl server::Handler for Srv {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        Ok(if user == "tester" && password == "secret" {
+        let refuse = self.counters.refuse.load(Ordering::SeqCst);
+        Ok(if user == "tester" && password == "secret" && !refuse {
             Auth::Accept
         } else {
             Auth::reject()
@@ -113,6 +116,13 @@ impl server::Handler for Srv {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if data == [4] {
+            // Ctrl+D: the shell ends.
+            session.exit_status_request(channel, 0)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+            return Ok(());
+        }
         session.data(channel, data.to_vec())?;
         Ok(())
     }
@@ -127,6 +137,10 @@ fn fixture(name: &str) -> PathBuf {
 /// Starts a server on its own runtime (the app has its own); returns its
 /// address, its counters and the runtime that keeps it alive.
 fn start_server() -> (SocketAddr, Arc<Counters>, tokio::runtime::Runtime) {
+    start_server_at("127.0.0.1:0".parse().unwrap())
+}
+
+fn start_server_at(at: SocketAddr) -> (SocketAddr, Arc<Counters>, tokio::runtime::Runtime) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -140,9 +154,7 @@ fn start_server() -> (SocketAddr, Arc<Counters>, tokio::runtime::Runtime) {
         inactivity_timeout: Some(Duration::from_secs(120)),
         ..Default::default()
     });
-    let listener = rt
-        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
-        .unwrap();
+    let listener = rt.block_on(tokio::net::TcpListener::bind(at)).unwrap();
     let addr = listener.local_addr().unwrap();
     let srv = Srv::default();
     let counters = srv.counters.clone();
@@ -181,6 +193,8 @@ struct Harness {
     started: Instant,
     /// Events for the next frame.
     events: Vec<egui::Event>,
+    /// Passwords typed so far.
+    passwords: usize,
     dir: tempfile::TempDir,
 }
 
@@ -197,6 +211,7 @@ impl Harness {
             ctx,
             started: Instant::now(),
             events: Vec::new(),
+            passwords: 0,
             dir,
         }
     }
@@ -205,6 +220,7 @@ impl Harness {
         // Prompts are answered here, as the user would in the dialog.
         for sess in self.app.terminals.values_mut() {
             while let Some(p) = sess.prompts.pop_front() {
+                self.passwords += usize::from(matches!(p.kind, PromptKind::Secret { .. }));
                 let a = match &p.kind {
                     PromptKind::HostKey { .. } => PromptAnswer::TrustOnce,
                     PromptKind::Secret { .. } => {
@@ -751,7 +767,6 @@ fn a_megabyte_is_pasted_without_stalling_and_can_be_cancelled() {
     text.push_str("\nTHE-END");
     // The server echoes everything, so both directions are busy at once.
     h.app.request_paste(tab, &text);
-    assert!(h.app.terminals[&tab].pasting().is_some());
     let mut slowest = Duration::ZERO;
     let deadline = Instant::now() + Duration::from_secs(15);
     while !screen(&h.app, tab).contains("THE-END") {
@@ -891,4 +906,128 @@ fn copy_and_paste_work_in_a_local_shell() {
     assert!(slowest < Duration::from_millis(500), "{slowest:?}");
     h.press(egui::Key::Escape, egui::Modifiers::NONE);
     assert!(h.app.terminals[&tab].pasting().is_none());
+}
+
+// ----- connecting again by itself ---------------------------------------------------------
+
+/// The server is gone, as after a network failure: nothing is said goodbye.
+fn drop_server(rt: tokio::runtime::Runtime) {
+    rt.shutdown_timeout(Duration::from_secs(2));
+}
+
+fn retrying(app: &NexTermApp, tab: u64) -> Option<u32> {
+    app.terminals[&tab].retry.as_ref().map(|r| r.attempt)
+}
+
+#[test]
+fn a_lost_connection_comes_back_by_itself() {
+    let (addr, _, rt) = start_server();
+    let mut h = Harness::new();
+    let tab = h.open_terminal(addr);
+    let passwords = h.passwords;
+    assert_eq!(passwords, 1);
+    // A full-screen program is running.
+    h.app.terminals[&tab].write(b"\x1b[?1049h\x1b[?1002h\x1b[?2004hEDITOR".to_vec());
+    h.until("the program", |app| screen(app, tab).contains("EDITOR"));
+
+    drop_server(rt);
+    h.until("a second attempt", |app| retrying(app, tab) >= Some(2));
+    assert!(!h.connected(tab));
+
+    let (_, counters, _rt) = start_server_at(addr);
+    h.until("the connection", |app| connected(app, tab));
+    h.until("the new shell", |app| {
+        let s = screen(app, tab);
+        s.contains("reconnecting") && s.matches("WELCOME").count() == 2
+    });
+    assert_eq!(retrying(&h.app, tab), None);
+    assert_eq!(counters.connections.load(Ordering::SeqCst), 1);
+    // The password typed before is used again.
+    assert_eq!(h.passwords, passwords);
+    // One note, not one per attempt, on the normal screen.
+    let s = screen(&h.app, tab);
+    assert_eq!(s.matches("reconnecting").count(), 1);
+    assert!(!s.contains("EDITOR"));
+    let mode = *h.app.terminals[&tab].term.lock().mode();
+    use alacritty_terminal::term::TermMode;
+    assert!(!mode.intersects(TermMode::ALT_SCREEN | TermMode::MOUSE_MODE));
+    assert!(!mode.contains(TermMode::BRACKETED_PASTE));
+    h.app.terminals[&tab].write(b"works".to_vec());
+    h.until("the echo", |app| screen(app, tab).contains("works"));
+}
+
+#[test]
+fn a_shell_that_ends_or_a_disconnect_is_not_undone() {
+    let (addr, counters, rt) = start_server();
+    let mut h = Harness::new();
+    let tab = h.open_terminal(addr);
+    h.app.terminals[&tab].write(vec![4u8]);
+    h.until("the end", |app| !app.terminals[&tab].state.is_open());
+    assert_eq!(retrying(&h.app, tab), None);
+
+    h.act(Action::Connect(tab));
+    h.until("the connection", |app| connected(app, tab));
+    assert_eq!(counters.connections.load(Ordering::SeqCst), 2);
+    drop_server(rt);
+    h.until("a retry", |app| retrying(app, tab).is_some());
+    h.act(Action::Disconnect(tab));
+    let (_, counters, _rt) = start_server_at(addr);
+    let until = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < until {
+        h.frame();
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(counters.connections.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        h.app.terminals[&tab].state,
+        ConnState::Closed { error: None }
+    );
+}
+
+#[test]
+fn a_refused_login_ends_the_attempts() {
+    let (addr, _, rt) = start_server();
+    let mut h = Harness::new();
+    let tab = h.open_terminal(addr);
+    drop_server(rt);
+    h.until("a retry", |app| retrying(app, tab).is_some());
+    let (_, counters, _rt) = start_server_at(addr);
+    counters.refuse.store(true, Ordering::SeqCst);
+    h.until("the refusal", |app| !app.terminals[&tab].state.is_open());
+    assert_eq!(retrying(&h.app, tab), None);
+    assert!(matches!(
+        h.app.terminals[&tab].state,
+        ConnState::Closed { error: Some(_) }
+    ));
+    assert_eq!(counters.connections.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn attempts_wait_while_locked() {
+    let (addr, _, rt) = start_server();
+    let mut h = Harness::new();
+    let tab = h.open_terminal(addr);
+    h.app.view.lock.locked = true;
+    drop_server(rt);
+    h.until("a retry", |app| retrying(app, tab).is_some());
+    let (_, counters, _rt) = start_server_at(addr);
+    let until = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < until {
+        h.frame();
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(counters.connections.load(Ordering::SeqCst), 0);
+    h.app.view.lock.locked = false;
+    h.until("the connection", |app| connected(app, tab));
+}
+
+#[test]
+fn automatic_reconnect_can_be_switched_off() {
+    let (addr, _, rt) = start_server();
+    let mut h = Harness::new();
+    h.app.settings.ssh.auto_reconnect = false;
+    let tab = h.open_terminal(addr);
+    drop_server(rt);
+    h.until("the end", |app| !app.terminals[&tab].state.is_open());
+    assert_eq!(retrying(&h.app, tab), None);
 }

@@ -6,6 +6,29 @@ All notable changes to NexTerm are listed here. The format follows
 
 ## [Unreleased]
 
+### Automatic reconnect
+
+Screenshot: `docs/screenshots/reconnect/`.
+
+#### Added
+- **SSH and SFTP tabs connect again by themselves** when the network drops
+  them: after 1, 2, 5, 10, 20 and 30 s, then once a minute. A bar shows the
+  next attempt, with *Reconnect now* and *Stop*. The output so far stays, and
+  what a full-screen program left switched on (its screen, mouse reports) is
+  undone.
+- Only network failures are retried. A shell that ended, *Disconnect*, a
+  refused login and a changed host key are not. While NexTerm is locked the
+  attempts wait, and start right after unlocking.
+- After the computer slept, the server is asked for a sign of life at once,
+  so a dead connection is noticed in seconds instead of minutes.
+- Settings › SSH › *Reconnect automatically* (on by default).
+
+#### Known limits
+- The server starts a new shell: programs that were running there end unless
+  they run in tmux or screen. The session's start-up command runs again.
+- A host key accepted with *Trust once* is asked about again.
+- FTP tabs and interrupted file transfers are not restarted by this.
+
 ### Phase 8 (continued): Clipboard, stability, motion
 
 Screenshots and a recording are in `docs/screenshots/clipboard-motion/`.

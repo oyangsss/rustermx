@@ -6,6 +6,7 @@
 
 use super::emulator::{new_term, GridSize, Listener, SharedTerm, TermEvent, Writer};
 use super::paste::{Paste, Progress};
+use super::reconnect::{self, Retry};
 use alacritty_terminal::event_loop::{EventLoopSender, Msg};
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
@@ -119,6 +120,8 @@ pub type Sftp = Arc<russh_sftp::client::SftpSession>;
 
 pub enum ConnEvent {
     State(ConnState),
+    /// The connection failed because of the network (sent before the state).
+    Interrupted,
     /// Remote file access opened (SFTP subsystem or FTP login), or failed.
     Sftp(Result<crate::sftp::Remote, String>),
     Prompt(PendingPrompt),
@@ -203,6 +206,8 @@ enum Backend {
 /// surface (toasts, tab titles, clipboard).
 #[derive(Debug, Default)]
 pub struct PollOutcome {
+    /// The network dropped the connection; the attempts before this one.
+    pub interrupted: Option<u32>,
     pub state_changed: bool,
     pub clipboard: Vec<String>,
     pub bell: bool,
@@ -231,6 +236,11 @@ pub struct TerminalSession {
     pub mismatch: Option<HostKeyMismatch>,
     pub banner: Option<String>,
     pub connected_at: Option<Instant>,
+    /// Connecting again by itself: the attempt waiting or running.
+    pub retry: Option<Retry>,
+    /// Attempts the current connection took.
+    attempts: u32,
+    interrupted: bool,
     pub secrets: Secrets,
     /// Set to give the terminal keyboard focus on its next frame.
     pub focus_requested: bool,
@@ -294,6 +304,9 @@ impl TerminalSession {
             mismatch: None,
             banner: None,
             connected_at: None,
+            retry: None,
+            attempts: 0,
+            interrupted: false,
             secrets: Arc::default(),
             focus_requested: true,
             sftp: None,
@@ -326,6 +339,7 @@ impl TerminalSession {
         self.close_backend();
         self.generation += 1;
         self.mismatch = None;
+        self.interrupted = false;
         self.state = ConnState::Connecting("Connecting…".into());
         ConnSender {
             tx: self.conn_tx.clone(),
@@ -521,9 +535,37 @@ impl TerminalSession {
     /// Closes the connection; the terminal content stays visible.
     pub fn disconnect(&mut self) {
         self.close_backend();
+        self.stop_retrying();
         if self.state.is_open() {
             self.state = ConnState::Closed { error: None };
         }
+    }
+
+    /// If the connection that now ends in `closed` should be tried again: the
+    /// attempts to count so far. A first connection that fails is not
+    /// repeated; the user is there and sees why.
+    fn attempts_before(&self, closed: &ConnState) -> Option<u32> {
+        if !self.interrupted || *closed == (ConnState::Closed { error: None }) {
+            return None;
+        }
+        if self.state == ConnState::Connected {
+            let lasted = self.connected_at.map(|t| t.elapsed()).unwrap_or_default();
+            return Some(reconnect::carried_over(self.attempts, lasted));
+        }
+        self.retry.as_ref().map(|r| r.attempt)
+    }
+
+    /// Forgets the attempts so far (the user connects or gives up).
+    pub fn stop_retrying(&mut self) {
+        self.retry = None;
+        self.attempts = 0;
+    }
+
+    /// Plans another attempt after the network dropped the connection (or
+    /// the last attempt). Shows as connecting, so Disconnect stops it.
+    pub fn schedule_retry(&mut self, previous: u32, error: String) {
+        self.retry = Some(Retry::after(previous, error, Instant::now()));
+        self.state = ConnState::Connecting("Connection lost".into());
     }
 
     /// Processes pending events. Called once per frame by the UI.
@@ -543,11 +585,17 @@ impl TerminalSession {
                 continue;
             }
             match ev {
+                ConnEvent::Interrupted => self.interrupted = true,
                 ConnEvent::State(s) => {
                     if s == ConnState::Connected {
                         self.connected_at = Some(Instant::now());
+                        self.attempts = self.retry.take().map_or(0, |r| r.attempt);
                     }
                     if !s.is_open() {
+                        out.interrupted = self.attempts_before(&s);
+                        if out.interrupted.is_none() {
+                            self.stop_retrying();
+                        }
                         self.prompts.clear();
                         self.sftp = None;
                         self.sftp_pending = false;
