@@ -478,6 +478,25 @@ fn terminal(ui: &mut Ui, app: &mut NexTermApp) {
             ui.checkbox(&mut t.gutter_line_numbers, "Line numbers");
         });
         ui.end_row();
+        ui.label("Finished commands");
+        ui.vertical(|ui| {
+            ui.checkbox(&mut t.notify_finished, "Notify when a long command ends")
+                .on_hover_text(
+                    "When its terminal is not in view. A command counts as ended when the \
+                     prompt is back; programs inside tmux or screen are not followed.",
+                );
+            ui.add_enabled_ui(t.notify_finished, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("If it ran at least");
+                    ui.add(
+                        egui::DragValue::new(&mut t.notify_after_secs)
+                            .range(1..=86_400)
+                            .suffix(" s"),
+                    );
+                });
+            });
+        });
+        ui.end_row();
         ui.label("Encoding");
         ui.label("UTF-8");
         ui.end_row();
@@ -732,6 +751,19 @@ fn sftp(ui: &mut Ui, app: &mut NexTermApp) {
         ui.end_row();
         ui.label("Concurrent transfers");
         ui.add(egui::Slider::new(&mut s.max_concurrent_transfers, 1..=16));
+        ui.end_row();
+        ui.label("Editor for server files");
+        path_picker(
+            ui,
+            &mut s.editor,
+            if cfg!(windows) {
+                "Notepad"
+            } else {
+                "The system's text editor"
+            },
+            PathTarget::Editor,
+            &mut app.actions,
+        );
         ui.end_row();
         ui.label("File panel position");
         enum_combo(

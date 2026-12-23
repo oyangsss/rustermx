@@ -306,6 +306,8 @@ impl NexTermApp {
             c.store = store;
         }
         let events = sess.begin_connection();
+        // The new connection starts these itself.
+        sess.set_forwards(chain.last().map_or(&[], |c| c.forwards.as_slice()));
         let params = SshParams {
             chain,
             known_hosts: params_base.0,
@@ -381,6 +383,25 @@ impl NexTermApp {
         }
     }
 
+    /// A saved session changed: its open connections take over the port
+    /// forwardings at once.
+    pub(crate) fn update_forwards(&mut self, id: Uuid) {
+        let Some(s) = self.sessions.get(id).filter(|s| s.protocol.is_ssh_based()) else {
+            return;
+        };
+        for tab in self.workspace.tabs() {
+            if tab.kind == TabKind::Session(id) {
+                if let Some(t) = self
+                    .terminals
+                    .get_mut(&tab.id)
+                    .filter(|t| t.state.is_open() && t.retry.is_none())
+                {
+                    t.set_forwards(&s.forwards);
+                }
+            }
+        }
+    }
+
     pub fn disconnect_tab(&mut self, tab_id: u64) {
         if let Some(t) = self.terminals.get_mut(&tab_id) {
             t.disconnect();
@@ -416,11 +437,25 @@ impl NexTermApp {
         self.retry_connections();
         let auto = self.settings.ssh.auto_reconnect;
         let active = self.workspace.active().map(|t| t.id);
+        let in_view = self.tabs_in_view();
+        let long = Duration::from_secs(self.settings.terminal.notify_after_secs.into());
+        let mut finished = Vec::new();
         let mut notices = Vec::new();
         let mut credentials = Vec::new();
         for (tab_id, sess) in self.terminals.iter_mut() {
             let out = sess.poll();
             credentials.extend(out.credentials);
+            if in_view.contains(tab_id) {
+                sess.unseen_result = false;
+            } else if let Some(d) = out.finished.filter(|d| *d >= long) {
+                if self.settings.terminal.notify_finished {
+                    sess.unseen_result = true;
+                    finished.push((*tab_id, d));
+                }
+            }
+            for (port, why) in out.forward_errors {
+                notices.push(format!("Port forwarding {port} did not start: {why}"));
+            }
             for text in out.clipboard {
                 self.clipboard.write(text);
             }
@@ -451,9 +486,64 @@ impl NexTermApp {
         for n in notices {
             self.toasts.push(Level::Warning, n);
         }
+        for (id, d) in finished {
+            self.command_finished(id, d);
+        }
         if !credentials.is_empty() {
             self.apply_credential_updates(credentials);
         }
+    }
+
+    /// Terminals the user can see right now: none while NexTerm is locked or
+    /// another window is in use.
+    fn tabs_in_view(&self) -> Vec<u64> {
+        let focused = self.egui_ctx.input(|i| {
+            i.viewport().focused.unwrap_or(true) && i.viewport().visible() != Some(false)
+        });
+        if !focused || self.view.lock.locked {
+            return Vec::new();
+        }
+        let split = self.workspace.split().filter(|s| !s.maximized);
+        self.workspace
+            .active_id()
+            .into_iter()
+            .chain(split.map(|s| s.other))
+            .collect()
+    }
+
+    /// A long command ended in a terminal that is not in view. The command
+    /// itself is not named: it may contain secrets, and notifications show
+    /// on locked screens.
+    fn command_finished(&mut self, tab_id: u64, took: Duration) {
+        let took = crate::terminal::finished::duration_text(took);
+        let label = self
+            .workspace
+            .tabs()
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| self.tab_label(t))
+            .unwrap_or_default();
+        if !self
+            .egui_ctx
+            .input(|i| i.viewport().focused.unwrap_or(true))
+        {
+            let body = if self.view.lock.locked {
+                format!("It ran for {took}.")
+            } else {
+                format!("{label}: it ran for {took}.")
+            };
+            crate::utils::notify::show(self.view.window, "Command finished".into(), body);
+            self.egui_ctx
+                .send_viewport_cmd(eframe::egui::ViewportCommand::RequestUserAttention(
+                    eframe::egui::UserAttentionType::Informational,
+                ));
+        }
+        self.toasts.push_with(
+            Level::Success,
+            format!("“{label}”: a command finished after {took}"),
+            None,
+            vec![crate::ui::toasts::ToastAction::ShowTab(tab_id)],
+        );
     }
 
     /// Drops terminals whose tab was closed (closing their connections).
@@ -474,6 +564,7 @@ impl NexTermApp {
         for id in gone {
             self.file_managers.remove(&id);
             self.transfers.cancel_tab(id);
+            self.stop_edits(self.edits.of_tab(id));
         }
     }
 
@@ -616,19 +707,24 @@ impl NexTermApp {
                 );
             }
         }
-        let queued = self
-            .transfers
-            .jobs
-            .iter()
-            .any(|j| j.state == crate::sftp::transfer::JobState::Queued);
-        if queued {
-            let limit = self.settings.sftp.max_concurrent_transfers as usize;
-            let terminals = &self.terminals;
-            self.transfers
-                .pump(limit, crate::ssh::runtime().handle(), |tab| {
-                    terminals.get(&tab).and_then(|t| t.sftp.clone())
-                });
+        let tabs = self.transfers.waiting_tabs();
+        if tabs.is_empty() {
+            return;
         }
+        for tab in tabs {
+            // After a reconnect with the file panel closed.
+            if let Some(t) = self.terminals.get_mut(&tab) {
+                if t.state == ConnState::Connected && t.sftp_error.is_none() {
+                    t.request_sftp();
+                }
+            }
+        }
+        let limit = self.settings.sftp.max_concurrent_transfers as usize;
+        let terminals = &self.terminals;
+        self.transfers
+            .pump(limit, crate::ssh::runtime().handle(), |tab| {
+                Self::file_access(terminals, tab)
+            });
     }
 }
 

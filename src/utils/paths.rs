@@ -55,6 +55,10 @@ impl AppPaths {
     pub fn known_hosts_file(&self) -> PathBuf {
         self.config_dir.join("known_hosts")
     }
+    /// Copies of server files that are being edited.
+    pub fn edits_dir(&self) -> PathBuf {
+        self.data_dir.join("edits")
+    }
     pub fn logs_dir(&self) -> PathBuf {
         self.data_dir.join("logs")
     }

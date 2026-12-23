@@ -8,11 +8,13 @@ pub mod command_palette;
 pub mod conn_prompt;
 pub mod diagnostics;
 pub mod dialogs;
+pub mod edits_view;
 pub mod file_manager;
 pub mod font_picker;
 pub mod fonts;
 pub mod icon;
 pub mod icons;
+pub mod key_dialog;
 pub mod keys;
 pub mod menu_bar;
 pub mod motion;
@@ -21,6 +23,7 @@ pub mod session_editor;
 pub mod session_tab;
 pub mod settings_view;
 pub mod sidebar;
+pub mod snippets_view;
 pub mod statusbar;
 pub mod style;
 pub mod tab_dialogs;
@@ -63,6 +66,8 @@ pub struct ViewState {
     pub capture_applied: Option<bool>,
     /// The Transfers window (status bar › Transfers).
     pub show_transfers: bool,
+    /// The "Edited files" window.
+    pub show_edits: bool,
     /// The window-decoration setting last sent to the window.
     pub decorations_applied: Option<bool>,
     pub gallery_selected: Option<String>,
@@ -102,6 +107,14 @@ pub struct ViewState {
     pub copied_flash: Option<(u64, std::time::Instant)>,
     /// A paste waiting for confirmation.
     pub paste_prompt: Option<clipboard_ops::PastePrompt>,
+    /// The main window, for notifications of the operating system.
+    pub window: Option<isize>,
+    /// Creating or installing an SSH key.
+    pub key_dialog: Option<key_dialog::KeyDialog>,
+    /// The snippets window (open when `Some`).
+    pub snippets: Option<snippets_view::Manager>,
+    /// Placeholder values of a snippet being asked for.
+    pub snippet_fill: Option<snippets_view::Fill>,
     /// Recording a shortcut in Settings › Keyboard.
     pub key_capture: clipboard_ops::KeyCapture,
     /// Opening and closing animations.

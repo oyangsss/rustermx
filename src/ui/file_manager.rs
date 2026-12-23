@@ -358,6 +358,8 @@ pub struct FmOutput {
     pub request_sftp: bool,
     /// "Open in terminal": change the terminal's directory to this path.
     pub cd_in_terminal: Option<String>,
+    /// "Edit": open this remote file in the local editor.
+    pub edit: Option<String>,
 }
 
 /// Commands collected while drawing a pane, applied afterwards.
@@ -378,6 +380,8 @@ enum Cmd {
     /// Rows dragged onto a folder row of the other pane.
     DropInto(DragPayload, Side, String),
     CdInTerminal(String),
+    /// Edit a remote file.
+    Edit(String),
     ShowInFolder(String),
     NewFolder(Side),
     Rename(Side, String),
@@ -414,6 +418,7 @@ pub struct FileManager {
     pending_drops: Vec<PathBuf>,
     /// "Open in terminal" was chosen; handed to the app by `show`.
     cd_request: Option<String>,
+    edit_request: Option<String>,
     message: Option<(String, bool, Instant)>,
     repaint: egui::Context,
 }
@@ -450,6 +455,7 @@ impl FileManager {
             queue_height: QUEUE_DEFAULT_H,
             pending_drops: Vec::new(),
             cd_request: None,
+            edit_request: None,
             message: None,
             repaint,
         }
@@ -1072,6 +1078,7 @@ impl FileManager {
         }
         self.dialog_ui(ui.ctx(), fc);
         out.cd_in_terminal = self.cd_request.take();
+        out.edit = self.edit_request.take();
         out
     }
 
@@ -1126,6 +1133,7 @@ impl FileManager {
                 }
             }
             Cmd::CdInTerminal(path) => self.cd_request = Some(path),
+            Cmd::Edit(path) => self.edit_request = Some(path),
             Cmd::ShowInFolder(path) => {
                 if let Err(e) = crate::utils::reveal::show_in_folder(Path::new(&path)) {
                     self.message = Some((
@@ -2092,6 +2100,19 @@ fn pane_ui(
                     cmds.push(Cmd::Open(side, vi));
                     ui.close();
                 }
+                if side == Side::Remote
+                    && !e.is_dir
+                    && one
+                    && widgets::add_button(
+                        ui,
+                        egui::Button::new((icons::atom(Icon::Pencil), "Edit")).shortcut_text("F4"),
+                    )
+                    .on_hover_text("Open in your editor; saving sends it back")
+                    .clicked()
+                {
+                    cmds.push(Cmd::Edit(pane.full_path(&e.name)));
+                    ui.close();
+                }
                 let (verb, icon) = match side {
                     Side::Local => ("Upload", Icon::Upload),
                     Side::Remote => ("Download", Icon::Download),
@@ -2275,6 +2296,13 @@ fn keyboard(ui: &mut Ui, pane: &mut Pane, side: Side, cmds: &mut Vec<Cmd>) {
             Key::F2 => {
                 if let [one] = pane.selection().as_slice() {
                     cmds.push(Cmd::Rename(side, one.clone()));
+                }
+            }
+            Key::F4 if side == Side::Remote => {
+                if let [one] = pane.selection().as_slice() {
+                    if pane.find(one).is_some_and(|e| !e.is_dir) {
+                        cmds.push(Cmd::Edit(pane.full_path(one)));
+                    }
                 }
             }
             Key::F7 => cmds.push(Cmd::NewFolder(side)),

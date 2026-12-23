@@ -183,6 +183,10 @@ pub struct TerminalSettings {
     pub gutter_timestamps: bool,
     /// Gutter left of the terminal with line numbers.
     pub gutter_line_numbers: bool,
+    /// Tell when a long command ended in a terminal that is not in view.
+    pub notify_finished: bool,
+    /// "Long" is at least this.
+    pub notify_after_secs: u32,
 }
 
 /// The bundled terminal font (JetBrains Mono, SIL OFL).
@@ -265,6 +269,8 @@ impl Default for TerminalSettings {
             zoom: ZoomSettings::default(),
             gutter_timestamps: false,
             gutter_line_numbers: false,
+            notify_finished: true,
+            notify_after_secs: 10,
         }
     }
 }
@@ -406,6 +412,9 @@ pub struct SftpSettings {
     /// Open the file panel with every SSH session (off: Ctrl+Shift+E).
     pub open_with_ssh: bool,
     pub panel_position: PanelPosition,
+    /// Program for editing files of the server (`None`: the system's text
+    /// editor).
+    pub editor: Option<PathBuf>,
 }
 
 impl Default for SftpSettings {
@@ -419,6 +428,7 @@ impl Default for SftpSettings {
             show_hidden: false,
             open_with_ssh: false,
             panel_position: PanelPosition::Right,
+            editor: None,
         }
     }
 }
@@ -653,6 +663,7 @@ impl AppSettings {
         }
         self.version = SETTINGS_VERSION;
         let t = &mut self.terminal;
+        t.notify_after_secs = t.notify_after_secs.clamp(1, 86_400);
         let z = &mut t.zoom;
         z.min = finite_or(z.min, 8.0).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
         z.max = finite_or(z.max, 32.0).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);

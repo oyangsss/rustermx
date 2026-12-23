@@ -398,6 +398,8 @@ struct TabItem {
     look: TabLook,
     pinned: bool,
     logging: bool,
+    /// A long command ended there, not looked at yet.
+    finished: bool,
     connection: bool,
     live: bool,
 }
@@ -427,6 +429,10 @@ fn tab_strip(ui: &mut Ui, app: &mut NexTermApp, switched: bool) {
             if !look.status_text.is_empty() {
                 tooltip.push_str(&format!("\n{}", look.status_text));
             }
+            let finished = app.terminals.get(&tab.id).is_some_and(|s| s.unseen_result);
+            if finished {
+                tooltip.push_str("\nA command has finished");
+            }
             TabItem {
                 index,
                 id: tab.id,
@@ -435,6 +441,7 @@ fn tab_strip(ui: &mut Ui, app: &mut NexTermApp, switched: bool) {
                 look,
                 pinned: tab.pinned,
                 logging: app.terminals.get(&tab.id).is_some_and(|s| s.logging()),
+                finished,
                 connection: tab.kind.is_connection(),
                 live: app.tab_is_live(tab.id),
             }
@@ -686,6 +693,10 @@ fn tab_button(
             let c = icon_rect.right_bottom() - egui::vec2(1.0, 1.0);
             p.circle_filled(c, 4.0, bg);
             widgets::status_dot(p, c, t, it.look.status);
+        } else if it.finished {
+            let c = icon_rect.right_bottom() - egui::vec2(1.0, 1.0);
+            p.circle_filled(c, 4.0, bg);
+            p.circle_filled(c, 3.0, t.accent);
         }
         x += size::ICON + 8.0;
         let gw = galley.size().x;

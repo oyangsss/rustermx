@@ -26,6 +26,7 @@ enum Pick {
     Tab(u64),
     Session(Uuid),
     Theme(String),
+    Snippet(Uuid),
     Command(usize),
 }
 
@@ -92,6 +93,12 @@ const COMMANDS: &[(Icon, &str, &str, Make)] = &[
     (Icon::EyeOff, "Manage hidden tabs…", "", |_| {
         Some(Action::ManageHiddenTabs)
     }),
+    (Icon::Key, "Create SSH key…", "", |_| {
+        Some(Action::OpenKeyDialog(super::key_dialog::Purpose::Create))
+    }),
+    (Icon::Zap, "Manage snippets…", "", |_| {
+        Some(Action::ManageSnippets)
+    }),
     (Icon::Settings, "Settings", "Ctrl+,", |_| {
         Some(Action::OpenSettings)
     }),
@@ -103,6 +110,9 @@ const COMMANDS: &[(Icon, &str, &str, Make)] = &[
     }),
     (Icon::Download, "Import sessions…", "", |_| {
         Some(Action::ImportBackup)
+    }),
+    (Icon::Download, "Import ~/.ssh/config…", "", |_| {
+        Some(Action::ImportSshConfig)
     }),
     (Icon::Maximize, "Toggle full screen", "F11", |_| {
         Some(Action::ToggleFullscreen)
@@ -156,6 +166,28 @@ fn entries(app: &NexTermApp, q: &str) -> Vec<Entry> {
             icon: widgets::protocol_icon(s.protocol),
             os: Some((s.os(), s.protocol)),
         });
+    }
+    if app.snippet_target().is_some() {
+        for s in app.snippets.all() {
+            if matches(q, &[&s.name, &s.command, "snippet"]) {
+                out.push(Entry {
+                    pick: Pick::Snippet(s.id),
+                    group: "Snippets",
+                    title: s.name.clone(),
+                    detail: s
+                        .command
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(60)
+                        .collect(),
+                    shortcut: "",
+                    icon: Icon::Zap,
+                    os: None,
+                });
+            }
+        }
     }
     for (i, (icon, title, shortcut, _)) in COMMANDS.iter().enumerate() {
         if matches(q, &[title]) {
@@ -239,7 +271,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
                 ui,
                 &t,
                 &mut state.query,
-                "Type a command, tab, session or theme",
+                "Type a command, tab, session, snippet or theme",
                 Some(Icon::Search),
                 "palette_query",
             );
@@ -300,6 +332,7 @@ pub fn show(ctx: &egui::Context, app: &mut NexTermApp) {
             }
             Pick::Session(id) => app.actions.push(Action::OpenSession(id)),
             Pick::Theme(id) => app.actions.push(Action::SetGlobalTheme(id)),
+            Pick::Snippet(id) => app.actions.push(Action::UseSnippet(id)),
             Pick::Command(i) => {
                 if let Some(a) = (COMMANDS[i].3)(active) {
                     app.actions.push(a);

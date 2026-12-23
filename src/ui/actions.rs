@@ -30,6 +30,8 @@ pub enum Action {
         group: String,
     },
     EditSession(Uuid),
+    /// The session editor, opened at its port forwardings.
+    EditForwards(Uuid),
     SaveSession(Box<SessionConfig>),
     OpenSession(Uuid),
     DuplicateSession(Uuid),
@@ -159,6 +161,8 @@ pub enum Action {
     ImportBackup,
     /// Pick a WindTerm folder (profile, `profiles` or install folder).
     ImportWindTermFolder,
+    /// Read `~/.ssh/config`, or ask for a file if there is none.
+    ImportSshConfig,
     ConfirmImport(Box<ExportBundle>, ImportOptions),
     RequestExport(ExportSelection),
     Export {
@@ -174,6 +178,14 @@ pub enum Action {
     ChoosePath(crate::ui::background::PathTarget),
     /// Lock the window and the vault now.
     LockNow,
+    /// Create an SSH key, or set up login with one.
+    OpenKeyDialog(crate::ui::key_dialog::Purpose),
+    // snippets
+    /// Send a snippet to the active terminal.
+    UseSnippet(Uuid),
+    ManageSnippets,
+    /// Open the editor with this command.
+    NewSnippet(String),
     // misc
     FocusSearch,
     ToggleDiagnostics,

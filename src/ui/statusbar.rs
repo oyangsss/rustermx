@@ -131,6 +131,24 @@ pub fn show(ui: &mut egui::Ui, app: &mut NexTermApp, modal: bool) {
                     {
                         app.view.show_transfers = !app.view.show_transfers;
                     }
+                    let edits = &app.edits.items;
+                    if !edits.is_empty() {
+                        use crate::sftp::edit::EditState;
+                        let trouble = edits
+                            .iter()
+                            .any(|e| matches!(e.state, EditState::Conflict | EditState::Failed(_)));
+                        let mut text = small(format!("Editing {}", edits.len()));
+                        if trouble {
+                            text = text.color(app.chrome.err);
+                        }
+                        if ui
+                            .add(egui::Label::new(text).sense(egui::Sense::click()))
+                            .on_hover_text("Server files open in your editor")
+                            .clicked()
+                        {
+                            app.view.show_edits = !app.view.show_edits;
+                        }
+                    }
                     ui.label(small(app.settings.terminal.encoding.clone()));
                     let open = app.open_connection_count();
                     if open > 0 {

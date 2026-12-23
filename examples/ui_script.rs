@@ -32,6 +32,13 @@
 //! animate on              animate even if the system says not to: on or off
 //! nexttab / panel         next tab / show or hide the sidebar
 //! stats name              print the time between frames since the last stats
+//! snippet Name|command    add a snippet
+//! forward dynamic 1080    add a port forwarding to the session (before connect):
+//!                         local|remote|dynamic, port, host, port
+//! show what               snippets, forwards, key, install, edits
+//! use 0                   send the snippet with this number
+//! edit /README.txt        edit a server file (the "editor" does nothing)
+//! save text               write text into the copy being edited
 //! shot name               save out-dir/name.png
 //! ```
 
@@ -279,6 +286,70 @@ impl Driver {
                 (p.confirm_multiline, p.confirm_large) = (rest == "on", rest == "on");
                 1
             }
+            "snippet" => {
+                let (name, command) = rest.split_once('|').expect("Name|command");
+                self.app.snippets.save(nexterm::core::snippets::Snippet {
+                    name: name.into(),
+                    command: command.into(),
+                    ..Default::default()
+                });
+                1
+            }
+            "use" => {
+                let id = self.app.snippets.all()[nums[0] as usize].id;
+                self.app.actions.push(Action::UseSnippet(id));
+                20
+            }
+            "forward" => {
+                use nexterm::core::forward::{ForwardKind, PortForward};
+                let p: Vec<&str> = rest.split_whitespace().collect();
+                let mut s = self.app.sessions.get(self.session).unwrap().clone();
+                s.forwards.push(PortForward {
+                    kind: match p[0] {
+                        "local" => ForwardKind::Local,
+                        "remote" => ForwardKind::Remote,
+                        _ => ForwardKind::Dynamic,
+                    },
+                    listen_port: p[1].parse().unwrap(),
+                    host: p.get(2).copied().unwrap_or("localhost").into(),
+                    port: p.get(3).map_or(0, |n| n.parse().unwrap()),
+                    ..Default::default()
+                });
+                self.app.sessions.update(s);
+                1
+            }
+            "show" => {
+                use nexterm::ui::key_dialog::Purpose;
+                let tab = self.app.workspace.active_id().unwrap_or_default();
+                let session = self.session;
+                match rest {
+                    "snippets" => self.app.actions.push(Action::ManageSnippets),
+                    "forwards" => self.app.actions.push(Action::EditForwards(session)),
+                    "key" => {
+                        let a = Action::OpenKeyDialog(Purpose::Create);
+                        self.app.actions.push(a);
+                    }
+                    "install" => {
+                        let a = Action::OpenKeyDialog(Purpose::Install { tab, session });
+                        self.app.actions.push(a);
+                    }
+                    "edits" => self.app.view.show_edits = true,
+                    other => panic!("unknown: show {other}"),
+                }
+                30
+            }
+            "edit" => {
+                // A program that ends at once instead of an editor.
+                self.app.settings.sftp.editor = Some("whoami".into());
+                let tab = self.app.workspace.active_id().unwrap();
+                self.app.edit_remote(tab, rest);
+                30
+            }
+            "save" => {
+                let path = &self.app.edits.items[0].local;
+                std::fs::write(path, rest).unwrap();
+                1
+            }
             "stats" => {
                 self.gaps.sort_by(f32::total_cmp);
                 let n = self.gaps.len().max(1);
@@ -319,6 +390,10 @@ impl eframe::App for Driver {
         self.app.clipboard_keys(ctx, raw);
         raw.hovered_files.clone_from(&self.hover);
         raw.dropped_files.append(&mut self.drop);
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.app.logic(ctx, frame);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -396,7 +471,14 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) {
 }
 
 fn main() -> eframe::Result {
-    let _ = tracing_subscriber::fmt().with_target(false).try_init();
+    let _ = tracing_subscriber::fmt()
+        .with_target(false)
+        .with_max_level(if std::env::var_os("UI_SCRIPT_DEBUG").is_some() {
+            tracing::Level::DEBUG
+        } else {
+            tracing::Level::INFO
+        })
+        .try_init();
     let mut args = std::env::args().skip(1);
     let script_path = PathBuf::from(args.next().expect("script file"));
     let out = PathBuf::from(args.next().unwrap_or_else(|| "screenshots".into()));

@@ -3,6 +3,7 @@
 pub mod capture;
 pub mod clipboard;
 pub mod fs;
+pub mod notify;
 pub mod os_lock;
 pub mod paths;
 pub mod perf;

@@ -82,6 +82,8 @@ pub enum Icon {
     ExternalLink,
     Eraser,
     Type,
+    /// Two arrows in opposite directions (port forwarding).
+    Exchange,
 }
 
 /// Scales the 24-unit design grid into `rect`.
@@ -520,6 +522,12 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 pen.line((3.0, 3.0), (21.0, 21.0));
             }
         }
+        Exchange => {
+            pen.poly(&[(17.0, 3.5), (21.0, 7.5), (17.0, 11.5)]);
+            pen.line((21.0, 7.5), (4.0, 7.5));
+            pen.poly(&[(7.0, 12.5), (3.0, 16.5), (7.0, 20.5)]);
+            pen.line((3.0, 16.5), (20.0, 16.5));
+        }
         Record => pen.dot((12.0, 12.0), 5.0),
         Sort => {
             pen.poly(&[(3.0, 8.0), (7.0, 4.0), (11.0, 8.0)]);
@@ -811,5 +819,6 @@ mod tests {
         Icon::ExternalLink,
         Icon::Eraser,
         Icon::Type,
+        Icon::Exchange,
     ];
 }

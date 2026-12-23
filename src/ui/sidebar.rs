@@ -220,6 +220,12 @@ fn footer(ui: &mut Ui, app: &mut NexTermApp) {
         ui.spacing_mut().item_spacing.x = 0.0;
         egui::containers::menu::MenuButton::from_button(icons::ghost(Icon::Download))
             .ui(ui, |ui| {
+                if widgets::button(ui, "OpenSSH config (~/.ssh/config)…")
+                    .on_hover_text("Hosts, users, keys, jump hosts and port forwardings")
+                    .clicked()
+                {
+                    app.actions.push(Action::ImportSshConfig);
+                }
                 if widgets::button(ui, "Backup or WindTerm file…")
                     .on_hover_text("A NexTerm backup or a WindTerm user.sessions file")
                     .clicked()
@@ -280,6 +286,9 @@ fn session_tree(ui: &mut Ui, rc: &mut RowCtx, recent: &[Uuid]) {
                 protocol: Protocol::Ssh,
                 group: String::new(),
             });
+        }
+        if widgets::menu_item(ui, Icon::Download, "Import ~/.ssh/config").clicked() {
+            rc.actions.push(Action::ImportSshConfig);
         }
         if widgets::menu_item(ui, Icon::Download, "Import sessions").clicked() {
             rc.actions.push(Action::ImportBackup);

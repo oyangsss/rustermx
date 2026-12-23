@@ -5,6 +5,8 @@
 //! Remote paths are server paths: `/`-separated strings, kept as received
 //! from the server (never converted to a local `Path`).
 
+pub mod edit;
+mod resume;
 pub mod transfer;
 
 use crate::terminal::session::Sftp;
@@ -110,6 +112,14 @@ impl std::fmt::Debug for Remote {
 }
 
 impl Remote {
+    /// Tells this connection from the one before a reconnect.
+    pub(crate) fn id(&self) -> usize {
+        match self {
+            Remote::Sftp(s) => std::sync::Arc::as_ptr(s) as usize,
+            Remote::Ftp(c) => c.id(),
+        }
+    }
+
     /// Short protocol name for messages ("SFTP", "FTP", "FTPS").
     pub fn label(&self) -> &'static str {
         match self {
@@ -228,7 +238,7 @@ async fn sftp_rename(sftp: &Sftp, from: &str, to: &str) -> anyhow::Result<()> {
         .with_context(|| format!("cannot rename {from}"))
 }
 
-async fn sftp_chmod(sftp: &Sftp, path: &str, mode: u32) -> anyhow::Result<()> {
+pub(crate) async fn sftp_chmod(sftp: &Sftp, path: &str, mode: u32) -> anyhow::Result<()> {
     let mut attrs = russh_sftp::protocol::FileAttributes::empty();
     attrs.permissions = Some(mode & 0o7777);
     sftp.set_metadata(path, attrs)

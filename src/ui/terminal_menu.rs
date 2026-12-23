@@ -199,6 +199,7 @@ fn body(
     }
 
     m.ui.separator();
+    snippets(&mut m, app, id, connected, has_sel);
     if m.add(Icon::Search, "Find…", "Ctrl+Shift+F", true) {
         state.keep_focus_away = true;
         app.actions.push(Action::Find(id));
@@ -237,5 +238,52 @@ fn body(
     m.navigate();
     if m.chosen {
         ui.close();
+    }
+}
+
+/// Submenu with the saved commands.
+fn snippets(m: &mut Items, app: &mut NexTermApp, tab: u64, connected: bool, has_sel: bool) {
+    let list: Vec<_> = app
+        .snippets
+        .all()
+        .iter()
+        .map(|s| (s.id, s.name.clone()))
+        .collect();
+    let mut chosen = None;
+    let r =
+        m.ui.menu_button((icons::atom(Icon::Zap), "Snippets"), |ui| {
+            ui.set_min_width(200.0);
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for (id, name) in &list {
+                        ui.add_enabled_ui(connected, |ui| {
+                            if super::widgets::button(ui, name.as_str()).clicked() {
+                                chosen = Some(Action::UseSnippet(*id));
+                            }
+                        });
+                    }
+                });
+            if !list.is_empty() {
+                ui.separator();
+            }
+            ui.add_enabled_ui(has_sel, |ui| {
+                if super::widgets::button(ui, "Save selection as snippet…").clicked() {
+                    if let Some(sess) = app.terminals.get(&tab) {
+                        chosen = Some(Action::NewSnippet(terminal_view::selection_text(sess)));
+                    }
+                }
+            });
+            if super::widgets::button(ui, "Manage snippets…").clicked() {
+                chosen = Some(Action::ManageSnippets);
+            }
+        })
+        .response;
+    m.letter(&r, "Snippets");
+    if let Some(a) = chosen {
+        // The snippet goes to the terminal the menu belongs to.
+        app.actions.push(Action::ActivateTab(tab));
+        app.actions.push(a);
+        m.chosen = true;
     }
 }

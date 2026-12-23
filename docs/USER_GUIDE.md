@@ -97,6 +97,25 @@ key and reconnect** in the tab.
 * **Jump host and proxies** — a session can go through another SSH session
   (jump host) or a SOCKS5 / HTTP proxy, set in the session editor.
 
+**Log in with a key instead of a password:** connect with the password, then
+choose **…** › *Log in with a key…*. NexTerm creates a key (or uses one you
+have), adds its public half to `~/.ssh/authorized_keys` on the server and
+switches the session to it. Your password keeps working. *Create SSH key…* in
+the command palette only creates one. Existing key files are never overwritten.
+
+### Port forwarding
+
+Session editor › *Port forwarding*:
+
+* **Local** — a port here leads to a host the server can reach. Example: port
+  5432 to `localhost:5432` to use the server's database from this computer.
+* **Remote** — a port on the server leads to a host this computer can reach.
+* **SOCKS proxy** — a proxy here; programs that use it connect from the server.
+
+The arrows in the tab header list the ports and any problem ("port in use").
+Ports open on 127.0.0.1, so only this computer can use them; entering
+`0.0.0.0` or `*` as the address opens them to the network.
+
 ## 3. Terminal
 
 * Copy: select with the mouse, then **Ctrl+Shift+C** or **Ctrl+Insert**.
@@ -141,6 +160,14 @@ key and reconnect** in the tab.
   Settings › SSH › *Reconnect automatically* turns them off. The server starts
   a new shell, so run long jobs in `tmux` or `screen`; with `tmux new -A -s main`
   as the session's start-up command you return to where you were.
+* **Snippets** are commands you use often: command palette › *Snippets*, or
+  right-click in the terminal. `{{service=nginx}}` in a command asks for
+  "service", with nginx filled in. A snippet is only inserted unless it is set
+  to run at once. Don't put passwords in them: the file is not encrypted.
+* **Finished commands:** a command that ran for 10 s or more in a tab you are
+  not looking at puts a dot on the tab and shows a message, or a system
+  notification when NexTerm is in the background (Settings › Terminal).
+  Commands inside `tmux` or `screen` are not noticed.
 
 ### Tabs, hidden tabs and split view
 
@@ -187,6 +214,13 @@ to type a path. SFTP and FTP sessions open directly as a file panel.
 * The transfer queue at the bottom shows progress and speed and can cancel
   or retry each transfer. Several run at once (Settings › SFTP › Concurrent
   transfers). Cancelled downloads delete their partial file.
+* A transfer that loses its connection waits and continues where it stopped
+  once the tab is connected again. After closing NexTerm it starts over.
+* **Edit a file on the server:** F4 or right-click › *Edit*. It opens in
+  Notepad on Windows or the system's editor on Linux (Settings › SFTP ›
+  *Editor for server files*), and every save is sent to the server. If the file
+  changed there meanwhile, NexTerm asks which one to keep. *Editing N* in the
+  status bar lists these files; versions that could not be sent are kept.
 * Right-click for rename, delete, new folder, permissions (SFTP) and copy path.
 
 **FTP is unencrypted**: the password and files travel in clear text. Prefer
@@ -199,6 +233,9 @@ server is, and the tab then says "TLS (not verified)".
 Sidebar → **📥 Import** reads a NexTerm backup or WindTerm's sessions file or
 folder, shows a preview where you choose what to import, and marks duplicates.
 WindTerm passwords are never imported; those sessions ask on first connect.
+
+*OpenSSH config* in the same menu reads `~/.ssh/config`, with the same preview.
+It lists what could not be taken over, such as `ProxyCommand`.
 
 ## 6. Exporting and moving to another computer
 

@@ -24,6 +24,8 @@ pub struct Background {
 /// A path setting filled in from a file dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathTarget {
+    /// Program for editing files of the server.
+    Editor,
     /// Private key of the session being edited.
     PrivateKey,
     /// Local folder of the session being edited.
@@ -100,6 +102,7 @@ impl NexTermApp {
         self.pick_path(
             move |d| match target {
                 PathTarget::PrivateKey => d.set_title("Select private key").pick_file(),
+                PathTarget::Editor => d.set_title("Text editor").pick_file(),
                 PathTarget::TerminalFont => d
                     .set_title("Terminal font")
                     .add_filter("Fonts", &["ttf", "otf", "ttc"])
@@ -116,6 +119,10 @@ impl NexTermApp {
                     if let Some(s) = app.edited_session() {
                         s.local_directory = Some(path);
                     }
+                }
+                PathTarget::Editor => {
+                    app.settings.sftp.editor = Some(path);
+                    app.mark_settings_dirty();
                 }
                 PathTarget::DownloadDir => {
                     app.settings.general.default_download_dir = Some(path);

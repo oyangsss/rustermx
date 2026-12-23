@@ -214,8 +214,10 @@ click; entries in `~/.ssh/known_hosts` are never edited.
   jobs run on the network runtime, at most `max_concurrent_transfers` at once.
   A job records only its tab id and asks for the tab's current SFTP session
   when it starts, so Retry after a reconnect uses the new connection. Progress
-  is shared atomics; cancel is checked per 256 KiB chunk; a failed or cancelled
-  file is deleted rather than left truncated. Folders are walked first (links
+  is shared atomics; cancel is checked per 256 KiB chunk; a cancelled file is
+  deleted. A file cut off by the connection stays, and the job waits
+  (`JobState::Waiting`) until its tab is connected; `sftp/resume.rs` then checks
+  that the source is unchanged and the last 64 KB agree before continuing. Folders are walked first (links
   to folders are not followed), then copied parents-first.
 * **`ui/file_manager.rs`** draws the two panes and the transfer list. Listing
   and file operations never block the UI: local work runs on the blocking pool,
@@ -223,6 +225,25 @@ click; entries in `~/.ssh/known_hosts` are never edited.
   stale listings are dropped by request number. Rows are virtualized. The panel
   sits beside or below the terminal (Settings → SFTP) with a draggable divider,
   drawn with plain rects rather than nested panels.
+
+* **`sftp/edit.rs`** (window: `ui/edits_view.rs`) keeps a copy of each edited
+  server file in `data/edits/<uuid>/`, watches it for saves and sends it back.
+  Size and time on the server are compared first, so a change made there is
+  asked about. Copies the server does not have are never deleted.
+
+### 3.5.1 Port forwarding, keys, finished commands
+* **`ssh/forward.rs`** runs in its own task beside the shell. It receives the
+  whole list of rules (`core/forward.rs`) and opens or closes the difference,
+  so saving the session changes live tabs and a reconnect restores them.
+  Each connection has its own queue: a program that does not read cannot
+  hold up the shell. Remote forwardings only reach the target of a rule.
+* **`ssh/keys.rs`** creates Ed25519 keys (never overwriting a file) and adds a
+  public key to `authorized_keys` over SFTP, reading it back afterwards.
+* **`terminal/finished.rs`** remembers the prompt line when Enter is pressed
+  and reports when the cursor waits behind the same prompt again. Nothing is
+  changed on the server. `utils/notify.rs` shows the system notification.
+* `App::logic` polls connections, transfers and edits, because eframe does not
+  draw a minimised window.
 
 ### 3.8 FTP and FTPS (Phase 6)
 * **Separate module, shared plumbing.** `ftp/` sits beside `ssh/` and does
@@ -363,6 +384,8 @@ click; entries in `~/.ssh/known_hosts` are never edited.
 |---|---|---|
 | `settings.toml` | TOML, every field `#[serde(default)]`, clamped by `sanitize()` | debounced |
 | `sessions.json` | `nexterm.sessions` v1 (see FORMATS.md) | on change |
+| `snippets.json` | `nexterm.snippets` v1 | on change |
+| `data/edits/` | copies of server files being edited | while editing |
 | `data/state.json` | `version: 2`: workspace snapshot (tab kinds, order, titles, pinned, hidden-since, per-tab zoom, split), recents, sort, window geometry. Version 1 files (a list of open session ids) still load. No connection or auth state is stored. | debounced + on exit |
 | `themes/*.json` | one `TerminalTheme` per file | on save |
 | `known_hosts` | OpenSSH format | when the user trusts a host key |

@@ -5,9 +5,9 @@ A lightweight native SSH / SFTP / FTP desktop client written in Rust (egui).
 > **Status: 0.1.0, first public preview (Phase 8, release packaging).** Session management, themes,
 > settings, import/export, SSH terminals (password, keys, agent,
 > keyboard-interactive, jump hosts, SOCKS5/HTTP proxies, host-key verification),
-> local shells, a dual-pane file manager with a transfer queue for SFTP, FTP and
-> FTPS, terminal search, session logging, a choice of terminal font and a
-> WindTerm session importer work, and passwords can be saved in the OS
+> port forwarding, snippets, local shells, a dual-pane file manager with a transfer queue for SFTP, FTP and
+> FTPS that continues interrupted transfers and edits server files in place, terminal search, session logging, a choice of terminal font and a
+> WindTerm and OpenSSH config importer work, and passwords can be saved in the OS
 > credential store or a master-password vault. Windows and Ubuntu packages are
 > built by `packaging/` and CI. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

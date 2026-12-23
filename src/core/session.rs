@@ -246,6 +246,9 @@ pub struct SessionConfig {
     pub proxy: ProxyConfig,
     /// Another saved SSH session used as bastion / jump host.
     pub jump_host: Option<Uuid>,
+    /// Ports opened while the session is connected.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub forwards: Vec<super::forward::PortForward>,
     pub connect_timeout_secs: u32,
     /// 0 disables keepalive.
     pub keepalive_secs: u32,
@@ -292,6 +295,7 @@ impl Default for SessionConfig {
             saved_secrets: BTreeSet::new(),
             proxy: ProxyConfig::default(),
             jump_host: None,
+            forwards: Vec::new(),
             connect_timeout_secs: 15,
             keepalive_secs: 30,
             startup_command: String::new(),
@@ -408,6 +412,9 @@ impl SessionConfig {
         }
         if self.jump_host == Some(self.id) {
             errors.push("A session cannot use itself as jump host.".into());
+        }
+        if self.protocol.is_ssh_based() {
+            errors.extend(self.forwards.iter().filter_map(|f| f.problem()));
         }
         if self.connect_timeout_secs == 0 {
             errors.push("Connection timeout must be at least 1 second.".into());

@@ -1,4 +1,4 @@
-//! WindTerm import preview: counts, sessions by group with checkboxes,
+//! Import preview (WindTerm and `~/.ssh/config`): counts, sessions by group with checkboxes,
 //! per-record problems and in-place editing of fields that could not be
 //! mapped. Nothing is saved until the user presses Import.
 
@@ -13,6 +13,8 @@ pub struct WindTermPreview {
     pub import: WindTermImport,
     /// Index of the record whose fields are open for editing.
     pub editing: Option<usize>,
+    title: &'static str,
+    note: &'static str,
 }
 
 impl WindTermPreview {
@@ -20,6 +22,18 @@ impl WindTermPreview {
         Self {
             import,
             editing: None,
+            title: "WindTerm Import Preview",
+            note: "Passwords and WindTerm saved logins are never imported. Those sessions are \
+                 marked \"credentials required\" and ask for them on first connect.",
+        }
+    }
+
+    pub fn ssh_config(import: WindTermImport) -> Self {
+        Self {
+            title: "SSH config import preview",
+            note: "The configuration file is only read, never changed. Key files are used from \
+                 where they are; later changes to the file are not followed.",
+            ..Self::new(import)
         }
     }
 }
@@ -42,7 +56,7 @@ pub fn show(
         .frame(widgets::dialog_frame(ctx))
         .show(ctx, |ui| {
             ui.set_width(720.0);
-            ui.label(RichText::new("WindTerm Import Preview").heading().strong());
+            ui.label(RichText::new(p.title).heading().strong());
             for f in &p.import.files {
                 ui.label(
                     RichText::new(f.display().to_string())
@@ -67,22 +81,17 @@ pub fn show(
                     );
                     widgets::kv(ui, chrome, "Duplicate sessions", s.duplicates.to_string());
                     widgets::kv(ui, chrome, "Unsupported records", s.unsupported.to_string());
-                    widgets::kv(
-                        ui,
-                        chrome,
-                        "Saved logins not migrated",
-                        s.need_credentials.to_string(),
-                    );
+                    if s.need_credentials > 0 {
+                        widgets::kv(
+                            ui,
+                            chrome,
+                            "Saved logins not migrated",
+                            s.need_credentials.to_string(),
+                        );
+                    }
                 });
             ui.add_space(4.0);
-            ui.label(
-                RichText::new(
-                    "Passwords and WindTerm saved logins are never imported. Those sessions are \
-                 marked \"credentials required\" and ask for them on first connect.",
-                )
-                .color(chrome.text_secondary)
-                .small(),
-            );
+            ui.label(RichText::new(p.note).color(chrome.text_secondary).small());
             for w in &p.import.warnings {
                 ui.label(RichText::new(w.to_string()).color(chrome.warn));
             }
@@ -239,6 +248,14 @@ fn item_row(ui: &mut Ui, chrome: &Tokens, p: &mut WindTermPreview, i: usize) -> 
         }
         if it.credentials_dropped && it.unsupported.is_none() {
             chip(ui, "credentials required", chrome.text_secondary);
+        }
+        if !it.session.forwards.is_empty() {
+            let n = it.session.forwards.len();
+            chip(
+                ui,
+                &format!("{n} port forwarding(s)"),
+                chrome.text_secondary,
+            );
         }
         if it.session.jump_host.is_some() {
             chip(ui, "via jump host", chrome.text_secondary);

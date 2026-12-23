@@ -4,6 +4,8 @@
 //! a connection is opened so that starting the app costs nothing extra.
 
 pub mod client;
+pub mod forward;
+pub mod keys;
 pub mod known_hosts;
 pub mod proxy;
 pub mod stream;

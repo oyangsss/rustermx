@@ -546,6 +546,44 @@ impl FtpConn {
     }
 }
 
+impl FtpConn {
+    /// Starts a download at `offset` (`REST`), which not every server can.
+    pub async fn retr_from(
+        &mut self,
+        path: &str,
+        offset: u64,
+    ) -> anyhow::Result<suppaftp::tokio::TransferStream<suppaftp::tokio::AsyncRustlsStream>> {
+        self.stream
+            .resume_transfer(usize::try_from(offset)?)
+            .await
+            .map_err(ftp_err(format!("cannot continue {path}")))?;
+        self.retr(path).await
+    }
+
+    /// Starts an upload that is added to the end of the file.
+    pub async fn append(
+        &mut self,
+        path: &str,
+    ) -> anyhow::Result<suppaftp::tokio::TransferStream<suppaftp::tokio::AsyncRustlsStream>> {
+        self.stream
+            .append_with_stream(path)
+            .await
+            .map_err(ftp_err(format!("cannot continue {path}")))
+    }
+
+    /// Modification time in seconds since 1970, if the server tells it.
+    pub async fn mtime(&mut self, path: &str) -> Option<i64> {
+        let t = self.stream.mdtm(path).await.ok()?;
+        let t = jiff::tz::TimeZone::UTC.to_timestamp(t).ok()?;
+        Some(t.as_second())
+    }
+
+    /// Does the server still answer?
+    pub async fn is_alive(&mut self) -> bool {
+        !matches!(self.stream.noop().await, Err(FtpError::ConnectionError(_)))
+    }
+}
+
 /// A tab's FTP access: settings plus a shared browse connection.
 #[derive(Clone)]
 pub struct FtpClient {
@@ -598,6 +636,11 @@ impl FtpClient {
                 conn: tokio::sync::Mutex::new(Some(conn)),
             }),
         }
+    }
+
+    /// Tells this client from others.
+    pub(crate) fn id(&self) -> usize {
+        Arc::as_ptr(&self.inner) as usize
     }
 
     pub fn config(&self) -> &FtpConfig {

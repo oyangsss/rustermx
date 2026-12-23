@@ -42,6 +42,23 @@ skipped individually and reported, rather than failing the whole file.
 * Further optional fields: `proxy`, `connect_timeout_secs`, `keepalive_secs`,
   `startup_command`, `remote_directory`, `local_directory`, `terminal_type`, `notes`,
   `ftp { passive, verify_tls }`, `created_at`, `last_connected_at`.
+* `forwards`: port forwardings, each `{ "kind": "local", "bind": "127.0.0.1",
+  "listen_port": 5432, "host": "localhost", "port": 5432, "enabled": true }`.
+  `kind` is `local`, `remote` or `dynamic` (SOCKS5; `host` and `port` unused).
+
+## `snippets.json` — `nexterm.snippets` v1
+
+```json
+{
+  "format": "nexterm.snippets",
+  "version": 1,
+  "snippets": [
+    { "id": "…uuid", "name": "Restart", "command": "systemctl restart {{service=nginx}}", "run": false }
+  ]
+}
+```
+
+`run` presses Enter after the text. Not included in exports. Not encrypted.
 
 ## Export / backup — `nexterm.export` v1
 

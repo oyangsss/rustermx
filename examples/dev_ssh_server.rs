@@ -50,6 +50,17 @@ struct DevServer {
     /// Folder served over SFTP.
     sftp_root: PathBuf,
     modes: Arc<std::sync::Mutex<HashMap<PathBuf, u32>>>,
+    /// Ports opened for remote forwardings.
+    listeners: HashMap<u32, Listening>,
+}
+
+/// Accepts connections until dropped.
+struct Listening(tokio::task::AbortHandle);
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl server::Server for DevServer {
@@ -280,6 +291,73 @@ impl server::Handler for DevServer {
         } else {
             Auth::reject()
         })
+    }
+
+    /// Local and dynamic forwardings, to this computer only.
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _from: &str,
+        _from_port: u32,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let local = matches!(host, "localhost" | "127.0.0.1");
+        let target = format!("127.0.0.1:{port}");
+        match tokio::net::TcpStream::connect(&target).await {
+            Ok(mut tcp) if local => {
+                println!("forwarding to {target}");
+                reply.accept().await;
+                tokio::spawn(async move {
+                    let mut stream = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut tcp).await;
+                });
+            }
+            _ => reply.reject(russh::ChannelOpenFailure::ConnectFailed).await,
+        }
+        Ok(())
+    }
+
+    /// Remote forwardings, on the loopback address whatever was asked for.
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        let (address, port, handle) = (address.to_string(), *port, session.handle());
+        let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", port as u16)).await else {
+            return Ok(false);
+        };
+        println!("listening on {port} for the client");
+        let task = tokio::spawn(async move {
+            while let Ok((mut tcp, peer)) = listener.accept().await {
+                let (address, handle) = (address.clone(), handle.clone());
+                tokio::spawn(async move {
+                    let (ip, from) = (peer.ip().to_string(), peer.port().into());
+                    if let Ok(c) = handle
+                        .channel_open_forwarded_tcpip(address, port, ip, from)
+                        .await
+                    {
+                        let mut stream = c.into_stream();
+                        let _ = tokio::io::copy_bidirectional(&mut stream, &mut tcp).await;
+                    }
+                });
+            }
+        });
+        self.listeners.insert(port, Listening(task.abort_handle()));
+        Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(
+        &mut self,
+        _address: &str,
+        port: u32,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        Ok(self.listeners.remove(&port).is_some())
     }
 
     async fn channel_open_session(

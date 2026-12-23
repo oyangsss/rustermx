@@ -79,6 +79,29 @@ pub fn open(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Opens a file for editing: in `editor`, or the system's text editor. Never
+/// with the program registered for its type on Windows, which would run a
+/// script instead of showing it.
+pub fn edit(path: &Path, editor: Option<&Path>) -> std::io::Result<()> {
+    let mut cmd = match editor {
+        Some(e) => Command::new(e),
+        #[cfg(windows)]
+        None => Command::new("notepad.exe"),
+        #[cfg(target_os = "macos")]
+        None => {
+            let mut c = Command::new("open");
+            c.arg("-t");
+            c
+        }
+        // The file is not executable, so this shows it.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        None => Command::new("xdg-open"),
+    };
+    let mut child = cmd.arg(path).spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 /// Opens a web address in the default browser. The caller has checked that it
 /// is one (`terminal::links::is_safe_url`).
 pub fn open_url(url: &str) -> std::io::Result<()> {

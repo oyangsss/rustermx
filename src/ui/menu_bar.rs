@@ -152,6 +152,9 @@ fn file_menu(ui: &mut Ui, app: &mut NexTermApp) {
         );
         ui.separator();
         item(ui, a, "Import…", "", Action::ImportBackup);
+        item(ui, a, "Import ~/.ssh/config…", "", Action::ImportSshConfig);
+        ui.separator();
+        item(ui, a, "Snippets…", "", Action::ManageSnippets);
         item(ui, a, "Settings", "Ctrl+,", Action::OpenSettings);
         ui.separator();
         item(ui, a, "Lock", "Ctrl+Shift+L", Action::LockNow);

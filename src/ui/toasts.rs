@@ -25,6 +25,8 @@ const LIFETIME: Duration = Duration::from_secs(5);
 pub enum ToastAction {
     ShowInFolder(PathBuf),
     Open(PathBuf),
+    /// Go to this tab (done by the app).
+    ShowTab(u64),
 }
 
 impl ToastAction {
@@ -32,6 +34,7 @@ impl ToastAction {
         match self {
             ToastAction::ShowInFolder(_) => "Show in folder",
             ToastAction::Open(_) => "Open",
+            ToastAction::ShowTab(_) => "Show",
         }
     }
 
@@ -40,6 +43,7 @@ impl ToastAction {
         let r = match self {
             ToastAction::ShowInFolder(p) => crate::utils::reveal::show_in_folder(p),
             ToastAction::Open(p) => crate::utils::reveal::open(p),
+            ToastAction::ShowTab(_) => Ok(()),
         };
         r.map_err(|e| format!("Could not open the file manager: {e}"))
     }

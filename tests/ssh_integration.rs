@@ -39,6 +39,8 @@ fn public_key(name: &str) -> russh::keys::PublicKey {
 struct TestServer {
     shells: HashSet<ChannelId>,
     channels: std::collections::HashMap<ChannelId, Channel<Msg>>,
+    /// Ports opened for remote forwardings.
+    listeners: std::collections::HashMap<u32, tokio::task::AbortHandle>,
     /// Folder served over SFTP (SFTP is refused without one).
     sftp_root: Option<PathBuf>,
     modes: Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, u32>>>,
@@ -161,6 +163,53 @@ impl server::Handler for TestServer {
             }
         });
         Ok(())
+    }
+
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        let (address, port, handle) = (address.to_string(), *port, session.handle());
+        let Ok(listener) = tokio::net::TcpListener::bind((address.as_str(), port as u16)).await
+        else {
+            return Ok(false);
+        };
+        let task = tokio::spawn(async move {
+            while let Ok((mut tcp, peer)) = listener.accept().await {
+                let (address, handle) = (address.clone(), handle.clone());
+                tokio::spawn(async move {
+                    let opened = handle
+                        .channel_open_forwarded_tcpip(
+                            address,
+                            port,
+                            peer.ip().to_string(),
+                            peer.port().into(),
+                        )
+                        .await;
+                    if let Ok(c) = opened {
+                        let mut stream = c.into_stream();
+                        let _ = tokio::io::copy_bidirectional(&mut stream, &mut tcp).await;
+                    }
+                });
+            }
+        });
+        self.listeners.insert(port, task.abort_handle());
+        Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(
+        &mut self,
+        _address: &str,
+        port: u32,
+        _session: &mut Session,
+    ) -> Result<bool, Self::Error> {
+        let task = self.listeners.remove(&port);
+        if let Some(t) = &task {
+            t.abort();
+        }
+        Ok(task.is_some())
     }
 
     async fn pty_request(
@@ -836,4 +885,514 @@ async fn session_log_records_plain_output() {
     assert!(!text.contains("not logged"));
     assert!(!text.contains('\x1b') && !text.contains('\r'));
     sess.disconnect();
+}
+
+// ----- port forwarding ----------------------------------------------------------
+
+use nexterm::core::forward::{ForwardKind, PortForward};
+use nexterm::ssh::forward::ForwardState;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+/// A free port of this computer.
+fn free_port() -> u16 {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().port()
+}
+
+/// Sends back what it gets, and `bye` once the other side is done.
+async fn echo_service() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let (mut r, mut w) = c.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+                let _ = w.write_all(b"bye").await;
+                let _ = w.shutdown().await;
+            });
+        }
+    });
+    port
+}
+
+fn rule(kind: ForwardKind, listen_port: u16, port: u16) -> PortForward {
+    PortForward {
+        kind,
+        listen_port,
+        port,
+        ..Default::default()
+    }
+}
+
+async fn session_with(forwards: Vec<PortForward>) -> (TerminalSession, tempfile::TempDir) {
+    let addr = start_server("host_ed25519").await;
+    let dir = tempfile::tempdir().unwrap();
+    let kh = KnownHosts::new(dir.path().join("known_hosts"), Vec::new());
+    let mut cfg = config(addr, AuthMethod::Password);
+    cfg.forwards = forwards.clone();
+    let mut sess = connect(vec![cfg], &kh, HostKeyPolicy::Ask);
+    sess.set_forwards(&forwards);
+    drive(&mut sess, trust_and_password, |s| {
+        shows("WELCOME")(s) && s.forwards.iter().all(|(_, s)| *s != ForwardState::Starting)
+    })
+    .await;
+    (sess, dir)
+}
+
+/// Sends `data`, ends the sending side and returns everything that came back.
+async fn round_trip(mut c: TcpStream, data: &[u8]) -> Vec<u8> {
+    let (mut r, mut w) = c.split();
+    let mut got = Vec::new();
+    let send = async {
+        w.write_all(data).await.unwrap();
+        w.shutdown().await.unwrap();
+    };
+    let both = async { tokio::join!(send, r.read_to_end(&mut got)) };
+    tokio::time::timeout(Duration::from_secs(15), both)
+        .await
+        .expect("the forwarded connection did not finish")
+        .1
+        .unwrap();
+    got
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_remote_and_socks_forwarding_carry_data_both_ways() {
+    let service = echo_service().await;
+    let (local, remote, socks) = (free_port(), free_port(), free_port());
+    let (sess, _dir) = session_with(vec![
+        rule(ForwardKind::Local, local, service),
+        rule(ForwardKind::Remote, remote, service),
+        rule(ForwardKind::Dynamic, socks, 0),
+    ])
+    .await;
+    assert!(
+        sess.forwards
+            .iter()
+            .all(|(_, s)| *s == ForwardState::Active),
+        "{:?}",
+        sess.forwards
+    );
+    let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+    let mut want = data.clone();
+    want.extend(b"bye");
+    for port in [local, remote] {
+        let c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        assert!(round_trip(c, &data).await == want, "port {port}");
+    }
+    let mut c = TcpStream::connect(("127.0.0.1", socks)).await.unwrap();
+    c.write_all(&[5, 1, 0]).await.unwrap();
+    let mut hello = [0; 2];
+    c.read_exact(&mut hello).await.unwrap();
+    assert_eq!(hello, [5, 0]);
+    let mut req = vec![5, 1, 0, 3, 9];
+    req.extend(b"localhost");
+    req.extend(service.to_be_bytes());
+    c.write_all(&req).await.unwrap();
+    let mut answer = [0; 10];
+    c.read_exact(&mut answer).await.unwrap();
+    assert_eq!(answer[..2], [5, 0]);
+    assert!(round_trip(c, b"through socks").await == b"through socksbye");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_port_in_use_is_reported_and_the_shell_works() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let (mut sess, _dir) = session_with(vec![
+        rule(ForwardKind::Local, port, 1),
+        rule(ForwardKind::Remote, port, 1),
+    ])
+    .await;
+    for (_, s) in &sess.forwards {
+        assert!(matches!(s, ForwardState::Failed(_)), "{s:?}");
+    }
+    sess.write(&b"still here"[..]);
+    drive(&mut sess, trust_and_password, shows("still here")).await;
+    assert_eq!(sess.state, ConnState::Connected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_can_change_while_connected() {
+    let service = echo_service().await;
+    let (first, second) = (free_port(), free_port());
+    for kind in [ForwardKind::Local, ForwardKind::Remote] {
+        let (mut sess, _dir) = session_with(vec![rule(kind, first, service)]).await;
+        sess.set_forwards(&[rule(kind, second, service)]);
+        assert_eq!(sess.forwards[0].1, ForwardState::Starting);
+        drive(&mut sess, trust_and_password, |s| {
+            s.forwards[0].1 == ForwardState::Active
+        })
+        .await;
+        assert!(TcpStream::connect(("127.0.0.1", first)).await.is_err());
+        let c = TcpStream::connect(("127.0.0.1", second)).await.unwrap();
+        assert!(round_trip(c, b"x").await == b"xbye");
+        // Everything closes with the session.
+        sess.disconnect();
+        let closed = async {
+            while TcpStream::connect(("127.0.0.1", second)).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        if kind == ForwardKind::Local {
+            tokio::time::timeout(Duration::from_secs(5), closed)
+                .await
+                .expect("the port stayed open");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_does_not_read_does_not_freeze_the_shell() {
+    // Sends 12 MB at once, more than the queue of a channel holds.
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let service = l.local_addr().unwrap().port();
+    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = sent.clone();
+    tokio::spawn(async move {
+        let (mut c, _) = l.accept().await.unwrap();
+        c.write_all(&vec![7u8; 12 << 20]).await.unwrap();
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        c.shutdown().await.unwrap();
+    });
+    let port = free_port();
+    let (mut sess, _dir) = session_with(vec![rule(ForwardKind::Local, port, service)]).await;
+    let mut c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let start = Instant::now();
+    sess.write(&b"responsive"[..]);
+    drive(&mut sess, trust_and_password, shows("responsive")).await;
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    // Nothing is lost for the slow program.
+    let mut got = Vec::new();
+    tokio::time::timeout(Duration::from_secs(15), c.read_to_end(&mut got))
+        .await
+        .expect("the data did not arrive")
+        .unwrap();
+    assert_eq!(got.len(), 12 << 20);
+    assert!(sent.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+// ----- key login ----------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_is_added_without_touching_the_others() {
+    use nexterm::ssh::keys;
+    let root = tempfile::tempdir().unwrap();
+    let addr = serve("host_ed25519", Some(root.path().to_path_buf())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let kh = KnownHosts::new(dir.path().join("known_hosts"), Vec::new());
+    let mut sess = connect(
+        vec![config(addr, AuthMethod::Password)],
+        &kh,
+        HostKeyPolicy::Ask,
+    );
+    drive(&mut sess, trust_and_password, shows("WELCOME")).await;
+    sess.request_sftp();
+    drive(&mut sess, trust_and_password, |s| s.sftp.is_some()).await;
+    let Some(nexterm::sftp::Remote::Sftp(sftp)) = sess.sftp.clone() else {
+        panic!("no sftp: {:?}", sess.sftp_error);
+    };
+    let a = keys::create(&dir.path().join("a"), "first", "").unwrap();
+    let b = keys::create(&dir.path().join("b"), "second", "").unwrap();
+    let file = root.path().join(".ssh").join("authorized_keys");
+
+    // The folder and the file are created.
+    let done = keys::install(&sftp, &a.public).await.unwrap();
+    assert!(done.added && done.loose.is_none(), "{done:?}");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{}\n", a.public)
+    );
+    // A second time changes nothing.
+    assert!(!keys::install(&sftp, &a.public).await.unwrap().added);
+    // A file without a line end at its end keeps its last line.
+    let old = format!("# mine\n{}", a.public);
+    std::fs::write(&file, &old).unwrap();
+    assert!(keys::install(&sftp, &b.public).await.unwrap().added);
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{old}\n{}\n", b.public)
+    );
+    assert!(keys::install(&sftp, "not a key").await.is_err());
+}
+
+// ----- transfers over a connection that breaks ------------------------------------
+
+/// An SSH server on a runtime of its own, so it can be shut down with all
+/// its connections, as if the network was cut.
+struct Breakable {
+    rt: Option<tokio::runtime::Runtime>,
+    addr: SocketAddr,
+}
+
+impl Breakable {
+    async fn start(root: &std::path::Path) -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let root = root.to_path_buf();
+        let addr = rt
+            .spawn(async move { serve("host_ed25519", Some(root)).await })
+            .await
+            .unwrap();
+        Self { rt: Some(rt), addr }
+    }
+
+    fn cut(&mut self) {
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
+    }
+
+    async fn connect(&self) -> (TerminalSession, Remote) {
+        let dir = tempfile::tempdir().unwrap();
+        let kh = KnownHosts::new(dir.path().join("known_hosts"), vec![]);
+        let mut sess = connect(
+            vec![config(self.addr, AuthMethod::Password)],
+            &kh,
+            HostKeyPolicy::Ask,
+        );
+        drive(&mut sess, trust_and_password, shows("WELCOME")).await;
+        sess.request_sftp();
+        drive(&mut sess, trust_and_password, |s| s.sftp.is_some()).await;
+        let sftp = sess.sftp.clone().unwrap();
+        (sess, sftp)
+    }
+}
+
+impl Drop for Breakable {
+    fn drop(&mut self) {
+        self.cut();
+    }
+}
+
+const BIG: usize = 48 << 20;
+
+/// Lets the queue run until the first job has moved `bytes`, then cuts the
+/// connection and waits for the job to notice.
+async fn run_until_cut(q: &mut TransferQueue, sftp: Remote, server: &mut Breakable, bytes: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let rt = tokio::runtime::Handle::current();
+    q.pump(2, &rt, |_| Some(sftp.clone()));
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while q.jobs[0].progress.done.load(Relaxed) < bytes {
+        assert!(Instant::now() < deadline, "no progress");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    server.cut();
+    while q.jobs[0].state == JobState::Running {
+        assert!(Instant::now() < deadline, "the job did not stop");
+        assert!(q.poll().is_empty(), "{:?}", q.jobs[0].state);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(q.jobs[0].state, JobState::Waiting);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn interrupted_transfers_go_on_where_they_stopped() {
+    use std::sync::atomic::Ordering::Relaxed;
+    for direction in [Direction::Upload, Direction::Download] {
+        let (remote, local) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (from, to) = match direction {
+            Direction::Upload => (local.path(), remote.path()),
+            Direction::Download => (remote.path(), local.path()),
+        };
+        // A folder: "a" is complete when the big file breaks off.
+        std::fs::create_dir(from.join("d")).unwrap();
+        std::fs::write(from.join("d/a"), b"small").unwrap();
+        let data = pattern(BIG, 9);
+        std::fs::write(from.join("d/big"), &data).unwrap();
+        std::fs::write(from.join("d/c"), b"last").unwrap();
+
+        let mut server = Breakable::start(remote.path()).await;
+        let (_sess, sftp) = server.connect().await;
+        let mut q = TransferQueue::new(None);
+        q.add(1, direction, local.path().join("d"), "/d".into(), true);
+        run_until_cut(&mut q, sftp, &mut server, 4 << 20).await;
+        let kept = std::fs::metadata(to.join("d/big")).unwrap().len();
+        assert!(kept > 0 && kept < BIG as u64, "{kept}");
+
+        // While the tab reconnects, the job waits.
+        let rt = tokio::runtime::Handle::current();
+        q.pump(2, &rt, |_| transfer::Access::Soon);
+        assert_eq!(q.jobs[0].state, JobState::Waiting);
+
+        let server = Breakable::start(remote.path()).await;
+        let (_sess, sftp) = server.connect().await;
+        settle(&mut q, &Some(sftp)).await;
+        assert_eq!(q.jobs[0].state, JobState::Done);
+        assert!(std::fs::read(to.join("d/big")).unwrap() == data);
+        assert_eq!(std::fs::read(to.join("d/a")).unwrap(), b"small");
+        assert_eq!(std::fs::read(to.join("d/c")).unwrap(), b"last");
+        let p = &q.jobs[0].progress;
+        assert!(
+            p.skipped.load(Relaxed) > 1 << 20,
+            "{direction:?} started again"
+        );
+        assert_eq!(p.done.load(Relaxed), p.total.load(Relaxed));
+        assert_eq!(p.files_done.load(Relaxed), 3);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_source_is_sent_from_the_start() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (remote, local) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let file = local.path().join("big");
+    std::fs::write(&file, pattern(BIG, 1)).unwrap();
+    let mut server = Breakable::start(remote.path()).await;
+    let (_sess, sftp) = server.connect().await;
+    let mut q = TransferQueue::new(None);
+    q.add(1, Direction::Upload, file.clone(), "/big".into(), false);
+    run_until_cut(&mut q, sftp, &mut server, 4 << 20).await;
+    let new = pattern(3_000_000, 77);
+    std::fs::write(&file, &new).unwrap();
+    let server = Breakable::start(remote.path()).await;
+    let (_sess, sftp) = server.connect().await;
+    settle(&mut q, &Some(sftp)).await;
+    assert_eq!(q.jobs[0].state, JobState::Done);
+    assert_eq!(q.jobs[0].progress.skipped.load(Relaxed), 0);
+    assert!(std::fs::read(remote.path().join("big")).unwrap() == new);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn giving_up_a_waiting_transfer_removes_the_part() {
+    for direction in [Direction::Upload, Direction::Download] {
+        let (remote, local) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (from, to) = match direction {
+            Direction::Upload => (local.path(), remote.path()),
+            Direction::Download => (remote.path(), local.path()),
+        };
+        std::fs::write(from.join("big"), pattern(BIG, 2)).unwrap();
+        let mut server = Breakable::start(remote.path()).await;
+        let (_sess, sftp) = server.connect().await;
+        let mut q = TransferQueue::new(None);
+        q.add(1, direction, local.path().join("big"), "/big".into(), false);
+        run_until_cut(&mut q, sftp, &mut server, 4 << 20).await;
+        // The tab was disconnected for good: failed, but Retry continues.
+        let rt = tokio::runtime::Handle::current();
+        q.pump(2, &rt, |_| None);
+        assert_eq!(q.poll().len(), 1);
+        assert!(q.jobs[0].can_continue());
+        assert!(to.join("big").exists());
+        q.clear_finished();
+        assert!(q.jobs.is_empty());
+        let server = Breakable::start(remote.path()).await;
+        let (_sess, sftp) = server.connect().await;
+        q.pump(2, &rt, |_| Some(sftp.clone()));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while to.join("big").exists() {
+            assert!(
+                Instant::now() < deadline,
+                "{direction:?}: the part was left"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(from.join("big").exists());
+    }
+}
+
+// ----- editing files of the server ------------------------------------------------
+
+use nexterm::sftp::edit::{EditEvent, EditState, Edits};
+
+/// Polls until something is reported.
+async fn next_event(edits: &mut Edits, sftp: &Option<Remote>) -> EditEvent {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let rt = tokio::runtime::Handle::current();
+    loop {
+        if let Some(e) = edits.poll(&rt, |_| sftp.clone().into()).pop() {
+            return e;
+        }
+        assert!(Instant::now() < deadline, "{:?}", edits.items[0].state);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_file_goes_back_to_the_server() {
+    let (root, copies) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let conf = root.path().join("app.conf");
+    std::fs::write(&conf, "port = 1\n").unwrap();
+    let (_sess, sftp) = sftp_connect(root.path()).await;
+    let access = Some(sftp.clone());
+    let rt = tokio::runtime::Handle::current();
+    let mut edits = Edits::new(copies.path().join("edits"), None);
+    assert!(edits.open(1, "/app.conf", &sftp, &rt).is_none());
+    let EditEvent::Open(local) = next_event(&mut edits, &access).await else {
+        panic!("not opened");
+    };
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), "port = 1\n");
+    // Asking again opens the same copy.
+    assert_eq!(
+        edits.open(1, "/app.conf", &sftp, &rt),
+        Some(EditEvent::Open(local.clone()))
+    );
+    let uploaded = EditEvent::Uploaded {
+        tab_id: 1,
+        name: "app.conf".into(),
+    };
+    for text in ["port = 2\n", "port = 3 and longer\n", "3\n"] {
+        std::fs::write(&local, text).unwrap();
+        assert_eq!(next_event(&mut edits, &access).await, uploaded);
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), text);
+    }
+
+    // Someone else changes it: nothing is overwritten without asking.
+    std::fs::write(&conf, "changed by someone else\n").unwrap();
+    std::fs::write(&local, "mine\n").unwrap();
+    assert!(matches!(
+        next_event(&mut edits, &access).await,
+        EditEvent::Conflict { .. }
+    ));
+    let theirs = std::fs::read_to_string(&conf).unwrap();
+    assert_eq!(theirs, "changed by someone else\n");
+    assert!(edits.items[0].is_unsent());
+    edits.overwrite(edits.items[0].id);
+    assert_eq!(next_event(&mut edits, &access).await, uploaded);
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), "mine\n");
+
+    // Without a connection the change waits; giving up keeps the copy.
+    std::fs::write(&local, "offline\n").unwrap();
+    for _ in 0..80 {
+        assert!(edits.poll(&rt, |_| None.into()).is_empty());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(edits.items[0].state, EditState::Synced);
+    assert!(edits.items[0].is_unsent());
+    assert_eq!(edits.stop(edits.items[0].id), Some(local.clone()));
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), "offline\n");
+    assert!(edits.left_behind().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn copies_the_server_has_are_deleted() {
+    let (root, copies) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(root.path().join("a"), "x").unwrap();
+    let (_sess, sftp) = sftp_connect(root.path()).await;
+    let access = Some(sftp.clone());
+    let rt = tokio::runtime::Handle::current();
+    let mut edits = Edits::new(copies.path().join("edits"), None);
+    edits.open(1, "/a", &sftp, &rt);
+    assert!(matches!(
+        next_event(&mut edits, &access).await,
+        EditEvent::Open(_)
+    ));
+    assert_eq!(edits.stop(edits.items[0].id), None);
+    assert!(edits.left_behind().is_none());
+    edits.open(1, "/missing", &sftp, &rt);
+    assert!(matches!(
+        next_event(&mut edits, &access).await,
+        EditEvent::Failed { .. }
+    ));
+    assert!(edits.items.is_empty());
 }

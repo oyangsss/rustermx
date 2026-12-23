@@ -7,9 +7,11 @@
 //! close). Secrets typed by the user are held in `Zeroizing` buffers and are
 //! never logged.
 
+use crate::core::forward::PortForward;
 use crate::core::session::{AuthMethod, ProxyKind, SecretKind, SessionConfig};
 use crate::core::settings::HostKeyPolicy;
 use crate::security::{secret_answer, Slot};
+use crate::ssh::forward::{self, Routes, Rules};
 use crate::ssh::known_hosts::{self, HostKeyStatus, KnownHosts};
 use crate::ssh::proxy;
 use crate::ssh::stream::{Backlog, Buffered};
@@ -267,13 +269,15 @@ enum Refusal {
     Declined,
 }
 
-struct ClientHandler {
+pub struct ClientHandler {
     host: String,
     port: u16,
     known_hosts: KnownHosts,
     policy: HostKeyPolicy,
     prompter: Prompter,
     refusal: Arc<Mutex<Option<Refusal>>>,
+    /// Remote port forwardings (only the last hop has any).
+    routes: Routes,
 }
 
 impl ClientHandler {
@@ -349,6 +353,20 @@ impl Handler for ClientHandler {
         }
     }
 
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        _connected_address: &str,
+        connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        self.routes.accept(channel, connected_port, reply);
+        Ok(())
+    }
+
     async fn auth_banner(
         &mut self,
         banner: &str,
@@ -390,10 +408,11 @@ fn client_config(cfg: &SessionConfig) -> Arc<client::Config> {
 async fn establish(
     params: &SshParams,
     prompter: &Prompter,
-) -> anyhow::Result<(Vec<Handle<ClientHandler>>, Backlog)> {
+    routes: &Routes,
+) -> anyhow::Result<(Vec<Arc<Handle<ClientHandler>>>, Backlog)> {
     let events = &prompter.events;
     let hops = params.chain.len();
-    let mut handles: Vec<Handle<ClientHandler>> = Vec::with_capacity(hops);
+    let mut handles: Vec<Arc<Handle<ClientHandler>>> = Vec::with_capacity(hops);
     let mut backlog = Backlog::default();
     for (i, cfg) in params.chain.iter().enumerate() {
         let endpoint = cfg.endpoint();
@@ -415,6 +434,11 @@ async fn establish(
             policy: params.policy,
             prompter: prompter.clone(),
             refusal: refusal.clone(),
+            routes: if i + 1 == hops {
+                routes.clone()
+            } else {
+                Routes::default()
+            },
         };
         let config = client_config(cfg);
         let connected = if let Some(prev) = handles.last() {
@@ -517,7 +541,7 @@ async fn establish(
         )));
         authenticate(&mut handle, cfg, prompter, &params.secrets).await?;
         tracing::info!("authenticated to {endpoint}");
-        handles.push(handle);
+        handles.push(Arc::new(handle));
     }
     Ok((handles, backlog))
 }
@@ -908,12 +932,20 @@ pub fn startup_input(cfg: &SessionConfig) -> String {
     init
 }
 
-/// Drains commands until the UI closes the session; remembers resizes.
-async fn wait_for_close(rx: &mut UnboundedReceiver<ConnCommand>, size: &mut GridSize) {
+/// Drains commands until the UI closes the session; remembers resizes and
+/// changed port forwardings.
+async fn wait_for_close(
+    rx: &mut UnboundedReceiver<ConnCommand>,
+    size: &mut GridSize,
+    forwards: &mut Vec<PortForward>,
+    open_sftp: &mut bool,
+) {
     loop {
         match rx.recv().await {
             Some(ConnCommand::Resize(s)) => *size = s,
-            Some(ConnCommand::Input(_) | ConnCommand::Paste(_) | ConnCommand::OpenSftp) => {}
+            Some(ConnCommand::Input(_) | ConnCommand::Paste(_)) => {}
+            Some(ConnCommand::OpenSftp) => *open_sftp = true,
+            Some(ConnCommand::Forwards(f)) => *forwards = f,
             Some(ConnCommand::Close) | None => return,
         }
     }
@@ -956,6 +988,7 @@ async fn sftp_only(
     handle: &Handle<ClientHandler>,
     events: &ConnSender,
     rx: &mut UnboundedReceiver<ConnCommand>,
+    ports: &Rules,
 ) -> anyhow::Result<()> {
     let sftp = open_sftp(handle).await?;
     events.send(ConnEvent::Sftp(Ok(crate::sftp::Remote::Sftp(sftp))));
@@ -965,23 +998,26 @@ async fn sftp_only(
     tokio::pin!(asleep);
     loop {
         tokio::select! {
-            _ = &mut asleep => return Err(interruption("connection lost")),
-            cmd = rx.recv() => match cmd {
-                Some(ConnCommand::OpenSftp) => send_sftp(handle, events).await,
-                Some(ConnCommand::Input(_) | ConnCommand::Paste(_) | ConnCommand::Resize(_)) => {}
-                Some(ConnCommand::Close) | None => {
-                    let _ = handle
-                        .disconnect(Disconnect::ByApplication, "closed by user", "en")
-                        .await;
-                    return Ok(());
-                }
-            },
-            _ = check.tick() => {
-                if handle.is_closed() {
-                    return Err(interruption("connection lost"));
-                }
-            }
+                   _ = &mut asleep => return Err(interruption("connection lost")),
+                   cmd = rx.recv() => match cmd {
+                       Some(ConnCommand::OpenSftp) => send_sftp(handle, events).await,
+                       Some(ConnCommand::Forwards(f)) => {
+        let _ = ports.send(f);
         }
+                       Some(ConnCommand::Input(_) | ConnCommand::Paste(_) | ConnCommand::Resize(_)) => {}
+                       Some(ConnCommand::Close) | None => {
+                           let _ = handle
+                               .disconnect(Disconnect::ByApplication, "closed by user", "en")
+                               .await;
+                           return Ok(());
+                       }
+                   },
+                   _ = check.tick() => {
+                       if handle.is_closed() {
+                           return Err(interruption("connection lost"));
+                       }
+                   }
+               }
     }
 }
 
@@ -1011,7 +1047,7 @@ async fn write_input(
                     .window_change(s.cols.into(), s.rows.into(), 0, 0)
                     .await?;
             }
-            ConnCommand::OpenSftp | ConnCommand::Close => {}
+            ConnCommand::OpenSftp | ConnCommand::Forwards(_) | ConnCommand::Close => {}
         }
     }
     Ok(())
@@ -1028,15 +1064,25 @@ async fn session(
         prompting: Arc::default(),
     };
     let mut size = params.size;
+    let mut open_sftp = params.open_sftp;
+    let mut forwards = params
+        .chain
+        .last()
+        .map(|c| c.forwards.clone())
+        .unwrap_or_default();
+    let routes = Routes::default();
     let (handles, backlog) = tokio::select! {
-        r = establish(&params, &prompter) => r?,
-        _ = wait_for_close(&mut rx, &mut size) => return Ok(()),
+        r = establish(&params, &prompter, &routes) => r?,
+        _ = wait_for_close(&mut rx, &mut size, &mut forwards, &mut open_sftp) => return Ok(()),
     };
     let handle = handles.last().ok_or_else(|| anyhow!("no connection"))?;
     let target = params.chain.last().ok_or_else(|| anyhow!("no target"))?;
 
+    let ports = forward::start(handle.clone(), routes, events.clone());
+
     if !params.shell {
-        return sftp_only(handle, events, &mut rx).await;
+        let _ = ports.send(forwards);
+        return sftp_only(handle, events, &mut rx, &ports).await;
     }
 
     let channel = handle
@@ -1070,9 +1116,10 @@ async fn session(
     if !init.is_empty() {
         channel.data(init.as_bytes()).await?;
     }
-    if params.open_sftp {
+    if open_sftp {
         send_sftp(handle, events).await;
     }
+    let _ = ports.send(forwards);
 
     // Writing waits while the server does not read (a large paste). Output
     // must still be read meanwhile, or both sides wait for each other, so
@@ -1090,47 +1137,50 @@ async fn session(
     loop {
         let sync_pending = feeder.sync_pending();
         tokio::select! {
-            msg = channel.wait() => match msg {
-                Some(ChannelMsg::Data { data }) => {
-                    feeder.feed(&term, &data);
-                    crate::terminal::logging::log_output(&params.log, &data);
-                    events.repaint();
-                }
-                Some(ChannelMsg::ExtendedData { data, .. }) => {
-                    feeder.feed(&term, &data);
-                    crate::terminal::logging::log_output(&params.log, &data);
-                    events.repaint();
-                }
-                Some(ChannelMsg::ExitStatus { exit_status: s }) => exit_status = Some(s),
-                Some(ChannelMsg::Close) => {
-                    closed_by_server = true;
-                    break;
-                }
-                Some(_) => {}
-                None => break,
-            },
-            cmd = rx.recv() => match cmd {
-                Some(c @ (ConnCommand::Input(_) | ConnCommand::Paste(_) | ConnCommand::Resize(_))) => {
-                    let _ = input.send(c);
-                }
-                Some(ConnCommand::OpenSftp) => send_sftp(handle, events).await,
-                Some(ConnCommand::Close) | None => {
-                    writing.abort();
-                    let _ = handle
-                        .disconnect(Disconnect::ByApplication, "closed by user", "en")
-                        .await;
-                    return Ok(());
-                }
-            },
-            _ = &mut asleep => break,
-            // Writing failed: the connection is going away. What the server
-            // still sent (an exit status, say) is read before ending.
-            _ = &mut writing, if can_write => can_write = false,
-            _ = tokio::time::sleep(SYNC_FLUSH), if sync_pending => {
-                feeder.flush_sync(&term);
-                events.repaint();
-            }
+                   msg = channel.wait() => match msg {
+                       Some(ChannelMsg::Data { data }) => {
+                           feeder.feed(&term, &data);
+                           crate::terminal::logging::log_output(&params.log, &data);
+                           events.repaint();
+                       }
+                       Some(ChannelMsg::ExtendedData { data, .. }) => {
+                           feeder.feed(&term, &data);
+                           crate::terminal::logging::log_output(&params.log, &data);
+                           events.repaint();
+                       }
+                       Some(ChannelMsg::ExitStatus { exit_status: s }) => exit_status = Some(s),
+                       Some(ChannelMsg::Close) => {
+                           closed_by_server = true;
+                           break;
+                       }
+                       Some(_) => {}
+                       None => break,
+                   },
+                   cmd = rx.recv() => match cmd {
+                       Some(c @ (ConnCommand::Input(_) | ConnCommand::Paste(_) | ConnCommand::Resize(_))) => {
+                           let _ = input.send(c);
+                       }
+                       Some(ConnCommand::OpenSftp) => send_sftp(handle, events).await,
+                       Some(ConnCommand::Forwards(f)) => {
+        let _ = ports.send(f);
         }
+                       Some(ConnCommand::Close) | None => {
+                           writing.abort();
+                           let _ = handle
+                               .disconnect(Disconnect::ByApplication, "closed by user", "en")
+                               .await;
+                           return Ok(());
+                       }
+                   },
+                   _ = &mut asleep => break,
+                   // Writing failed: the connection is going away. What the server
+                   // still sent (an exit status, say) is read before ending.
+                   _ = &mut writing, if can_write => can_write = false,
+                   _ = tokio::time::sleep(SYNC_FLUSH), if sync_pending => {
+                       feeder.flush_sync(&term);
+                       events.repaint();
+                   }
+               }
     }
     if feeder.sync_pending() {
         feeder.flush_sync(&term);

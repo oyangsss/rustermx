@@ -147,6 +147,7 @@ fn row(ui: &mut Ui, job: &Job, t: &Tokens, out: &mut Vec<RowAction>) {
     let (status, color) = match &job.state {
         JobState::Queued => ("Queued", t.text_muted),
         JobState::Running => ("", t.text_secondary),
+        JobState::Waiting => ("Waiting for the connection", t.warn),
         JobState::Done => ("Done", t.ok),
         JobState::Cancelled => ("Cancelled", t.text_muted),
         JobState::Failed(_) => ("Failed", t.err),
@@ -196,7 +197,12 @@ fn row(ui: &mut Ui, job: &Job, t: &Tokens, out: &mut Vec<RowAction>) {
             ));
         }
         _ => {
-            buttons.push((Icon::Refresh, "Retry", RowAction::Retry(job.id)));
+            let tip = if job.can_continue() {
+                "Continue where it stopped"
+            } else {
+                "Retry"
+            };
+            buttons.push((Icon::Refresh, tip, RowAction::Retry(job.id)));
             buttons.push((
                 Icon::Close,
                 "Remove from the list",
@@ -367,9 +373,7 @@ pub fn header(
             )
             .clicked()
             {
-                let keep: Vec<u64> = ids.to_vec();
-                q.jobs
-                    .retain(|j| !keep.contains(&j.id) || j.state.is_active());
+                q.clear(ids);
             }
             if active > 0 && super::widgets::small_button(ui, "Cancel all").clicked() {
                 for id in ids {

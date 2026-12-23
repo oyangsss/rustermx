@@ -23,6 +23,9 @@ use zeroize::Zeroizing;
 
 use eframe::egui;
 
+#[path = "support/sftp_server.rs"]
+mod sftp_server;
+
 // ----- test server ------------------------------------------------------------------
 
 #[derive(Default)]
@@ -38,13 +41,22 @@ struct Counters {
 #[derive(Clone, Default)]
 struct Srv {
     counters: Arc<Counters>,
+    /// Folder served over SFTP.
+    root: Option<PathBuf>,
+    channels: Arc<Mutex<std::collections::HashMap<ChannelId, Channel<Msg>>>>,
+    /// Channels that belong to SFTP, not to the echoing shell.
+    files: Arc<Mutex<std::collections::HashSet<ChannelId>>>,
 }
 
 impl server::Server for Srv {
     type Handler = Self;
     fn new_client(&mut self, _: Option<SocketAddr>) -> Self {
         self.counters.connections.fetch_add(1, Ordering::SeqCst);
-        self.clone()
+        Self {
+            channels: Arc::default(),
+            files: Arc::default(),
+            ..self.clone()
+        }
     }
 }
 
@@ -62,11 +74,31 @@ impl server::Handler for Srv {
 
     async fn channel_open_session(
         &mut self,
-        _channel: Channel<Msg>,
+        channel: Channel<Msg>,
         reply: server::ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.channels.lock().unwrap().insert(channel.id(), channel);
         reply.accept().await;
+        Ok(())
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        id: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let channel = self.channels.lock().unwrap().remove(&id);
+        match (name, channel, self.root.clone()) {
+            ("sftp", Some(channel), Some(root)) => {
+                self.files.lock().unwrap().insert(id);
+                session.channel_success(id)?;
+                let handler = sftp_server::FsSftp::new(root, Arc::default());
+                tokio::spawn(russh_sftp::server::run(channel.into_stream(), handler));
+            }
+            _ => session.channel_failure(id)?,
+        }
         Ok(())
     }
 
@@ -105,6 +137,8 @@ impl server::Handler for Srv {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        // A channel that is kept but not read stops the connection.
+        self.channels.lock().unwrap().remove(&channel);
         session.channel_success(channel)?;
         session.data(channel, b"WELCOME\r\n$ ".to_vec())?;
         Ok(())
@@ -116,6 +150,9 @@ impl server::Handler for Srv {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if self.files.lock().unwrap().contains(&channel) {
+            return Ok(());
+        }
         if data == [4] {
             // Ctrl+D: the shell ends.
             session.exit_status_request(channel, 0)?;
@@ -141,6 +178,13 @@ fn start_server() -> (SocketAddr, Arc<Counters>, tokio::runtime::Runtime) {
 }
 
 fn start_server_at(at: SocketAddr) -> (SocketAddr, Arc<Counters>, tokio::runtime::Runtime) {
+    start_server_with(at, None)
+}
+
+fn start_server_with(
+    at: SocketAddr,
+    root: Option<PathBuf>,
+) -> (SocketAddr, Arc<Counters>, tokio::runtime::Runtime) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -156,7 +200,10 @@ fn start_server_at(at: SocketAddr) -> (SocketAddr, Arc<Counters>, tokio::runtime
     });
     let listener = rt.block_on(tokio::net::TcpListener::bind(at)).unwrap();
     let addr = listener.local_addr().unwrap();
-    let srv = Srv::default();
+    let srv = Srv {
+        root,
+        ..Default::default()
+    };
     let counters = srv.counters.clone();
     rt.spawn(async move {
         let mut s = srv;
@@ -1030,4 +1077,212 @@ fn automatic_reconnect_can_be_switched_off() {
     drop_server(rt);
     h.until("the end", |app| !app.terminals[&tab].state.is_open());
     assert_eq!(retrying(&h.app, tab), None);
+}
+
+// ----- snippets, finished commands, forwardings, transfers -------------------------------
+
+#[test]
+fn a_snippet_asks_for_its_values_and_is_sent() {
+    let (addr, _, _rt) = start_server();
+    let mut h = Harness::new();
+    let plain = nexterm::core::snippets::Snippet {
+        name: "uptime".into(),
+        command: "uptime".into(),
+        ..Default::default()
+    };
+    let asks = nexterm::core::snippets::Snippet {
+        name: "restart".into(),
+        command: "systemctl restart {{service=nginx}}".into(),
+        ..Default::default()
+    };
+    let (a, b) = (plain.id, asks.id);
+    h.app.snippets.save(plain);
+    h.app.snippets.save(asks);
+    // Without a terminal nothing happens.
+    h.act(Action::UseSnippet(a));
+    let tab = h.open_terminal(addr);
+    h.act(Action::UseSnippet(a));
+    h.until("the snippet", |app| screen(app, tab).contains("$ uptime"));
+    h.act(Action::UseSnippet(b));
+    assert!(h.app.view.snippet_fill.is_some());
+    assert!(!screen(&h.app, tab).contains("systemctl"));
+    h.press(egui::Key::Enter, egui::Modifiers::NONE);
+    h.until("the filled snippet", |app| {
+        screen(app, tab).contains("systemctl restart nginx")
+    });
+    assert!(h.app.view.snippet_fill.is_none());
+}
+
+#[test]
+fn a_long_command_in_another_tab_is_announced() {
+    let (addr, _, _rt) = start_server();
+    let mut h = Harness::new();
+    h.app.settings.terminal.notify_after_secs = 1;
+    let first = h.open_terminal(addr);
+    let id = h.add_session(addr, "other");
+    let second = h.open_connected(id);
+    // The test server echoes, so the test plays the shell too.
+    let run = |h: &mut Harness, tab: u64, ms: u64| {
+        h.app.terminals[&tab].write(b"make\r".to_vec());
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            h.frame();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        h.app.terminals[&tab].write(b"\n$ ".to_vec());
+        let end = Instant::now() + Duration::from_millis(900);
+        while Instant::now() < end {
+            h.frame();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    // In view, or quick: no word about it.
+    run(&mut h, second, 1_300);
+    run(&mut h, first, 200);
+    assert!(!h.app.terminals[&first].unseen_result);
+    assert!(!h.app.terminals[&second].unseen_result);
+    let toasts = h.app.toasts.len();
+    run(&mut h, first, 1_300);
+    assert!(h.app.terminals[&first].unseen_result);
+    assert_eq!(h.app.toasts.len(), toasts + 1);
+    // Looking at the tab clears its mark.
+    h.act(Action::ActivateTab(first));
+    assert!(!h.app.terminals[&first].unseen_result);
+    // Switched off.
+    h.act(Action::ActivateTab(second));
+    h.app.settings.terminal.notify_finished = false;
+    run(&mut h, first, 1_300);
+    assert!(!h.app.terminals[&first].unseen_result);
+}
+
+#[test]
+fn port_forwardings_come_back_with_the_connection() {
+    use nexterm::core::forward::{ForwardKind, PortForward};
+    use nexterm::ssh::forward::ForwardState;
+    let (addr, _, rt) = start_server();
+    let mut h = Harness::new();
+    let id = h.add_session(addr, "tunnel");
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let mut s = h.app.sessions.get(id).unwrap().clone();
+    s.forwards = vec![PortForward {
+        kind: ForwardKind::Dynamic,
+        listen_port: port,
+        ..Default::default()
+    }];
+    h.app.sessions.update(s);
+    let tab = h.open_connected(id);
+    let active = move |app: &NexTermApp| {
+        app.terminals[&tab]
+            .forwards
+            .first()
+            .is_some_and(|(_, s)| *s == ForwardState::Active)
+    };
+    h.until("the forwarding", active);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+    drop_server(rt);
+    h.until("the failure", |app| retrying(app, tab).is_some());
+    let (_, _, _rt) = start_server_at(addr);
+    h.until("the connection", |app| connected(app, tab));
+    h.until("the forwarding again", active);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+}
+
+#[test]
+fn a_transfer_goes_on_after_the_tab_reconnected() {
+    use nexterm::sftp::transfer::{Direction, JobState};
+    let root = tempfile::tempdir().unwrap();
+    let (addr, _, rt) = start_server_with(
+        "127.0.0.1:0".parse().unwrap(),
+        Some(root.path().to_path_buf()),
+    );
+    let mut h = Harness::new();
+    let data: Vec<u8> = (0..48u32 << 20).map(|i| (i % 253) as u8).collect();
+    let file = h.dir.path().join("big.bin");
+    std::fs::write(&file, &data).unwrap();
+    let tab = h.open_terminal(addr);
+    h.app
+        .transfers
+        .add(tab, Direction::Upload, file, "/big.bin".into(), false);
+    let moved = |app: &NexTermApp| {
+        let p = &app.transfers.jobs[0].progress;
+        p.done.load(Ordering::Relaxed)
+    };
+    // The file panel is closed: SFTP is opened for the transfer.
+    h.until("progress", |app| moved(app) > 1 << 20);
+    drop_server(rt);
+    h.until("the job to wait", |app| {
+        app.transfers.jobs[0].state == JobState::Waiting
+    });
+    let (_, _, _rt) = start_server_with(addr, Some(root.path().to_path_buf()));
+    h.until("the transfer", |app| {
+        !app.transfers.jobs[0].state.is_active()
+    });
+    let job = &h.app.transfers.jobs[0];
+    assert_eq!(job.state, JobState::Done);
+    assert!(job.progress.skipped.load(Ordering::Relaxed) > 0);
+    assert!(std::fs::read(root.path().join("big.bin")).unwrap() == data);
+}
+
+#[test]
+fn closing_a_tab_keeps_edits_that_were_not_sent() {
+    use nexterm::sftp::edit::EditState;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("a.conf"), "old").unwrap();
+    std::fs::write(root.path().join("b.conf"), "old").unwrap();
+    let (addr, _, _rt) = start_server_with(
+        "127.0.0.1:0".parse().unwrap(),
+        Some(root.path().to_path_buf()),
+    );
+    let mut h = Harness::new();
+    // An "editor" that ends at once.
+    h.app.settings.sftp.editor = Some(std::env::current_exe().unwrap().with_file_name("none"));
+    let tab = h.open_terminal(addr);
+    h.act(Action::ToggleFiles(tab));
+    h.until("SFTP", |app| app.terminals[&tab].sftp.is_some());
+    h.app.edit_remote(tab, "/a.conf");
+    h.app.edit_remote(tab, "/b.conf");
+    h.until("the files", |app| {
+        app.edits.items.len() == 2 && app.edits.items.iter().all(|e| e.state == EditState::Synced)
+    });
+    let (a, b) = (
+        h.app.edits.items[0].local.clone(),
+        h.app.edits.items[1].local.clone(),
+    );
+    std::fs::write(&a, "saved").unwrap();
+    h.until("the upload", |app| app.edits.items[0].saves == 1);
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("a.conf")).unwrap(),
+        "saved"
+    );
+    h.app.disconnect_tab(tab);
+    std::fs::write(&b, "not sent").unwrap();
+    h.settle();
+    h.act(Action::CloseTab(tab));
+    h.until("the end of editing", |app| app.edits.items.is_empty());
+    assert!(!a.exists(), "the server has it");
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "not sent");
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("b.conf")).unwrap(),
+        "old"
+    );
+}
+
+#[test]
+fn the_file_panel_can_be_opened_while_connecting() {
+    let root = tempfile::tempdir().unwrap();
+    let (addr, _, _rt) = start_server_with(
+        "127.0.0.1:0".parse().unwrap(),
+        Some(root.path().to_path_buf()),
+    );
+    let mut h = Harness::new();
+    let id = h.add_session(addr, "server");
+    h.app.actions.push(Action::OpenSession(id));
+    h.frame();
+    let tab = h.app.workspace.active_id().unwrap();
+    assert!(!h.connected(tab), "still connecting");
+    h.app.actions.push(Action::ToggleFiles(tab));
+    h.until("SFTP", |app| app.terminals[&tab].sftp.is_some());
 }

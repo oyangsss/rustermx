@@ -6,6 +6,45 @@ All notable changes to NexTerm are listed here. The format follows
 
 ## [Unreleased]
 
+### Port forwarding and everyday work
+
+Screenshots: `docs/screenshots/productivity/`.
+
+#### Added
+- **Port forwarding** for SSH sessions: local, remote and SOCKS5 (`-L`, `-R`,
+  `-D`), in the session editor. The arrows in the tab header show which ports
+  are open and why one is not. Changes reach connected tabs at once, and the
+  ports come back after a reconnect. Ports open on 127.0.0.1 unless you enter
+  another address; the editor warns when other computers can reach one.
+- **Import of `~/.ssh/config`** (File › Import): hosts, users, ports, keys, jump
+  hosts and port forwardings, with a preview. `Include` is followed. What
+  cannot be taken over (`Match` conditions, `ProxyCommand`) is listed.
+- **Snippets**: saved commands with placeholders such as `{{service=nginx}}`,
+  in the command palette, the terminal's right-click menu and their own window.
+- **Edit files on the server** (F4 or right-click › Edit in the file panel):
+  the file opens in your editor and each save is sent back. If the file changed
+  on the server meanwhile, NexTerm asks instead of overwriting it.
+- **Interrupted transfers continue** where they stopped, by themselves once
+  the tab is connected again, over SFTP and FTP. The last part of what is
+  already there is compared first; if it differs, the file starts over.
+- **SSH keys**: create an Ed25519 key, and *Log in with a key…* in the tab's
+  … menu adds it to `authorized_keys` on the server and to the session.
+- **Finished commands**: when a command ran for 10 s or more in a tab you are
+  not looking at, its tab gets a dot and a message appears, or a system
+  notification when NexTerm is in the background. The command itself is not
+  shown. Settings › Terminal changes the time or turns it off.
+
+#### Fixed
+- The file panel stayed on "connecting" or failed when it was opened while the
+  tab was still connecting.
+- Reconnects and transfers also go on while the window is minimised.
+
+#### Known limits
+- What is needed to continue a transfer is kept until NexTerm closes, not
+  longer.
+- Commands inside tmux or screen are not noticed when they end.
+- Snippets are not part of exports and backups.
+
 ### Automatic reconnect
 
 Screenshot: `docs/screenshots/reconnect/`.
@@ -27,7 +66,7 @@ Screenshot: `docs/screenshots/reconnect/`.
 - The server starts a new shell: programs that were running there end unless
   they run in tmux or screen. The session's start-up command runs again.
 - A host key accepted with *Trust once* is asked about again.
-- FTP tabs and interrupted file transfers are not restarted by this.
+- FTP tabs are not reconnected by this.
 
 ### Phase 8 (continued): Clipboard, stability, motion
 

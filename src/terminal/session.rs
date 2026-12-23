@@ -5,8 +5,11 @@
 //! the connection (SSH task or local shell) and frees its resources.
 
 use super::emulator::{new_term, GridSize, Listener, SharedTerm, TermEvent, Writer};
+use super::finished::{CommandWatch, Watch};
 use super::paste::{Paste, Progress};
 use super::reconnect::{self, Retry};
+use crate::core::forward::PortForward;
+use crate::ssh::forward::ForwardState;
 use alacritty_terminal::event_loop::{EventLoopSender, Msg};
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
@@ -128,6 +131,8 @@ pub enum ConnEvent {
     /// Pre-authentication banner from the server.
     Banner(String),
     HostKeyMismatch(HostKeyMismatch),
+    /// A port forwarding started or could not.
+    Forward(PortForward, ForwardState),
     /// A secret was saved to or removed from the credential store.
     Credential(crate::security::CredentialUpdate),
 }
@@ -139,6 +144,8 @@ pub enum ConnCommand {
     Resize(GridSize),
     /// Open an SFTP channel on the existing transport.
     OpenSftp,
+    /// The port forwardings that should run from now on.
+    Forwards(Vec<PortForward>),
     Close,
 }
 
@@ -212,6 +219,10 @@ pub struct PollOutcome {
     pub clipboard: Vec<String>,
     pub bell: bool,
     pub credentials: Vec<crate::security::CredentialUpdate>,
+    /// Port forwardings that could not start: port and reason.
+    pub forward_errors: Vec<(String, String)>,
+    /// A command ended after running this long.
+    pub finished: Option<Duration>,
 }
 
 pub struct TerminalSession {
@@ -250,6 +261,8 @@ pub struct TerminalSession {
     pub sftp_error: Option<String>,
     /// An SFTP channel was requested and has not answered yet.
     pub sftp_pending: bool,
+    /// Port forwardings of this connection.
+    pub forwards: Vec<(PortForward, ForwardState)>,
     /// The find bar, while open.
     pub search: Option<super::search::TermSearch>,
     /// Session log (SSH output), while one is being written.
@@ -258,6 +271,10 @@ pub struct TerminalSession {
     pasting: Option<(usize, Arc<Progress>)>,
     /// Input typed while a local shell is being pasted into.
     held_input: Mutex<Vec<u8>>,
+    /// The command running since Enter was pressed.
+    watch: Mutex<Option<CommandWatch>>,
+    /// A long command ended here and the tab was not looked at since.
+    pub unseen_result: bool,
     /// Arrival time of each line, for the timestamp gutter.
     pub line_clock: super::line_clock::LineClock,
 }
@@ -312,10 +329,13 @@ impl TerminalSession {
             sftp: None,
             sftp_error: None,
             sftp_pending: false,
+            forwards: Vec::new(),
             search: None,
             log: super::logging::new_log(),
             pasting: None,
             held_input: Default::default(),
+            watch: Default::default(),
+            unseen_result: false,
             line_clock: Default::default(),
         }
     }
@@ -330,6 +350,22 @@ impl TerminalSession {
                 self.sftp_pending = true;
                 self.sftp_error = None;
             }
+        }
+    }
+
+    /// Sets the port forwardings that should run. Unchanged ones go on
+    /// undisturbed; a connection that is still starting takes the new ones.
+    pub fn set_forwards(&mut self, rules: &[PortForward]) {
+        let mut old = std::mem::take(&mut self.forwards);
+        for f in rules.iter().filter(|f| f.enabled) {
+            let state = old
+                .iter()
+                .position(|(o, _)| o == f)
+                .map_or(ForwardState::Starting, |i| old.swap_remove(i).1);
+            self.forwards.push((f.clone(), state));
+        }
+        if let Backend::Ssh(tx) = &self.backend {
+            let _ = tx.send(ConnCommand::Forwards(rules.to_vec()));
         }
     }
 
@@ -387,6 +423,14 @@ impl TerminalSession {
         let bytes = bytes.into();
         if bytes.is_empty() {
             return;
+        }
+        if let Ok(mut w) = self.watch.lock() {
+            if !w.as_ref().is_some_and(CommandWatch::is_running) {
+                *w = bytes
+                    .ends_with(b"\r")
+                    .then(|| CommandWatch::start(&self.term, Instant::now()))
+                    .flatten();
+            }
         }
         match &self.backend {
             Backend::Ssh(tx) => {
@@ -530,6 +574,7 @@ impl TerminalSession {
         self.prompts.clear();
         self.sftp = None;
         self.sftp_pending = false;
+        self.forwards.clear();
     }
 
     /// Closes the connection; the terminal content stays visible.
@@ -568,9 +613,39 @@ impl TerminalSession {
         self.state = ConnState::Connecting("Connection lost".into());
     }
 
+    /// Follows the running command; its duration once it has ended.
+    fn check_command(&mut self) -> Option<Duration> {
+        let slot = self.watch.get_mut().ok()?;
+        let watch = slot.as_mut()?;
+        if !matches!(self.state, ConnState::Connected) {
+            *slot = None;
+            return None;
+        }
+        match watch.check(&self.term, Instant::now()) {
+            Watch::Running => None,
+            Watch::Settling(left) => {
+                if let Some(ctx) = &self.repaint {
+                    ctx.request_repaint_after(left);
+                }
+                None
+            }
+            Watch::Finished(d) => {
+                *slot = None;
+                Some(d)
+            }
+            Watch::Dropped => {
+                *slot = None;
+                None
+            }
+        }
+    }
+
     /// Processes pending events. Called once per frame by the UI.
     pub fn poll(&mut self) -> PollOutcome {
-        let mut out = PollOutcome::default();
+        let mut out = PollOutcome {
+            finished: self.check_command(),
+            ..Default::default()
+        };
         if self.pasting.is_some() && self.pasting().is_none() {
             self.pasting = None;
             let held = self
@@ -599,6 +674,7 @@ impl TerminalSession {
                         self.prompts.clear();
                         self.sftp = None;
                         self.sftp_pending = false;
+                        self.forwards.clear();
                         self.listener.set_writer(None);
                         self.backend = Backend::None;
                     }
@@ -617,6 +693,14 @@ impl TerminalSession {
                     out.state_changed = true;
                 }
                 ConnEvent::Prompt(p) => self.prompts.push_back(p),
+                ConnEvent::Forward(f, state) => {
+                    if let Some(e) = self.forwards.iter_mut().find(|(o, _)| *o == f) {
+                        if let ForwardState::Failed(why) = &state {
+                            out.forward_errors.push((f.listen(), why.clone()));
+                        }
+                        e.1 = state;
+                    }
+                }
                 ConnEvent::Banner(b) => self.banner = Some(b),
                 ConnEvent::HostKeyMismatch(m) => self.mismatch = Some(m),
                 ConnEvent::Credential(u) => out.credentials.push(u),

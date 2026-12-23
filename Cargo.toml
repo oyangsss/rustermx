@@ -78,6 +78,8 @@ alacritty_terminal = "0.26"
 zeroize = { version = "1", features = ["serde"] }
 # SFTP client (and, in tests, server) on top of an SSH channel stream.
 russh-sftp = "4"
+# Received data of forwarded connections (russh's own buffer type).
+bytes = "1"
 # Local-time formatting of file modification times. Uses the system tz
 # database; on Windows it bundles the platform mapping only.
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
@@ -101,10 +103,13 @@ ring = "0.17"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_System_Console",
+    "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 # Windows Credential Manager.
@@ -114,6 +119,8 @@ windows-native-keyring-store = { version = "1.1", default-features = false }
 # Secret Service (GNOME Keyring, KWallet) over D-Bus, pure Rust (zbus): no
 # libdbus development package is needed to build.
 zbus-secret-service-keyring-store = { version = "1.0", features = ["crypto-rust"] }
+# Desktop notifications; the D-Bus library the keyring store uses.
+zbus = "5"
 # Only to choose the X11 backend (XWayland) at start-up; the version eframe
 # already uses.
 winit = { version = "0.30", default-features = false, features = ["x11"] }

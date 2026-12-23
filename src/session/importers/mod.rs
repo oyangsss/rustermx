@@ -8,6 +8,7 @@
 //! [`SessionConfig`]: crate::core::session::SessionConfig
 
 pub mod json;
+pub mod ssh_config;
 pub mod windterm;
 
 use serde_json::Value;

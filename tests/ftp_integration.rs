@@ -552,3 +552,69 @@ async fn remembered_password_is_used_by_a_new_tab() {
     assert!(updates.len() == 1 && !updates[0].saved);
     assert_eq!(backend.get(&acc).unwrap(), None);
 }
+
+/// Cut half way, both directions go on over a new connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn interrupted_ftp_transfers_go_on() {
+    use std::sync::atomic::Ordering::Relaxed;
+    const SIZE: usize = 96 << 20;
+    let data: Vec<u8> = (0..SIZE).map(|i| (i % 251) as u8).collect();
+    let start = |root: std::path::PathBuf| async move {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let options = Options {
+            tls: None,
+            require_tls: false,
+        };
+        let addr = rt
+            .spawn(async move { ftp_server::start(root, options).await })
+            .await
+            .unwrap();
+        (rt, client(config(addr, Security::None)).await)
+    };
+    for direction in [Direction::Upload, Direction::Download] {
+        let (remote, local) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (from, to) = match direction {
+            Direction::Upload => (local.path(), remote.path()),
+            Direction::Download => (remote.path(), local.path()),
+        };
+        std::fs::write(from.join("big"), &data).unwrap();
+        let (server, ftp) = start(remote.path().to_path_buf()).await;
+        let mut q = TransferQueue::new(None);
+        q.add(1, direction, local.path().join("big"), "/big".into(), false);
+        let rt = tokio::runtime::Handle::current();
+        q.pump(1, &rt, |_| Some(ftp.clone()));
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while q.jobs[0].progress.done.load(Relaxed) < 2 << 20 {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        server.shutdown_background();
+        while q.jobs[0].state == JobState::Running {
+            assert!(Instant::now() < deadline);
+            q.poll();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(q.jobs[0].state, JobState::Waiting, "{direction:?}");
+        let (server, ftp) = start(remote.path().to_path_buf()).await;
+        while q.jobs[0].state.is_active() {
+            assert!(Instant::now() < deadline, "{direction:?} did not finish");
+            q.pump(1, &rt, |_| Some(ftp.clone()));
+            q.poll();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(q.jobs[0].state, JobState::Done);
+        assert!(
+            std::fs::read(to.join("big")).unwrap() == data,
+            "{direction:?}"
+        );
+        assert!(
+            q.jobs[0].progress.skipped.load(Relaxed) > 0,
+            "{direction:?} started again"
+        );
+        server.shutdown_background();
+    }
+}

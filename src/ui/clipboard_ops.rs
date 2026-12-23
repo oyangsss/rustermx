@@ -253,13 +253,14 @@ impl NexTermApp {
                 focused: false,
             });
         } else {
-            self.paste_now(tab, &text);
+            let _ = self.paste_now(tab, &text);
         }
     }
 
-    fn paste_now(&mut self, tab: u64, text: &str) {
+    /// Pastes without asking; `false` if it could not be sent.
+    pub(crate) fn paste_now(&mut self, tab: u64, text: &str) -> bool {
         let Some(sess) = self.terminals.get_mut(&tab) else {
-            return;
+            return false;
         };
         let bracketed = {
             let mut t = sess.term.lock();
@@ -267,12 +268,14 @@ impl NexTermApp {
             t.selection = None;
             t.mode().contains(TermMode::BRACKETED_PASTE)
         };
-        if !sess.paste(text, bracketed) {
+        let sent = sess.paste(text, bracketed);
+        if !sent {
             self.notify(
                 Level::Info,
                 "The previous paste is still being sent (Esc cancels it).",
             );
         }
+        sent
     }
 }
 
@@ -375,10 +378,10 @@ pub fn paste_dialog(ctx: &egui::Context, app: &mut NexTermApp) {
         s.confirm_large &= !p.concerns.large;
         app.mark_settings_dirty();
     }
-    match pick {
+    let _ = match pick {
         Pick::SingleLine => app.paste_now(p.tab, &paste::single_line(&p.text)),
         _ => app.paste_now(p.tab, &p.text),
-    }
+    };
 }
 
 const PREVIEW_LINES: usize = 8;

@@ -2,6 +2,7 @@
 //! terminal session and the local shell backend.
 
 pub mod emulator;
+pub mod finished;
 pub mod input;
 pub mod line_clock;
 pub mod links;

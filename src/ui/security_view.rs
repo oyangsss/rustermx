@@ -499,6 +499,11 @@ impl NexTermApp {
         else {
             return;
         };
+        self.forget_secrets(id, kinds);
+    }
+
+    /// Deletes these saved secrets of a session from the store.
+    pub(crate) fn forget_secrets(&mut self, id: Uuid, kinds: Vec<SecretKind>) {
         if kinds.is_empty() {
             return;
         }

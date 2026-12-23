@@ -4,6 +4,7 @@ use super::actions::Action;
 use super::background::PathTarget;
 use super::dialogs::DialogCtx;
 use super::widgets;
+use crate::core::forward::{ForwardKind, PortForward};
 use crate::core::session::{
     AuthMethod, CredentialState, Protocol, ProxyKind, SecretKind, SessionConfig,
 };
@@ -16,15 +17,17 @@ pub enum Section {
     General,
     Auth,
     Connection,
+    Forwarding,
     Terminal,
     Notes,
 }
 
 impl Section {
-    const ALL: [Section; 5] = [
+    const ALL: [Section; 6] = [
         Section::General,
         Section::Auth,
         Section::Connection,
+        Section::Forwarding,
         Section::Terminal,
         Section::Notes,
     ];
@@ -33,6 +36,7 @@ impl Section {
             Section::General => "General",
             Section::Auth => "Authentication",
             Section::Connection => "Connection",
+            Section::Forwarding => "Port forwarding",
             Section::Terminal => "Terminal",
             Section::Notes => "Notes & tags",
         }
@@ -69,6 +73,15 @@ impl SessionEditor {
             focus_name: true,
         }
     }
+
+    /// Opened at the port forwardings.
+    pub fn forwards_of(draft: SessionConfig) -> Self {
+        Self {
+            section: Section::Forwarding,
+            focus_name: false,
+            ..Self::new(draft, false)
+        }
+    }
 }
 
 /// Returns `true` while the dialog should stay open.
@@ -79,7 +92,7 @@ pub fn show(ctx: &egui::Context, ed: &mut SessionEditor, dc: &mut DialogCtx) -> 
     let modal = egui::Modal::new(Id::unique("session_editor"))
         .frame(widgets::dialog_frame(ctx))
         .show(ctx, |ui| {
-            ui.set_width(600.0);
+            ui.set_width(640.0);
             let title = if ed.is_new {
                 format!("New {} session", ed.draft.protocol.short())
             } else {
@@ -93,6 +106,9 @@ pub fn show(ctx: &egui::Context, ed: &mut SessionEditor, dc: &mut DialogCtx) -> 
             ui.horizontal(|ui| {
                 for s in Section::ALL {
                     if s == Section::Auth && ed.draft.protocol == Protocol::LocalShell {
+                        continue;
+                    }
+                    if s == Section::Forwarding && !ed.draft.protocol.is_ssh_based() {
                         continue;
                     }
                     ui.selectable_value(&mut ed.section, s, s.label());
@@ -109,6 +125,7 @@ pub fn show(ctx: &egui::Context, ed: &mut SessionEditor, dc: &mut DialogCtx) -> 
                         Section::General => general(ui, ed, dc),
                         Section::Auth => auth(ui, ed, dc),
                         Section::Connection => connection(ui, ed, dc),
+                        Section::Forwarding => forwarding(ui, ed, dc),
                         Section::Terminal => terminal(ui, ed, dc),
                         Section::Notes => notes(ui, ed),
                     }
@@ -334,7 +351,7 @@ fn auth(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
                         .add(
                             egui::TextEdit::singleline(&mut text)
                                 .hint_text("~/.ssh/id_ed25519")
-                                .desired_width(300.0),
+                                .desired_width(270.0),
                         )
                         .changed()
                     {
@@ -343,6 +360,13 @@ fn auth(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
                     }
                     if widgets::button(ui, "Browse…").clicked() {
                         dc.actions.push(Action::ChoosePath(PathTarget::PrivateKey));
+                    }
+                    if widgets::button(ui, "New…")
+                        .on_hover_text("Create an SSH key")
+                        .clicked()
+                    {
+                        dc.actions
+                            .push(Action::OpenKeyDialog(super::key_dialog::Purpose::ForEditor));
                     }
                 });
                 ui.end_row();
@@ -471,6 +495,118 @@ fn connection(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
         .small()
         .color(chrome.text_secondary),
     );
+}
+
+fn forwarding(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
+    let chrome = dc.chrome;
+    let rules = &mut ed.draft.forwards;
+    ui.label(
+        RichText::new(
+            "Ports that are open while the session is connected. Changes also reach tabs that \
+             are connected now.",
+        )
+        .color(chrome.text_secondary),
+    );
+    ui.add_space(8.0);
+    let mut remove = None;
+    let number = |ui: &mut Ui, v: &mut u16, hint: &str| {
+        let mut text = if *v == 0 {
+            String::new()
+        } else {
+            v.to_string()
+        };
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .hint_text(hint)
+                .desired_width(56.0),
+        );
+        if r.changed() {
+            let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+            if digits.is_empty() {
+                *v = 0;
+            } else if let Ok(n) = digits.parse() {
+                *v = n;
+            }
+        }
+    };
+    for (i, f) in rules.iter_mut().enumerate() {
+        ui.push_id(i, |ui| {
+            widgets::card(ui, &chrome, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut f.enabled, "")
+                        .on_hover_text("Open this port");
+                    egui::ComboBox::from_id_salt("kind")
+                        .selected_text(f.kind.label())
+                        .width(110.0)
+                        .show_ui(ui, |ui| {
+                            for k in ForwardKind::ALL {
+                                ui.selectable_value(&mut f.kind, k, k.label())
+                                    .on_hover_text(k.hint());
+                            }
+                        });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut f.bind)
+                            .hint_text("127.0.0.1")
+                            .desired_width(90.0),
+                    )
+                    .on_hover_text(match f.kind {
+                        ForwardKind::Remote => "Address on the server",
+                        _ => "Address on this computer",
+                    });
+                    ui.label(":");
+                    number(ui, &mut f.listen_port, "port");
+                    if f.kind != ForwardKind::Dynamic {
+                        ui.label("→");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut f.host)
+                                .hint_text("host")
+                                .desired_width(130.0),
+                        )
+                        .on_hover_text(match f.kind {
+                            ForwardKind::Remote => "Destination, as seen from this computer",
+                            _ => "Destination, as seen from the server",
+                        });
+                        ui.label(":");
+                        number(ui, &mut f.port, "port");
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let bin = super::icons::Icon::Trash;
+                        if super::icons::icon_button(ui, &chrome, bin, "Remove").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                });
+                ui.label(widgets::meta(f.kind.hint(), &chrome));
+                if f.is_exposed() {
+                    let who = match f.kind {
+                        ForwardKind::Remote => "Other computers that reach the server can use this port, if the server allows it.",
+                        _ => "Other computers on your network can use this port.",
+                    };
+                    ui.label(RichText::new(who).small().color(chrome.warn));
+                }
+            });
+        });
+        ui.add_space(6.0);
+    }
+    if let Some(i) = remove {
+        rules.remove(i);
+    }
+    ui.horizontal(|ui| {
+        for k in ForwardKind::ALL {
+            let label = format!("Add {}", k.label().to_lowercase().replace("socks", "SOCKS"));
+            if widgets::secondary_button(ui, &label)
+                .on_hover_text(k.hint())
+                .clicked()
+            {
+                rules.push(PortForward {
+                    kind: k,
+                    listen_port: if k == ForwardKind::Dynamic { 1080 } else { 0 },
+                    ..Default::default()
+                });
+            }
+        }
+    });
 }
 
 fn terminal(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {

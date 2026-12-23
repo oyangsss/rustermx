@@ -4,6 +4,7 @@
 use crate::core::event::{AppEvent, EventBus, Level};
 use crate::core::session::{Protocol, SessionConfig};
 use crate::core::settings::AppSettings;
+use crate::core::snippets::{self, SnippetStore};
 use crate::core::state::PersistedState;
 use crate::core::workspace::{Tab, TabKind, Workspace};
 use crate::session::exporter::{self, ExportSelection};
@@ -35,6 +36,7 @@ pub struct Bootstrap {
     pub paths: AppPaths,
     pub settings: AppSettings,
     pub sessions: SessionStore,
+    pub snippets: SnippetStore,
     pub themes: ThemeManager,
     pub state: PersistedState,
     pub warnings: Vec<String>,
@@ -47,6 +49,8 @@ impl Bootstrap {
         warnings.extend(w);
         let (sessions, w) = SessionStore::load(&paths.sessions_file());
         warnings.extend(w);
+        let (snippets, w) = SnippetStore::load(&snippets::file_in(&paths.config_dir));
+        warnings.extend(w);
         let (themes, w) = ThemeManager::new(Some(paths.themes_dir()));
         warnings.extend(w);
         let state = PersistedState::load(&paths.state_file());
@@ -54,6 +58,7 @@ impl Bootstrap {
             paths,
             settings,
             sessions,
+            snippets,
             themes,
             state,
             warnings,
@@ -65,6 +70,8 @@ pub struct NexTermApp {
     pub paths: AppPaths,
     pub settings: AppSettings,
     pub sessions: SessionStore,
+    /// Saved commands.
+    pub snippets: SnippetStore,
     pub themes: ThemeManager,
     pub state: PersistedState,
     pub workspace: Workspace,
@@ -80,6 +87,8 @@ pub struct NexTermApp {
     pub file_managers: HashMap<u64, crate::ui::file_manager::FileManager>,
     /// Uploads and downloads of all tabs.
     pub transfers: crate::sftp::transfer::TransferQueue,
+    /// Server files open in a local editor.
+    pub edits: crate::sftp::edit::Edits,
     /// Watches for the OS screen lock and sleep (when that lock is turned on).
     pub os_lock: Option<crate::utils::os_lock::Watcher>,
     pub known_hosts: KnownHosts,
@@ -116,11 +125,13 @@ impl NexTermApp {
             paths,
             settings,
             sessions,
+            snippets,
             themes,
             state,
             warnings,
         } = boot;
         let paths_known_hosts = paths.known_hosts_file();
+        let edits = crate::sftp::edit::Edits::new(paths.edits_dir(), Some(egui_ctx.clone()));
         let credentials = crate::security::Credentials::new(paths.vault_file());
         let theme = themes
             .get_or_default(settings.terminal.global_theme(settings.appearance.mode))
@@ -132,6 +143,7 @@ impl NexTermApp {
             paths,
             settings,
             sessions,
+            snippets,
             themes,
             state,
             workspace: Workspace::default(),
@@ -144,6 +156,7 @@ impl NexTermApp {
             terminals: HashMap::new(),
             file_managers: HashMap::new(),
             transfers: crate::sftp::transfer::TransferQueue::new(Some(egui_ctx.clone())),
+            edits,
             os_lock: None,
             known_hosts: KnownHosts::with_user_file(paths_known_hosts),
             credentials,
@@ -156,6 +169,15 @@ impl NexTermApp {
             closing: false,
             workspace_fingerprint: 0,
         };
+        if let Some(dir) = app.edits.left_behind() {
+            app.toasts.push_with(
+                Level::Warning,
+                "Copies of edited server files are left from an earlier run. Changes in them \
+                 may not have been sent.",
+                Some(dir.display().to_string()),
+                vec![crate::ui::toasts::ToastAction::Open(dir)],
+            );
+        }
         for w in warnings {
             app.toasts.push(Level::Warning, w);
         }
@@ -390,6 +412,13 @@ impl NexTermApp {
                 Err(e) => self.notify(Level::Error, format!("Could not save sessions: {e:#}")),
             }
         }
+        match self.snippets.take_unsaved() {
+            Some(Ok(text)) => self
+                .saver
+                .save(snippets::file_in(&self.paths.config_dir), text),
+            Some(Err(e)) => self.notify(Level::Error, format!("Could not save snippets: {e}")),
+            None => {}
+        }
         let due = |t: Option<Instant>| t.is_some_and(|t| force || t.elapsed() >= SAVE_DEBOUNCE);
         if due(self.settings_dirty_at) {
             self.settings_dirty_at = None;
@@ -430,6 +459,10 @@ impl NexTermApp {
     /// delete partial files), closes session logs and connections politely
     /// (SSH disconnect, FTP QUIT) and wipes the vault key from memory.
     fn shutdown_connections(&mut self) {
+        // Copies the server has are deleted, the others stay for next time.
+        for id in self.edits.items.iter().map(|e| e.id).collect::<Vec<_>>() {
+            self.edits.stop(id);
+        }
         self.transfers.cancel_all();
         for t in self.terminals.values_mut() {
             t.stop_log();
@@ -480,6 +513,7 @@ impl NexTermApp {
                 let name = cfg.name.clone();
                 if self.sessions.contains(id) {
                     self.sessions.update(*cfg);
+                    self.update_forwards(id);
                     self.notify(Level::Success, format!("Saved “{name}”"));
                 } else {
                     let id = self.sessions.add(*cfg);
@@ -783,6 +817,22 @@ impl NexTermApp {
             }
             Action::ImportBackup => self.import_backup(),
             Action::ImportWindTermFolder => self.import_windterm_folder(),
+            Action::ImportSshConfig => self.import_ssh_config(),
+            Action::EditForwards(id) => {
+                if let Some(s) = self.sessions.get(id) {
+                    self.view.dialog = Some(Dialog::SessionEditor(Box::new(
+                        SessionEditor::forwards_of(s.clone()),
+                    )));
+                }
+            }
+            Action::OpenKeyDialog(p) => {
+                self.view.key_dialog = Some(crate::ui::key_dialog::KeyDialog::new(p));
+            }
+            Action::UseSnippet(id) => self.use_snippet(id),
+            Action::ManageSnippets => self.view.snippets = Some(Default::default()),
+            Action::NewSnippet(command) => {
+                self.view.snippets = Some(crate::ui::snippets_view::Manager::with_command(command));
+            }
             Action::ConfirmImport(bundle, opts) => {
                 let mut report =
                     exporter::apply_import(&mut self.sessions, &mut self.themes, *bundle, opts);
@@ -880,10 +930,14 @@ impl NexTermApp {
             .unwrap_or(SourceFormat::Unknown);
         match format {
             SourceFormat::WindTerm => return self.import_windterm(&path),
+            SourceFormat::Unknown if importers::ssh_config::looks_like_ssh_config(&text) => {
+                return self.read_ssh_config(&path);
+            }
             SourceFormat::Unknown if parse_lenient(&text).is_ok() => {
                 self.notify(
                     Level::Error,
-                    "Import failed: this is neither a NexTerm backup nor a WindTerm session file."
+                    "Import failed: this is not a NexTerm backup, a WindTerm session file or an \
+                     SSH configuration."
                         .to_string(),
                 );
                 return;
@@ -915,6 +969,32 @@ impl NexTermApp {
             },
             |app, dir| app.import_windterm(&dir),
         );
+    }
+
+    fn import_ssh_config(&mut self) {
+        match crate::session::importers::ssh_config::default_path() {
+            Some(p) => self.read_ssh_config(&p),
+            None => self.pick_path(
+                |d| {
+                    d.set_title("Import an SSH configuration (there is no ~/.ssh/config here)")
+                        .pick_file()
+                },
+                |app, path| app.read_ssh_config(&path),
+            ),
+        }
+    }
+
+    /// Reads an OpenSSH client configuration and opens the preview.
+    fn read_ssh_config(&mut self, path: &std::path::Path) {
+        match crate::session::importers::ssh_config::load(path) {
+            Ok(mut import) => {
+                import.mark_duplicates(&self.sessions);
+                self.view.dialog = Some(Dialog::WindTermImport(Box::new(
+                    crate::ui::windterm_import::WindTermPreview::ssh_config(import),
+                )));
+            }
+            Err(e) => self.notify(Level::Error, format!("SSH config import failed: {e}")),
+        }
     }
 
     /// Reads WindTerm sessions from a file or folder and opens the preview.
@@ -1045,6 +1125,7 @@ impl NexTermApp {
         }
         self.poll_clipboard();
         self.poll_transfers();
+        self.poll_edits();
         self.check_idle_lock(&ctx);
         let native = self.settings.general.native_decorations;
         crate::ui::titlebar::sync_decorations(&ctx, native, &mut self.view.decorations_applied);
@@ -1090,7 +1171,10 @@ impl NexTermApp {
                 || self.prompt_pending()
                 || self.view.hidden_tabs.is_some()
                 || self.view.tab_switcher.is_some()
-                || self.view.paste_prompt.is_some();
+                || self.view.paste_prompt.is_some()
+                || self.view.snippets.is_some()
+                || self.view.key_dialog.is_some()
+                || self.view.snippet_fill.is_some();
             crate::ui::menu_bar::show(ui, self, modal);
             if self.settings.appearance.show_toolbar {
                 toolbar::show(ui, self, modal);
@@ -1104,17 +1188,22 @@ impl NexTermApp {
             dialogs::show(&ctx, self);
             crate::ui::tab_dialogs::show(&ctx, self);
             crate::ui::clipboard_ops::paste_dialog(&ctx, self);
+            crate::ui::snippets_view::show(&ctx, self);
+            crate::ui::key_dialog::show(&ctx, self);
             crate::ui::security_view::show(&ctx, self);
             if self.view.vault_dialog.is_none() {
                 conn_prompt::show(&ctx, self);
             }
             diagnostics::show(&ctx, self);
             crate::ui::transfers_view::window(&ctx, self);
+            crate::ui::edits_view::window(&ctx, self);
             self.route_dropped_files(&ctx);
             self.file_drop_hint(&ctx);
             let chrome = self.chrome;
             for a in self.toasts.show(&ctx, &chrome) {
-                if let Err(e) = a.run() {
+                if let crate::ui::toasts::ToastAction::ShowTab(id) = a {
+                    self.actions.push(Action::ActivateTab(id));
+                } else if let Err(e) = a.run() {
                     self.toasts.push(Level::Error, e);
                 }
             }
@@ -1154,6 +1243,17 @@ impl NexTermApp {
 impl eframe::App for NexTermApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.clipboard_keys(ctx, raw);
+    }
+
+    /// Also called while the window is minimized or covered, when `ui` is
+    /// not: connections, transfers and notifications go on.
+    fn logic(&mut self, _ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if self.view.window.is_none() {
+            self.view.window = crate::utils::notify::window(frame);
+        }
+        self.poll_terminals();
+        self.poll_transfers();
+        self.poll_edits();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

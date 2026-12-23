@@ -13,6 +13,7 @@ use crate::connections::can_connect;
 use crate::core::session::{CredentialState, Protocol, ProxyKind};
 use crate::core::settings::{PanelPosition, FOLLOW_INTERFACE_THEME};
 use crate::core::workspace::TabKind;
+use crate::ssh::forward::ForwardState;
 use crate::terminal::session::ConnState;
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 
@@ -114,6 +115,10 @@ pub fn show(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                             if let Some(j) = s.jump_host {
                                 let name = app.sessions.get(j).map(|j| j.name.clone()).unwrap_or_else(|| "(missing)".into());
                                 kv(ui, &chrome, "Jump host", name);
+                            }
+                            if !s.forwards.is_empty() {
+                                let on = s.forwards.iter().filter(|f| f.enabled).count();
+                                kv(ui, &chrome, "Port forwarding", format!("{on} of {} on", s.forwards.len()));
                             }
                             kv(ui, &chrome, "Timeout", format!("{} s", s.connect_timeout_secs));
                             kv(ui, &chrome, "Keepalive", if s.keepalive_secs == 0 { "Off".into() } else { format!("every {} s", s.keepalive_secs) });
@@ -315,6 +320,7 @@ pub fn show_terminal(ui: &mut Ui, app: &mut NexTermApp, idx: usize) {
                             app.actions.push(Action::ToggleFiles(tab.id));
                         }
                     }
+                    forwards_menu(ui, app, &ed, tab.id, session.as_ref());
                     if files_only {
                         if let Some(s) = session.as_ref().filter(|s| s.protocol.is_ftp_based()) {
                             security_badge(ui, &ed, s);
@@ -636,6 +642,9 @@ fn show_file_manager(ui: &mut Ui, app: &mut NexTermApp, tab_id: u64) {
         has_terminal,
     };
     let out = fm.show(ui, &mut fc);
+    if let Some(path) = out.edit {
+        app.edit_remote(tab_id, &path);
+    }
     if let Some(path) = out.cd_in_terminal {
         if let Some(t) = app.terminals.get_mut(&tab_id) {
             if t.state == ConnState::Connected {
@@ -945,12 +954,103 @@ fn terminal_menu(
                 app.actions.push(Action::EditSession(s.id));
                 ui.close();
             }
+            if s.protocol.is_ssh_based()
+                && widgets::menu_item(ui, Icon::Exchange, "Port forwarding…").clicked()
+            {
+                app.actions.push(Action::EditForwards(s.id));
+                ui.close();
+            }
+            let connected = app
+                .terminals
+                .get(&tab_id)
+                .is_some_and(|t| t.state == ConnState::Connected);
+            if s.protocol.is_ssh_based() {
+                let b = egui::Button::new((icons::atom(Icon::Key), "Log in with a key…"));
+                if widgets::add_button_enabled(ui, connected, b)
+                    .on_hover_text("Put an SSH key on the server and use it for this session")
+                    .on_disabled_hover_text("Connect first")
+                    .clicked()
+                {
+                    app.actions
+                        .push(Action::OpenKeyDialog(super::key_dialog::Purpose::Install {
+                            tab: tab_id,
+                            session: s.id,
+                        }));
+                    ui.close();
+                }
+            }
         }
         if widgets::menu_item(ui, Icon::Refresh, "Reconnect").clicked() {
             app.actions.push(Action::RequestReconnect(tab_id));
             ui.close();
         }
     });
+}
+
+/// The session's open ports, if it has any: a button with a list.
+fn forwards_menu(
+    ui: &mut Ui,
+    app: &mut NexTermApp,
+    ed: &Tokens,
+    tab_id: u64,
+    session: Option<&crate::core::session::SessionConfig>,
+) {
+    let (Some(s), Some(term)) = (session, app.terminals.get(&tab_id)) else {
+        return;
+    };
+    if term.forwards.is_empty() {
+        return;
+    }
+    let list = term.forwards.clone();
+    let t = app.chrome;
+    let failed = list
+        .iter()
+        .any(|(_, s)| matches!(s, ForwardState::Failed(_)));
+    let tip = if failed {
+        "Port forwarding (a port could not be opened)"
+    } else {
+        "Port forwarding"
+    };
+    let r = icons::menu(ui, Icon::Exchange, tip, |ui| {
+        ui.set_min_width(300.0);
+        for (f, state) in &list {
+            ui.horizontal(|ui| {
+                let (dot, hover) = match state {
+                    ForwardState::Active => (t.ok, "Open"),
+                    ForwardState::Starting => (t.warn, "Starting…"),
+                    ForwardState::Failed(e) => (t.err, e.as_str()),
+                };
+                let (rect, r) =
+                    ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(rect.center(), size::STATUS_DOT / 2.0, dot);
+                r.on_hover_text(hover);
+                ui.label(widgets::mono(
+                    format!("{} → {}", f.listen(), f.target()),
+                    &t,
+                ));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icons::icon_button(ui, &t, Icon::Copy, "Copy address").clicked() {
+                        app.clipboard.write(f.listen());
+                    }
+                    ui.label(widgets::meta(f.kind.label(), &t));
+                });
+            });
+            if let ForwardState::Failed(e) = state {
+                ui.label(RichText::new(e).small().color(t.err));
+            }
+        }
+        ui.separator();
+        if widgets::menu_item(ui, Icon::Pencil, "Edit port forwarding…").clicked() {
+            app.actions.push(Action::EditForwards(s.id));
+            ui.close();
+        }
+    });
+    if failed {
+        let at = r.rect.right_top() + egui::vec2(-5.0, 5.0);
+        ui.painter()
+            .circle_filled(at, size::STATUS_DOT / 2.0, ed.err);
+    }
 }
 
 /// "Terminal theme ›" of a tab. Clicks inside (scope, search) keep it open; a
