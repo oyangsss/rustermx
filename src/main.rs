@@ -241,7 +241,7 @@ mod console {
     pub fn attach() {}
 }
 
-/// Logging goes to stderr. The level is taken from `RUSTERMX_LOG`
+/// Logging goes to stdout. The level is taken from `RUSTERMX_LOG`
 /// (`error`, `warn`, `info`, `debug`, `trace`), default `info`.
 /// Secrets are never passed to tracing macros anywhere in the code base.
 fn init_logging() {

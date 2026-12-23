@@ -137,8 +137,9 @@ jobs:
           if ($out -notmatch [regex]::Escape("${{ needs.version.outputs.version }}")) { throw "wrong version" }
           foreach ($renderer in "", "software") {
             $env:RUSTERMX_RENDERER = $renderer
-            $p = Start-Process "$dir\rustermx.exe" -PassThru -RedirectStandardError start.log
+            $p = Start-Process "$dir\rustermx.exe" -PassThru -RedirectStandardOutput start.log
             Start-Sleep 15
+            $p.Refresh(); Write-Host "renderer '$renderer', window: $($p.MainWindowTitle)"
             Get-Content start.log
             if ($p.HasExited) { throw "rustermx ended (renderer '$renderer')" }
             $p.Kill(); $p.WaitForExit()
