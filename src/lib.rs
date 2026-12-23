@@ -38,7 +38,7 @@ pub const OLD_NAME: &str = "NexTerm";
 /// Version taken from `Cargo.toml`.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Development milestone of this build, shown in About / Welcome.
-pub const BUILD_MILESTONE: &str = "Phase 8 — Release packaging";
+pub const BUILD_MILESTONE: &str = "Public beta";
 
 /// Is `found` the file format `format` (`rustermx.…`), also as files written
 /// under the old name call it?

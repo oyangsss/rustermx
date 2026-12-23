@@ -456,8 +456,12 @@ impl RustermXApp {
             for (port, why) in out.forward_errors {
                 notices.push(format!("Port forwarding {port} did not start: {why}"));
             }
-            for text in out.clipboard {
-                self.clipboard.write(text);
+            // A program may set the clipboard, but only one the user is looking
+            // at: not a forgotten tab, just before something else is pasted.
+            if in_view.contains(tab_id) {
+                for text in out.clipboard {
+                    self.clipboard.write(text);
+                }
             }
             if let Some(banner) = sess.banner.take() {
                 let mut text = banner.replace("\r\n", "\n").replace('\n', "\r\n");

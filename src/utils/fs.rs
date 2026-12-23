@@ -15,8 +15,14 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     }
     let tmp = tmp_path(path);
     {
-        let mut f =
-            fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+        let mut open = fs::OpenOptions::new();
+        open.write(true).create(true).truncate(true);
+        // Host names, known hosts and the vault are nobody else's business.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        let mut f = open
+            .open(&tmp)
+            .with_context(|| format!("creating {}", tmp.display()))?;
         f.write_all(data)
             .with_context(|| format!("writing {}", tmp.display()))?;
         f.sync_all().ok();
@@ -64,6 +70,12 @@ mod tests {
         write_atomic(&p, b"one").unwrap();
         write_atomic(&p, b"two").unwrap();
         assert_eq!(read_optional(&p).unwrap().as_deref(), Some("two"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&p).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         assert!(read_optional(&dir.path().join("missing"))
             .unwrap()
             .is_none());

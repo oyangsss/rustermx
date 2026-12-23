@@ -31,6 +31,8 @@ install -Dm755 "$here/rustermx" "$bin"
 install -Dm644 "$here/share/applications/rustermx.desktop" "$apps"
 install -Dm644 "$here/share/metainfo/io.github.rustermx.RustermX.metainfo.xml" \
     "$prefix/share/metainfo/io.github.rustermx.RustermX.metainfo.xml"
+install -Dm644 "$here/share/doc/rustermx/THIRD-PARTY-LICENSES.txt" \
+    "$prefix/share/doc/rustermx/THIRD-PARTY-LICENSES.txt"
 for s in $sizes; do
     install -Dm644 "$here/share/icons/hicolor/${s}x${s}/apps/rustermx.png" "$icons/${s}x${s}/apps/rustermx.png"
 done

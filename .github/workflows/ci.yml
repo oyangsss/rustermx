@@ -46,6 +46,26 @@ jobs:
         # tests/os_credential_store.rs is #[ignore]d: it writes to the real
         # OS keyring, which CI runners do not have unlocked.
         run: cargo test --locked
+      - name: Licences of the libraries are listed
+        if: runner.os == 'Linux'
+        run: cargo run --locked --example gen_notices -- --check
+      # The other tests use russh's own server; this one uses the server most
+      # people have, with an account made for it.
+      - name: Against OpenSSH
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y openssh-server
+          sudo mkdir -p /run/sshd /etc/ssh/sshd_config.d
+          printf 'PasswordAuthentication yes\nPubkeyAuthentication yes\nAllowTcpForwarding yes\n' |
+            sudo tee /etc/ssh/sshd_config.d/00-rustermx-test.conf
+          sudo systemctl restart ssh
+          pw=$(openssl rand -hex 16)
+          echo "::add-mask::$pw"
+          sudo useradd --create-home --shell /bin/bash rxtest
+          echo "rxtest:$pw" | sudo chpasswd
+          ssh -V
+          RUSTERMX_SSHD="rxtest:$pw" cargo test --locked --test ssh_integration -- \
+            --ignored --nocapture works_with_openssh
       - name: Release build starts
         shell: bash
         run: |

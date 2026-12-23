@@ -66,6 +66,16 @@ impl AppPaths {
         }
     }
 
+    /// Creates the folders, readable by this user only (Linux; on Windows the
+    /// profile folder already is).
+    pub fn make_private(&self) {
+        for dir in [&self.config_dir, &self.data_dir] {
+            if let Err(e) = private_dir(dir) {
+                tracing::warn!("{}: {e}", dir.display());
+            }
+        }
+    }
+
     /// Everything below a single root (portable mode and tests).
     pub fn at(root: &Path, portable: bool) -> Self {
         Self {
@@ -113,6 +123,16 @@ fn portable_root() -> Option<PathBuf> {
         .iter()
         .any(|m| dir.join(m).exists())
         .then(|| dir.to_path_buf())
+}
+
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// Copies the folder `from` to `to` unless that exists. It appears there

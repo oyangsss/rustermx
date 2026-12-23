@@ -417,7 +417,7 @@ impl FtpConn {
                 .filter_map(|l| parse_list_line(l))
                 .collect(),
         };
-        entries.retain(|e| e.name != "." && e.name != ".." && !e.name.is_empty());
+        entries.retain(|e| crate::sftp::is_entry_name(&e.name));
         for e in entries.iter_mut().filter(|e| e.is_link && !e.is_dir) {
             let target = remote_join(dir, &e.name);
             if self.stream.cwd(&target).await.is_ok() {

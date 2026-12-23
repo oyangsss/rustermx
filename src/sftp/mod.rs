@@ -67,6 +67,35 @@ pub fn remote_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+/// May a server's listing contain this name? Anything else is an attempt to
+/// lead a download or a deletion somewhere else.
+pub(crate) fn is_entry_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0'])
+}
+
+/// The name for a local copy of a remote file: the same, except where this
+/// system does not allow it. Always a single path component.
+pub fn local_name(remote: &str) -> String {
+    let refused = |c: char| match c {
+        '/' | '\0' => true,
+        _ => cfg!(windows) && (c.is_control() || "\\:*?\"<>|".contains(c)),
+    };
+    let mut name = remote_name(remote).replace(refused, "_");
+    if cfg!(windows) {
+        name.truncate(name.trim_end_matches(['.', ' ']).len());
+        let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+        let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+            || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4);
+        if device {
+            name.insert(0, '_');
+        }
+    }
+    if name.is_empty() || name == "." || name == ".." {
+        name = "file".into();
+    }
+    name
+}
+
 /// `rwxr-xr-x` from permission bits.
 pub fn perms_string(mode: u32) -> String {
     const CHARS: [char; 3] = ['r', 'w', 'x'];
@@ -196,7 +225,10 @@ pub(crate) async fn sftp_list(sftp: &Sftp, dir: &str) -> anyhow::Result<Vec<Entr
     let mut out = Vec::new();
     for e in rd {
         let name = e.file_name().to_string();
-        if name == "." || name == ".." {
+        if !is_entry_name(&name) {
+            if name != "." && name != ".." {
+                tracing::warn!("the server listed an invalid name; it is left out");
+            }
             continue;
         }
         let meta = e.metadata();
@@ -422,6 +454,22 @@ mod tests {
 
     #[test]
     fn names_must_be_single_components() {
+        assert_eq!(local_name("/etc/nginx/nginx.conf"), "nginx.conf");
+        assert_eq!(local_name("/srv/.env"), ".env");
+        assert_eq!(local_name("/a/.."), "file");
+        if cfg!(windows) {
+            assert_eq!(local_name("/a/we:ird?.txt"), "we_ird_.txt");
+            assert_eq!(local_name("/a/con.txt"), "_con.txt");
+            assert_eq!(local_name("/a/x."), "x");
+            assert_eq!(local_name(r"/a/..\..\x.bat"), ".._.._x.bat");
+            assert_eq!(local_name(r"/a/C:\x"), "C__x");
+        } else {
+            assert_eq!(local_name("/a/we:ird?.txt"), "we:ird?.txt");
+        }
+        for bad in ["", ".", "..", "../x", "a/b", "/etc", "a\0"] {
+            assert!(!is_entry_name(bad), "{bad:?}");
+        }
+        assert!(is_entry_name("..a") && is_entry_name("a b"));
         assert!(valid_name("ok.txt").is_ok());
         assert!(valid_name("  ").is_err());
         assert!(valid_name("a/b").is_err());

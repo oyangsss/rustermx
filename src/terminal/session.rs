@@ -46,6 +46,8 @@ pub enum PromptKind {
         port: u16,
         algorithm: String,
         fingerprint: String,
+        /// The host is known by a key of another kind.
+        other_known: bool,
     },
     /// A single secret: password, key passphrase or proxy password.
     Secret {

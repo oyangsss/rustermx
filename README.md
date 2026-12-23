@@ -1,15 +1,35 @@
 # RustermX
 
-A lightweight native SSH / SFTP / FTP desktop client written in Rust (egui).
+A lightweight, native SSH terminal and SFTP / FTP / FTPS file manager for
+Windows and Ubuntu, written in Rust. No browser engine inside, no account, no
+telemetry.
 
-> **Status: 0.1.0, first public preview (Phase 8, release packaging).** Session management, themes,
-> settings, import/export, SSH terminals (password, keys, agent,
-> keyboard-interactive, jump hosts, SOCKS5/HTTP proxies, host-key verification),
-> port forwarding, snippets, local shells, a dual-pane file manager with a transfer queue for SFTP, FTP and
-> FTPS that continues interrupted transfers and edits server files in place, terminal search, session logging, a choice of terminal font and a
-> WindTerm and OpenSSH config importer work, and passwords can be saved in the OS
-> credential store or a master-password vault. Windows and Ubuntu packages are
-> built by `packaging/` and CI. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+![An SSH session](docs/screenshots/readme/terminal.png)
+
+> **Beta (0.2.0).** RustermX is tested on Windows 11 and Ubuntu 26.04, but not yet
+> by many people. Keep another way into servers you depend on, and please
+> [report problems](https://github.com/oyangsss/rustermx/issues). Security
+> problems: see [SECURITY.md](SECURITY.md).
+
+| Files next to the terminal | Light interface |
+|---|---|
+| ![File panel](docs/screenshots/readme/files.png) | ![Light interface](docs/screenshots/readme/light.png) |
+
+## What it does
+
+* **SSH**: password, key, agent and keyboard-interactive login, jump hosts,
+  SOCKS5 / HTTP proxies, host key verification, automatic reconnect.
+* **Port forwarding**: local, remote and SOCKS5 (`-L`, `-R`, `-D`).
+* **Files**: SFTP, FTP and FTPS in two panes, with a transfer queue that
+  continues interrupted transfers, and editing of server files in your editor.
+* **Tabs** with split view, saved sessions in groups, snippets, a command
+  palette, search, themes, session logs, and local shells.
+* **Passwords** in Windows Credential Manager, the Linux keyring, or a vault
+  with a master password; only if you ask for it.
+* **Import** from `~/.ssh/config` and WindTerm; encrypted backups.
+
+Not there yet: code-signed packages, macOS packages, X11 forwarding, Telnet and
+serial connections.
 
 ## Install
 
@@ -18,7 +38,10 @@ A lightweight native SSH / SFTP / FTP desktop client written in Rust (egui).
 | Windows 10/11 x64 | `rustermx-<version>-windows-x86_64-setup.exe` (per-user installer, no admin rights) or `…-portable.zip` |
 | Ubuntu 22.04 / 24.04 / 26.04 | `sudo apt install ./rustermx_<version>_amd64.deb`, or `RustermX-<version>-x86_64.AppImage`, or the `.tar.gz` with `install.sh` |
 
-Checksums are in `SHA256SUMS-*.txt`. The builds are not code-signed yet.
+The packages are on the [releases page](https://github.com/oyangsss/rustermx/releases),
+with checksums in `SHA256SUMS-*.txt`. They are not code-signed yet, so Windows
+SmartScreen warns about the installer (*More info* › *Run anyway*). Compare the
+checksum first.
 Installing, first steps and troubleshooting: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
 ```text
@@ -214,13 +237,17 @@ passphrase and puts the passwords into the new machine's store. A plain
 
 ## Security
 
+Reporting a vulnerability: [SECURITY.md](SECURITY.md).
+
 * No password, passphrase or key is ever written to disk in plain text.
   Sessions only record which secrets are saved and where (`saved`,
   `not_stored`, `requires_input`); the secrets are in the OS store or the
   encrypted vault.
 * Plain exports contain no secrets; encrypted exports need a passphrase.
 * SSH host keys are verified. Unknown keys need your confirmation (or are
-  refused under the Strict policy); a changed key always refuses the connection.
+  refused under the Strict policy); a changed key always refuses the connection,
+  and a known server that shows up with a key of another kind causes a warning.
+* File names sent by a server cannot lead a download out of the chosen folder.
 * Passwords and passphrases typed at a prompt stay in memory for the tab (so
   Reconnect does not ask again) and are wiped when the tab closes.
 * FTPS certificates are verified by default; explicit FTPS never downgrades to
@@ -251,4 +278,6 @@ verification for it.
 ## License
 
 RustermX is licensed under either of the [MIT license](LICENSE-MIT) or the
-[Apache License 2.0](LICENSE-APACHE), at your option.
+[Apache License 2.0](LICENSE-APACHE), at your option. The libraries and fonts it
+includes are listed in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt)
+(`cargo run --example gen_notices` after changing dependencies).

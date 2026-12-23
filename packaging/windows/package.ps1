@@ -44,7 +44,7 @@ New-Item -ItemType Directory -Force $staging, $portable | Out-Null
 
 # Files shipped in both packages.
 Copy-Item $exe $staging
-Copy-Item README.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE $staging
+Copy-Item README.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-LICENSES.txt $staging
 # Licences of the fonts embedded in the executable (SIL OFL 1.1).
 Copy-Item assets\fonts\Inter-OFL.txt, assets\fonts\JetBrainsMono-OFL.txt $staging
 # Licences of the bundled terminal fonts (OFL 1.1, Ubuntu Font Licence, MIT).

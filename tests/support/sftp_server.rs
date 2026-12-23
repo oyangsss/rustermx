@@ -246,6 +246,12 @@ impl russh_sftp::server::Handler for FsSftp {
             let name = e.file_name().to_string_lossy().into_owned();
             files.push(File::new(name, self.attrs(&e.path(), &meta)));
         }
+        // A hostile server: a file "NAMES" lists more names to report.
+        if let Ok(names) = std::fs::read_to_string(local.join("NAMES")) {
+            let meta = std::fs::metadata(local.join("NAMES")).map_err(io)?;
+            let attrs = self.attrs(&local, &meta);
+            files.extend(names.lines().map(|n| File::new(n, attrs.clone())));
+        }
         let handle = self.handle(Open::Dir(Some(files))).into();
         Ok(Handle { id, handle })
     }

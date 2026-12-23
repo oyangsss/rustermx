@@ -1,7 +1,7 @@
 ; Inno Setup script for the RustermX installer (Windows 10/11 x64).
 ;
 ; Built by packaging/windows/package.ps1:
-;   ISCC.exe /DAppVersion=0.1.0 /DSourceDir=<staging> /DOutputDir=<dist> rustermx.iss
+;   ISCC.exe /DAppVersion=0.2.0 /DSourceDir=<staging> /DOutputDir=<dist> rustermx.iss
 ;
 ; * Installs for the current user by default (no administrator rights);
 ;   "Install for all users" is offered in a dialog and then needs elevation.
@@ -66,6 +66,7 @@ Source: "{#SourceDir}\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\Inter-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\JetBrainsMono-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\font-licenses\*"; DestDir: "{app}\font-licenses"; Flags: ignoreversion

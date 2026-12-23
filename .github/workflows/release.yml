@@ -161,5 +161,7 @@ jobs:
             $0 ~ "^## \\[" v "\\]" {on=1; next}
             on && /^## \[/ {exit}
             on {print}' CHANGELOG.md > notes.md
+          # Before 1.0 every version is a beta.
+          case "$GITHUB_REF_NAME" in v0.*) beta=--prerelease ;; *) beta= ;; esac
           gh release create "${GITHUB_REF_NAME}" dist/* \
-            --draft --title "RustermX ${{ needs.version.outputs.version }}" --notes-file notes.md
+            --draft $beta --title "RustermX ${{ needs.version.outputs.version }}" --notes-file notes.md

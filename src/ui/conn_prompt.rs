@@ -89,7 +89,11 @@ pub fn show(ctx: &egui::Context, app: &mut RustermXApp) {
                     port,
                     algorithm,
                     fingerprint,
-                } => reply = host_key(ui, &chrome, host, *port, algorithm, fingerprint),
+                    other_known,
+                } => {
+                    let key = (algorithm.as_str(), fingerprint.as_str());
+                    reply = host_key(ui, &chrome, host, *port, key, *other_known);
+                }
                 PromptKind::Secret {
                     title,
                     message,
@@ -210,21 +214,38 @@ fn host_key(
     chrome: &Tokens,
     host: &str,
     port: u16,
-    algorithm: &str,
-    fingerprint: &str,
+    (algorithm, fingerprint): (&str, &str),
+    other_known: bool,
 ) -> Reply {
     let mut reply = Reply::None;
-    ui.label(RichText::new("Unknown host").heading().strong());
+    ui.label(
+        RichText::new(if other_known {
+            "Unexpected host key"
+        } else {
+            "Unknown host"
+        })
+        .heading()
+        .strong(),
+    );
     ui.add_space(6.0);
     let target = if port == 22 {
         host.to_string()
     } else {
         format!("{host}:{port}")
     };
-    ui.label(format!(
-        "RustermX has not connected to {target} before, so it cannot confirm the server is \
-         genuine."
-    ));
+    if other_known {
+        let text = format!(
+            "{target} is known by another key, but did not present it and offers this one \
+             instead. The server may have been set up again, or someone may be intercepting the \
+             connection. If in doubt, cancel and ask its administrator."
+        );
+        ui.label(RichText::new(text).color(chrome.err));
+    } else {
+        ui.label(format!(
+            "RustermX has not connected to {target} before, so it cannot confirm the server is \
+             genuine."
+        ));
+    }
     ui.add_space(8.0);
     widgets::card(ui, chrome, |ui| {
         ui.set_width(ui.available_width());

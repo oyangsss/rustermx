@@ -6,7 +6,7 @@
 //! The local copy is only deleted once the server has everything in it.
 
 use super::transfer::{Access, Io, Stat};
-use super::{remote_name, Remote};
+use super::{local_name, remote_name, Remote};
 use anyhow::{anyhow, bail, Context as _};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -138,36 +138,6 @@ pub struct Edits {
 fn signature(path: &Path) -> Option<(SystemTime, u64)> {
     let m = std::fs::metadata(path).ok()?;
     Some((m.modified().ok()?, m.len()))
-}
-
-/// The name for the local copy: the same, except where this system does not
-/// allow it.
-fn local_name(remote: &str) -> String {
-    let mut name: String = remote_name(remote)
-        .chars()
-        .map(|c| {
-            if c.is_control() || "\\/:*?\"<>|".contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    if cfg!(windows) {
-        while name.ends_with(['.', ' ']) {
-            name.pop();
-        }
-        let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
-        let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
-            || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4);
-        if device {
-            name.insert(0, '_');
-        }
-    }
-    if name.is_empty() || name == "." || name == ".." {
-        name = "file".into();
-    }
-    name
 }
 
 /// A new folder only this user can look into.
@@ -497,22 +467,5 @@ fn delete_copy(local: &Path) {
     let _ = std::fs::remove_file(local);
     if let Some(dir) = local.parent() {
         let _ = std::fs::remove_dir(dir);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn copies_keep_their_name_where_possible() {
-        assert_eq!(local_name("/etc/nginx/nginx.conf"), "nginx.conf");
-        assert_eq!(local_name("/srv/.env"), ".env");
-        assert_eq!(local_name("/a/we:ird?.txt"), "we_ird_.txt");
-        assert_eq!(local_name("/a/.."), "file");
-        if cfg!(windows) {
-            assert_eq!(local_name("/a/con.txt"), "_con.txt");
-            assert_eq!(local_name("/a/x."), "x");
-        }
     }
 }

@@ -1024,6 +1024,14 @@ async fn download(io: &mut Io, job: &JobSpec) -> anyhow::Result<()> {
         return download_file(io, job, &item).await;
     }
     let items = walk_remote(io, &job.remote, job).await?;
+    // Before anything is written: no name may lead out of the folder.
+    for name in items.iter().flat_map(|i| i.rel.split('/')) {
+        if super::local_name(name) != name {
+            bail!(
+                "“{name}” cannot be used as a file name on this computer; nothing was downloaded"
+            );
+        }
+    }
     set_totals(job, &items);
     tokio::fs::create_dir_all(&job.local)
         .await

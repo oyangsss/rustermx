@@ -7,15 +7,17 @@
 //! A key that differs from a recorded key of the same algorithm is reported
 //! as [`HostKeyStatus::Changed`]; callers must refuse the connection.
 
-use russh::keys::{self, HashAlg, PublicKey};
+use russh::keys::{self, Algorithm, HashAlg, PublicKey};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostKeyStatus {
     /// The key is recorded for this host.
     Trusted,
-    /// No key of this algorithm is recorded for this host.
-    Unknown,
+    /// No key of this algorithm is recorded for this host. `other`: keys of
+    /// another algorithm are (or an entry could not be read), so it is not
+    /// simply a new host.
+    Unknown { other: bool },
     /// A *different* key of the same algorithm is recorded: possible
     /// man-in-the-middle attack.
     Changed { file: PathBuf, line: usize },
@@ -49,10 +51,14 @@ impl KnownHosts {
 
     pub fn check(&self, host: &str, port: u16, key: &PublicKey) -> HostKeyStatus {
         let mut trusted = false;
+        let mut other = false;
         for file in std::iter::once(&self.own).chain(&self.read_only) {
             match keys::check_known_hosts_path(host, port, key, file) {
                 Ok(true) => trusted = true,
-                Ok(false) => {}
+                Ok(false) => {
+                    other |= keys::known_hosts::known_host_keys_path(host, port, file)
+                        .is_ok_and(|k| !k.is_empty());
+                }
                 Err(keys::Error::KeyChanged { line }) => {
                     return HostKeyStatus::Changed {
                         file: file.clone(),
@@ -62,14 +68,28 @@ impl KnownHosts {
                 // An unreadable or partly unparsable file must not block the
                 // connection outright; the host is then treated as unknown
                 // and the user is asked.
-                Err(e) => tracing::warn!("ignoring {}: {e}", file.display()),
+                Err(e) => {
+                    tracing::warn!("ignoring {}: {e}", file.display());
+                    other = true;
+                }
             }
         }
         if trusted {
             HostKeyStatus::Trusted
         } else {
-            HostKeyStatus::Unknown
+            HostKeyStatus::Unknown { other }
         }
+    }
+
+    /// Algorithms of the keys recorded for `host:port`. Asking the server
+    /// for these first makes a changed key show as changed.
+    pub fn algorithms(&self, host: &str, port: u16) -> Vec<Algorithm> {
+        std::iter::once(&self.own)
+            .chain(&self.read_only)
+            .filter_map(|f| keys::known_hosts::known_host_keys_path(host, port, f).ok())
+            .flatten()
+            .map(|(_, key)| key.algorithm())
+            .collect()
     }
 
     /// Records `key` for `host:port` in RustermX's own file.
@@ -136,18 +156,27 @@ mod tests {
         let kh = KnownHosts::new(dir.path().join("known_hosts"), vec![]);
         let (k1, k2) = (key(K1), key(K2));
 
-        assert_eq!(kh.check("srv", 2222, &k1), HostKeyStatus::Unknown);
+        assert_eq!(
+            kh.check("srv", 2222, &k1),
+            HostKeyStatus::Unknown { other: false }
+        );
         kh.trust("srv", 2222, &k1).unwrap();
         assert_eq!(kh.check("srv", 2222, &k1), HostKeyStatus::Trusted);
         // Same host on another port is a different entry.
-        assert_eq!(kh.check("srv", 22, &k1), HostKeyStatus::Unknown);
+        assert_eq!(
+            kh.check("srv", 22, &k1),
+            HostKeyStatus::Unknown { other: false }
+        );
         assert!(matches!(
             kh.check("srv", 2222, &k2),
             HostKeyStatus::Changed { .. }
         ));
 
         assert_eq!(kh.forget("srv", 2222).unwrap(), 1);
-        assert_eq!(kh.check("srv", 2222, &k2), HostKeyStatus::Unknown);
+        assert_eq!(
+            kh.check("srv", 2222, &k2),
+            HostKeyStatus::Unknown { other: false }
+        );
     }
 
     #[test]
@@ -163,6 +192,25 @@ mod tests {
         ));
         assert_eq!(kh.forget("srv", 22).unwrap(), 0);
         assert!(std::fs::read_to_string(&user).unwrap().contains("srv "));
+    }
+
+    #[test]
+    fn a_key_of_another_kind_is_not_a_new_host() {
+        const EC: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHpa6+qwAgy+mMqjfxeZJ/QONksLvjnC1qYgLOxJRkBl6BigKEA6CGfkwO5W7ScH3i+cD69pFhkETndtVbQfws8=";
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("own");
+        std::fs::write(&own, format!("srv {EC}\n")).unwrap();
+        let kh = KnownHosts::new(own, vec![]);
+        assert_eq!(
+            kh.check("srv", 22, &key(K1)),
+            HostKeyStatus::Unknown { other: true }
+        );
+        assert_eq!(
+            kh.check("new", 22, &key(K1)),
+            HostKeyStatus::Unknown { other: false }
+        );
+        kh.trust("two", 22, &key(K1)).unwrap();
+        assert_eq!(kh.algorithms("two", 22), [Algorithm::Ed25519]);
     }
 
     #[test]

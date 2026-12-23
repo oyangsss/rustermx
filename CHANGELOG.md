@@ -6,6 +6,31 @@ All notable changes to RustermX are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-23, first public beta
+
+RustermX is an SSH terminal and SFTP / FTP / FTPS file manager for Windows and
+Ubuntu. This is a beta: please keep another way into important servers, and
+report what goes wrong. The packages are not code-signed, so Windows
+SmartScreen shows a warning.
+
+### Security
+
+From a review before the first public release:
+
+- **File names sent by a server are checked.** A hostile server could name a
+  file so that downloading a folder wrote outside the chosen folder. Such names
+  are left out, and names this system cannot use stop the download before
+  anything is written.
+- **A known server that presents a key of another kind** is no longer shown as
+  just an unknown host. RustermX asks for the recorded kind of key first, and
+  warns clearly if the server does not have it.
+- Settings, sessions, known hosts and the vault can be read by your user only
+  (Linux).
+- Programs on a server can set the clipboard only from a tab you are looking
+  at, and never while RustermX is locked.
+- The licences of all included libraries come with the packages
+  (`THIRD-PARTY-LICENSES.txt`).
+
 ### New name: RustermX
 
 - NexTerm is now called **RustermX**, with a new logo: two prompt chevrons that
@@ -79,7 +104,7 @@ Screenshot: `docs/screenshots/reconnect/`.
 - A host key accepted with *Trust once* is asked about again.
 - FTP tabs are not reconnected by this.
 
-### Phase 8 (continued): Clipboard, stability, motion
+### Clipboard, stability, motion
 
 Screenshots and a recording are in `docs/screenshots/clipboard-motion/`.
 
@@ -140,7 +165,7 @@ Screenshots and a recording are in `docs/screenshots/clipboard-motion/`.
 - Hidden links (OSC 8) are not recognised; visible addresses are.
 - Fonts installed on the computer are listed in the interface font.
 
-### Phase 8 (continued): Appearance persistence, manual lock, terminal fonts
+### Appearance persistence, manual lock, terminal fonts
 
 Screenshots are in `docs/screenshots/appearance-lock/`.
 
@@ -201,7 +226,7 @@ Screenshots are in `docs/screenshots/appearance-lock/`.
 - Clearing the clipboard after copying a password: RustermX never copies
   saved passwords to the clipboard.
 
-### Phase 8 (continued): Bugfix & Polish
+### Bugfix & Polish
 
 Fixes for file transfers, terminal themes, the terminal scrollbar and the
 window frame. Screenshots are in `docs/screenshots/bugfix/`.
@@ -270,10 +295,10 @@ window frame. Screenshots are in `docs/screenshots/bugfix/`.
 - Pointer-accurate OS drops onto a folder row: the windowing library reports
   no pointer position during an OS drag, so OS drops go to the folder shown.
 
-### Phase 8 (continued): Visual refinement and design system
+### Visual refinement and design system
 
 A calmer, denser interface. No connection, transfer or credential code
-changed. Before / after screenshots are in `docs/screenshots/design/`.
+changed. Screenshots are in `docs/screenshots/design/`.
 
 #### Added
 - **Design tokens** (`src/ui/tokens.rs`): the one place colours, sizes,
@@ -385,7 +410,7 @@ changed. Before / after screenshots are in `docs/screenshots/design/`.
   files still load. Settings gained new fields with defaults; older files
   load unchanged.
 
-## [0.1.0] — first public preview
+## [0.1.0] — first preview, not published
 
 ### Added
 - **Sessions:** groups, tags, colours, search, duplicate, drag and drop,

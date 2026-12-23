@@ -767,6 +767,71 @@ async fn sftp_recursive_upload_and_download() {
     sess.disconnect();
 }
 
+/// Names in a listing must not lead a download out of its folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_cannot_place_files_elsewhere() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("a/b");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(root.path().join("evil.txt"), "evil").unwrap();
+    std::fs::write(folder.join("good.txt"), "good").unwrap();
+    std::fs::write(folder.join("NAMES"), "../../evil.txt\n/evil.txt\n..\n").unwrap();
+    let (mut sess, s) = sftp_connect(root.path()).await;
+    let names: Vec<String> = rustermx::sftp::list_remote(&s, "/a/b")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert!(names.iter().all(|n| !n.contains("evil")), "{names:?}");
+
+    let local = tempfile::tempdir().unwrap();
+    let to = local.path().join("x/y/b");
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    let job = JobSpec::new(Direction::Download, to.clone(), "/a/b".into());
+    transfer::run(&s, &job).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(to.join("good.txt")).unwrap(),
+        "good"
+    );
+    assert!(!local.path().join("x/evil.txt").exists());
+
+    // Only a separator on Windows; elsewhere part of a name.
+    if cfg!(windows) {
+        std::fs::write(folder.join("NAMES"), "..\\..\\evil.txt\n").unwrap();
+        let to = local.path().join("x/y/c");
+        let job = JobSpec::new(Direction::Download, to.clone(), "/a/b".into());
+        let e = transfer::run(&s, &job).await.unwrap_err();
+        assert!(format!("{e:#}").contains("cannot be used"), "{e:#}");
+        assert!(!to.exists() && !local.path().join("x/evil.txt").exists());
+    }
+    sess.disconnect();
+}
+
+/// Someone in between who has another kind of key does not pass as a new host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_kind_of_host_key_is_pointed_out() {
+    let addr = start_server("host_ed25519").await;
+    let dir = tempfile::tempdir().unwrap();
+    let kh = KnownHosts::new(dir.path().join("known_hosts"), vec![]);
+    const OTHER: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHpa6+qwAgy+mMqjfxeZJ/QONksLvjnC1qYgLOxJRkBl6BigKEA6CGfkwO5W7ScH3i+cD69pFhkETndtVbQfws8=";
+    let other = russh::keys::PublicKey::from_openssh(OTHER).unwrap();
+    kh.trust("127.0.0.1", addr.port(), &other).unwrap();
+    let mut sess = connect(
+        vec![config(addr, AuthMethod::Password)],
+        &kh,
+        HostKeyPolicy::Ask,
+    );
+    let prompts = drive(&mut sess, |_| PromptAnswer::Cancel, |_| false).await;
+    assert!(matches!(
+        prompts[..],
+        [PromptKind::HostKey {
+            other_known: true,
+            ..
+        }]
+    ));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sftp_cancel_leaves_no_partial_file() {
     let root = tempfile::tempdir().unwrap();
@@ -1395,4 +1460,173 @@ async fn copies_the_server_has_are_deleted() {
         EditEvent::Failed { .. }
     ));
     assert!(edits.items.is_empty());
+}
+
+// ----- a real OpenSSH server ----------------------------------------------------
+
+/// A TCP connection to `port` that can be cut.
+async fn cuttable(port: u16) -> Breakable {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let addr = l.local_addr().unwrap();
+    rt.spawn(async move {
+        let l = TcpListener::from_std(l).unwrap();
+        while let Ok((mut a, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut b = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut a, &mut b).await;
+            });
+        }
+    });
+    Breakable { rt: Some(rt), addr }
+}
+
+/// Everything that matters, against sshd on this computer. Needs an account
+/// made for this test, as it changes files there:
+/// `RUSTERMX_SSHD=user:password cargo test --test ssh_integration -- --ignored`
+/// (CI does this, see `.github/workflows/ci.yml`).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs an OpenSSH server and RUSTERMX_SSHD"]
+async fn works_with_openssh() {
+    use rustermx::ssh::keys;
+    use std::sync::atomic::Ordering::Relaxed;
+    let account = std::env::var("RUSTERMX_SSHD").expect("RUSTERMX_SSHD=user:password");
+    let (user, password) = account.split_once(':').unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let kh = KnownHosts::new(dir.path().join("known_hosts"), vec![]);
+    let session = |port: u16, auth: AuthMethod| {
+        let mut c = config(SocketAddr::from(([127, 0, 0, 1], port)), auth);
+        c.username = user.into();
+        c
+    };
+    let answer = |k: &PromptKind| match k {
+        PromptKind::KeyboardInteractive { prompts, .. } => PromptAnswer::Values(
+            prompts
+                .iter()
+                .map(|_| Zeroizing::new(password.to_string()))
+                .collect(),
+        ),
+        PromptKind::HostKey { .. } => PromptAnswer::TrustAndSave,
+        PromptKind::Secret { title, .. } if title == "Key passphrase" => secret("open sesame"),
+        PromptKind::Secret { .. } => secret(password),
+    };
+
+    // Password login, a shell, port forwardings.
+    let service = echo_service().await;
+    let (l, r, d) = (free_port(), free_port(), free_port());
+    let forwards = vec![
+        rule(ForwardKind::Local, l, service),
+        rule(ForwardKind::Remote, r, service),
+        rule(ForwardKind::Dynamic, d, 0),
+    ];
+    let mut cfg = session(22, AuthMethod::Password);
+    cfg.forwards = forwards.clone();
+    let mut sess = connect(vec![cfg], &kh, HostKeyPolicy::Ask);
+    sess.set_forwards(&forwards);
+    drive(&mut sess, answer, |s| s.state == ConnState::Connected).await;
+    sess.write(b"echo \"it\"\"works\"\r".to_vec());
+    drive(&mut sess, answer, shows("itworks")).await;
+    drive(&mut sess, answer, |s| {
+        s.forwards.iter().all(|(_, s)| *s != ForwardState::Starting)
+    })
+    .await;
+    assert!(
+        sess.forwards
+            .iter()
+            .all(|(_, s)| *s == ForwardState::Active),
+        "{:?}",
+        sess.forwards
+    );
+    let data = pattern(3_000_000, 5);
+    for port in [l, r] {
+        let c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let got = round_trip(c, &data).await;
+        assert!(
+            got.len() == data.len() + 3 && got.starts_with(&data),
+            "{port}"
+        );
+    }
+
+    // Put a key there and log in with it alone.
+    sess.request_sftp();
+    drive(&mut sess, answer, |s| s.sftp.is_some()).await;
+    let Some(Remote::Sftp(sftp)) = sess.sftp.clone() else {
+        panic!("no sftp: {:?}", sess.sftp_error);
+    };
+    let file = dir.path().join("key");
+    let key = keys::create(&file, "test", "open sesame").unwrap();
+    let readable = std::process::Command::new("ssh-keygen")
+        .args(["-y", "-P", "open sesame", "-f"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    let theirs = String::from_utf8_lossy(&readable.stdout);
+    let both = |s: &str| s.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+    assert_eq!(both(&theirs), both(&key.public), "ssh-keygen reads the key");
+    let done = keys::install(&sftp, &key.public).await.unwrap();
+    assert!(done.added && done.loose.is_none(), "{done:?}");
+    let mut cfg = session(22, AuthMethod::PublicKey);
+    cfg.private_key_path = Some(file);
+    let mut by_key = connect(vec![cfg.clone()], &kh, HostKeyPolicy::Strict);
+    let seen = drive(&mut by_key, answer, |s| s.state == ConnState::Connected).await;
+    assert_eq!(by_key.state, ConnState::Connected);
+    assert!(
+        matches!(&seen[..], [PromptKind::Secret { title, .. }] if title == "Key passphrase"),
+        "{seen:?}"
+    );
+
+    // Transfers that break off and go on.
+    let home = "rustermx test ü";
+    let src = dir.path().join("from");
+    std::fs::create_dir_all(src.join("sub folder")).unwrap();
+    std::fs::write(src.join("a"), "small").unwrap();
+    std::fs::write(src.join("sub folder/ä.txt"), "umlaut").unwrap();
+    let big = pattern(BIG, 9);
+    std::fs::write(src.join("big"), &big).unwrap();
+    let back = dir.path().join("back");
+    for (direction, local) in [(Direction::Upload, &src), (Direction::Download, &back)] {
+        let mut q = TransferQueue::new(None);
+        q.add(1, direction, local.clone(), home.into(), true);
+        for last in [false, true] {
+            let mut line = cuttable(22).await;
+            cfg.port = line.addr.port();
+            let mut s = connect(vec![cfg.clone()], &kh, HostKeyPolicy::Ask);
+            drive(&mut s, answer, |s| s.state == ConnState::Connected).await;
+            s.request_sftp();
+            drive(&mut s, answer, |s| s.sftp.is_some()).await;
+            let sftp = s.sftp.clone().unwrap();
+            if last {
+                settle(&mut q, &Some(sftp)).await;
+            } else {
+                run_until_cut(&mut q, sftp, &mut line, 4 << 20).await;
+            }
+        }
+        assert_eq!(q.jobs[0].state, JobState::Done, "{direction:?}");
+        let skipped = q.jobs[0].progress.skipped.load(Relaxed);
+        assert!(skipped > 1 << 20, "{direction:?} started again");
+    }
+    assert!(std::fs::read(back.join("big")).unwrap() == big);
+    let small = std::fs::read_to_string(back.join("sub folder/ä.txt")).unwrap();
+    assert_eq!(small, "umlaut");
+
+    // Editing a file there.
+    let remote = Some(Remote::Sftp(sftp.clone()));
+    let rt = tokio::runtime::Handle::current();
+    let mut edits = Edits::new(dir.path().join("edits"), None);
+    let path = format!("{home}/a");
+    edits.open(1, &path, remote.as_ref().unwrap(), &rt);
+    let EditEvent::Open(copy) = next_event(&mut edits, &remote).await else {
+        panic!("not opened");
+    };
+    std::fs::write(&copy, "edited here").unwrap();
+    assert!(matches!(
+        next_event(&mut edits, &remote).await,
+        EditEvent::Uploaded { .. }
+    ));
+    assert_eq!(sftp.read(path.as_str()).await.unwrap(), b"edited here");
 }

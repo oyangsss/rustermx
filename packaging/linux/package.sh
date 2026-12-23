@@ -46,6 +46,7 @@ stage_prefix() {
     install -Dm644 packaging/linux/rustermx.desktop "$p/share/applications/rustermx.desktop"
     install -Dm644 packaging/linux/io.github.rustermx.RustermX.metainfo.xml \
         "$p/share/metainfo/io.github.rustermx.RustermX.metainfo.xml"
+    install -Dm644 THIRD-PARTY-LICENSES.txt "$p/share/doc/rustermx/THIRD-PARTY-LICENSES.txt"
     for s in $sizes; do
         install -Dm644 "assets/icons/rustermx-$s.png" "$p/share/icons/hicolor/${s}x${s}/apps/rustermx.png"
     done

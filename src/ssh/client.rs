@@ -22,7 +22,9 @@ use crate::terminal::session::{
 };
 use anyhow::{anyhow, bail, Context as _};
 use russh::client::{self, Handle, Handler, KeyboardInteractiveAuthResponse};
-use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
+use russh::keys::{
+    Algorithm, PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate,
+};
 use russh::{ChannelMsg, Disconnect, MethodKind, MethodSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -322,11 +324,11 @@ impl Handler for ClientHandler {
                 }));
                 Ok(false)
             }
-            HostKeyStatus::Unknown if self.policy == HostKeyPolicy::Strict => {
+            HostKeyStatus::Unknown { .. } if self.policy == HostKeyPolicy::Strict => {
                 self.refuse(Refusal::Strict { fingerprint });
                 Ok(false)
             }
-            HostKeyStatus::Unknown => {
+            HostKeyStatus::Unknown { other } => {
                 let answer = self
                     .prompter
                     .ask(PromptKind::HostKey {
@@ -334,6 +336,7 @@ impl Handler for ClientHandler {
                         port: self.port,
                         algorithm,
                         fingerprint,
+                        other_known: other,
                     })
                     .await;
                 match answer {
@@ -392,13 +395,21 @@ fn timeout_of(cfg: &SessionConfig) -> Duration {
     }
 }
 
-fn client_config(cfg: &SessionConfig) -> Arc<client::Config> {
+/// `known`: algorithms of the host's recorded keys, which are asked for first
+/// (as OpenSSH does). Otherwise someone in between could offer a key of
+/// another kind and pass as a host never seen before.
+fn client_config(cfg: &SessionConfig, known: &[Algorithm]) -> Arc<client::Config> {
+    let mut preferred = russh::Preferred::DEFAULT;
+    let rsa = |a: &Algorithm| matches!(a, Algorithm::Rsa { .. });
+    let same = |a: &Algorithm| known.iter().any(|k| k == a || (rsa(k) && rsa(a)));
+    preferred.key.to_mut().sort_by_key(|a| !same(a));
     Arc::new(client::Config {
         keepalive_interval: (cfg.keepalive_secs > 0)
             .then(|| Duration::from_secs(cfg.keepalive_secs.into())),
         keepalive_max: 3,
         inactivity_timeout: None,
         nodelay: true,
+        preferred,
         ..Default::default()
     })
 }
@@ -440,7 +451,7 @@ async fn establish(
                 Routes::default()
             },
         };
-        let config = client_config(cfg);
+        let config = client_config(cfg, &params.known_hosts.algorithms(&cfg.host, cfg.port));
         let connected = if let Some(prev) = handles.last() {
             let channel = timed(
                 limit,

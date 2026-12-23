@@ -242,7 +242,7 @@ fn plan_download(items: &[(String, bool)], dir: &Path) -> Vec<Planned> {
         .iter()
         .map(|(remote, is_dir)| Planned {
             dir: Direction::Download,
-            local: dir.join(sftp::remote_name(remote)),
+            local: dir.join(sftp::local_name(remote)),
             remote: remote.clone(),
             is_dir: *is_dir,
         })

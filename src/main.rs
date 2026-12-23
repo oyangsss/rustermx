@@ -15,6 +15,7 @@ fn main() -> Result<()> {
     let paths = AppPaths::discover()?.adopt_old();
     tracing::info!(config = %paths.config_dir.display(), "starting RustermX {}", rustermx::APP_VERSION);
 
+    paths.make_private();
     let boot = Bootstrap::load(paths);
     let [w, h] = boot.state.window.unwrap_or([1280.0, 800.0]);
 

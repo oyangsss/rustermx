@@ -98,6 +98,10 @@ connect: this can mean someone is intercepting the connection, or that the
 server was reinstalled. Only after confirming the latter, press **Remove old
 key and reconnect** in the tab.
 
+**Unexpected host key** means the server is known by a key of another kind
+(such as RSA) but did not present it. This too can be an interception; cancel
+unless you know that the server was set up again.
+
 ### Authentication
 
 * **Password** — asked when you connect.
