@@ -38,7 +38,8 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0
+; Windows 10 1809 and Server 2019 are the first with ConPTY (local terminals).
+MinVersion=10.0.17763
 LicenseFile={#SourceDir}\LICENSE.txt
 SetupIconFile=..\..\assets\icons\rustermx.ico
 UninstallDisplayIcon={app}\rustermx.exe

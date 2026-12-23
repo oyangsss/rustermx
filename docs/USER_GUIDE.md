@@ -324,6 +324,9 @@ and screen sharing.
   Remember ticked; the new password replaces the saved one.
 * **Passive FTP hangs on listings** — the server's passive ports are probably
   blocked; ask its administrator, or try active mode in the session.
+* **Blank or faulty window on Windows** — set the environment variable
+  `RUSTERMX_RENDERER` to `directx`, or to `software` to draw without the graphics
+  card. Without it RustermX uses OpenGL, and DirectX 12 where that is missing.
 * **Blank or flickering window on Linux** — RustermX needs OpenGL 2.0 or newer.
   On a VM or remote desktop install Mesa (`sudo apt install libgl1-mesa-dri`).
 * **Detailed log** — start RustermX from a terminal with `RUSTERMX_LOG=debug`

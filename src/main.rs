@@ -5,17 +5,47 @@ use anyhow::{anyhow, Result};
 use rustermx::app::{Bootstrap, RustermXApp};
 use rustermx::utils::paths::AppPaths;
 
-fn main() -> Result<()> {
+fn main() -> std::process::ExitCode {
     if let Some(code) = command_line() {
         std::process::exit(code);
     }
     let _ = rustermx::STARTED.set(std::time::Instant::now());
     init_logging();
+    failure::show_panics();
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("{e:#}");
+            failure::show(&format!("{e:#}"));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
 
+fn run() -> Result<()> {
     let paths = AppPaths::discover()?.adopt_old();
     tracing::info!(config = %paths.config_dir.display(), "starting RustermX {}", rustermx::APP_VERSION);
 
     paths.make_private();
+    let mut failed = Vec::new();
+    for renderer in renderer::candidates() {
+        // An error means that no window came up, so nothing was changed yet.
+        match open_window(paths.clone(), renderer) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                tracing::warn!("{renderer:?} cannot be used: {e}");
+                failed.push(format!("{renderer:?}: {e}"));
+            }
+        }
+    }
+    Err(anyhow!(
+        "The window could not be opened. RustermX needs OpenGL 2.0 or newer{}.\n\n{}",
+        if cfg!(windows) { ", or DirectX 12" } else { "" },
+        failed.join("\n")
+    ))
+}
+
+fn open_window(paths: AppPaths, renderer: renderer::Renderer) -> eframe::Result {
     let boot = Bootstrap::load(paths);
     let [w, h] = boot.state.window.unwrap_or([1280.0, 800.0]);
 
@@ -33,9 +63,9 @@ fn main() -> Result<()> {
             // RustermX draws its own title bar unless the system's is asked for
             // (Settings › Appearance › Use native window decorations).
             .with_decorations(general.native_decorations),
-        renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
+    renderer.apply(&mut options);
     #[cfg(target_os = "linux")]
     linux_backend(&mut options, general.linux_x11);
 
@@ -44,7 +74,108 @@ fn main() -> Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(RustermXApp::new(cc, boot)))),
     )
-    .map_err(|e| anyhow!("failed to start the user interface: {e}"))
+}
+
+mod renderer {
+    /// What draws the window.
+    #[derive(Clone, Copy, Debug)]
+    pub enum Renderer {
+        OpenGl,
+        /// The best DirectX 12 device. Without a graphics card that is the
+        /// software device of Windows.
+        #[cfg(windows)]
+        DirectX,
+        /// The software device of Windows, for tests and faulty drivers.
+        #[cfg(windows)]
+        Software,
+    }
+
+    /// The renderers to try, in order. `RUSTERMX_RENDERER` picks a single one.
+    pub fn candidates() -> Vec<Renderer> {
+        let wish = std::env::var("RUSTERMX_RENDERER").unwrap_or_default();
+        match wish.to_ascii_lowercase().as_str() {
+            "opengl" => vec![Renderer::OpenGl],
+            #[cfg(windows)]
+            "directx" => vec![Renderer::DirectX],
+            #[cfg(windows)]
+            "software" => vec![Renderer::Software],
+            _ => vec![
+                Renderer::OpenGl,
+                #[cfg(windows)]
+                Renderer::DirectX,
+            ],
+        }
+    }
+
+    impl Renderer {
+        #[cfg(not(windows))]
+        pub fn apply(self, options: &mut eframe::NativeOptions) {
+            options.renderer = eframe::Renderer::Glow;
+        }
+
+        #[cfg(windows)]
+        pub fn apply(self, options: &mut eframe::NativeOptions) {
+            use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
+            use std::sync::Arc;
+            if matches!(self, Self::OpenGl) {
+                options.renderer = eframe::Renderer::Glow;
+                return;
+            }
+            options.renderer = eframe::Renderer::Wgpu;
+            let mut setup = WgpuSetupCreateNew::without_display_handle();
+            setup.instance_descriptor.backends = wgpu::Backends::DX12;
+            // Drawing text needs no fast graphics card.
+            setup.power_preference = wgpu::PowerPreference::LowPower;
+            if matches!(self, Self::Software) {
+                setup.native_adapter_selector = Some(Arc::new(|adapters, _| {
+                    adapters
+                        .iter()
+                        .find(|a| a.get_info().device_type == wgpu::DeviceType::Cpu)
+                        .cloned()
+                        .ok_or_else(|| "there is no software device".to_string())
+                }));
+            }
+            options.wgpu_options.wgpu_setup = WgpuSetup::CreateNew(setup);
+        }
+    }
+}
+
+/// The release program has no console, so without these a failed start would
+/// look as if nothing happened.
+mod failure {
+    #[cfg(windows)]
+    pub fn show(text: &str) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let title = wide(&format!("{} {}", rustermx::APP_NAME, rustermx::APP_VERSION));
+        let text = wide(text);
+        // SAFETY: both strings end with a zero and live until the call returns.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn show(_text: &str) {}
+
+    /// A panic of the main thread ends the program.
+    pub fn show_panics() {
+        let main = std::thread::current().id();
+        let default = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            default(info);
+            if std::thread::current().id() == main {
+                show(&format!(
+                    "RustermX has to close because of an error.\n\n{info}"
+                ));
+            }
+        }));
+    }
 }
 
 /// Handles the command-line options that print something and exit. Returns
@@ -62,7 +193,8 @@ fn command_line() -> Option<i32> {
              -V, --version  show the version and exit\n      \
              --paths    show where settings and data are stored\n\n\
              Environment:\n  \
-             RUSTERMX_LOG    log level: error, warn, info (default), debug, trace",
+             RUSTERMX_LOG    log level: error, warn, info (default), debug, trace\n  \
+             RUSTERMX_RENDERER  opengl, directx or software (the last two: Windows)",
             name = rustermx::APP_NAME,
             ver = rustermx::APP_VERSION,
         ),

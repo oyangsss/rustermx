@@ -113,9 +113,14 @@ jobs:
       - name: Remove the package
         run: apt-get remove -y rustermx && ! command -v rustermx
 
+  # These machines have no graphics card, like most servers.
   smoke-windows:
     needs: [version, windows]
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -130,6 +135,15 @@ jobs:
           $out = & "$dir\rustermx.exe" --version | Out-String
           Write-Host $out
           if ($out -notmatch [regex]::Escape("${{ needs.version.outputs.version }}")) { throw "wrong version" }
+          foreach ($renderer in "", "software") {
+            $env:RUSTERMX_RENDERER = $renderer
+            $p = Start-Process "$dir\rustermx.exe" -PassThru -RedirectStandardError start.log
+            Start-Sleep 15
+            Get-Content start.log
+            if ($p.HasExited) { throw "rustermx ended (renderer '$renderer')" }
+            $p.Kill(); $p.WaitForExit()
+            if (-not (Select-String -Quiet "first frame after" start.log)) { throw "no window (renderer '$renderer')" }
+          }
           $u = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
           Start-Sleep 3
           if (Test-Path "$dir\rustermx.exe") { throw "uninstall left rustermx.exe behind" }

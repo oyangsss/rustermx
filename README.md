@@ -10,7 +10,7 @@ account, no telemetry.
 
 ![An SSH session](docs/screenshots/readme/terminal.png)
 
-> **Beta (0.2.0).** RustermX is tested on Windows 11 and Ubuntu 26.04, but not yet
+> **Beta.** RustermX is tested on Windows 11 and Ubuntu 26.04, but not yet
 > by many people. Keep another way into servers you depend on, and please
 > [report problems](https://github.com/oyangsss/rustermx/issues). Security
 > problems: see [SECURITY.md](SECURITY.md).
@@ -38,8 +38,9 @@ serial connections.
 ## Built with Rust
 
 RustermX is one native program, compiled from Rust. The window is drawn with
-[egui](https://github.com/emilk/egui) on OpenGL; no JavaScript, Java or .NET
-runtime is needed.
+[egui](https://github.com/emilk/egui) on OpenGL, or on DirectX 12 where Windows
+has no usable OpenGL. No JavaScript, Java, .NET or Visual C++ runtime has to be
+installed.
 
 | Part | Library |
 |---|---|
@@ -53,7 +54,7 @@ runtime is needed.
 
 | Platform | Package |
 |---|---|
-| Windows 10/11 x64 | `rustermx-<version>-windows-x86_64-setup.exe` (per-user installer, no admin rights) or `…-portable.zip` |
+| Windows 10 (1809 or newer), 11, Server 2019 or newer, x64 | `rustermx-<version>-windows-x86_64-setup.exe` (per-user installer, no admin rights) or `…-portable.zip` |
 | Ubuntu 22.04 / 24.04 / 26.04 | `sudo apt install ./rustermx_<version>_amd64.deb`, or `RustermX-<version>-x86_64.AppImage`, or the `.tar.gz` with `install.sh` |
 
 The packages are on the [releases page](https://github.com/oyangsss/rustermx/releases),

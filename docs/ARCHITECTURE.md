@@ -8,7 +8,7 @@ without changing them.
 
 | Goal | Consequence |
 |---|---|
-| Native, lightweight, fast start | egui + eframe on the **glow** (OpenGL) renderer only; no webview, no wgpu, no accesskit in the default build. Immediate-mode UI with *reactive* repaints: an idle window renders no frames. |
+| Native, lightweight, fast start | egui + eframe on the **glow** (OpenGL) renderer; on Windows wgpu (DirectX 12) is the fallback where OpenGL is missing (`main.rs::renderer`); no webview, no accesskit in the default build. Immediate-mode UI with *reactive* repaints: an idle window renders no frames. |
 | Cross-platform (Windows 10/11, Ubuntu 22.04/24.04/26.04) | Only portable crates; OS-specific code lives in `utils/` behind `cfg`. X11 and Wayland both compiled in on Linux. |
 | Security by default | Secrets never live in config files, exports or logs. Host keys are verified by default. Insecure protocols are never chosen silently. |
 | Robust persistence | Versioned, tolerant file formats; atomic writes; a corrupt file is quarantined, never silently overwritten. |

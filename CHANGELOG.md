@@ -6,6 +6,18 @@ All notable changes to RustermX are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-12-23
+
+### Fixed
+- **RustermX did not start on many Windows computers**, such as a fresh
+  Windows 10 or Windows Server 2019: it needed the Visual C++ Redistributable,
+  which is not part of Windows. It is now included in the program.
+- Windows without a usable OpenGL (servers, virtual machines, remote desktops)
+  uses DirectX 12 instead, also without a graphics card.
+- When RustermX cannot start, a message says why. Before, nothing happened.
+- The installer refuses Windows versions older than Windows 10 1809 and
+  Windows Server 2019, which RustermX cannot run on.
+
 ## [0.2.0] — 2026-12-23, first public beta
 
 RustermX is an SSH terminal and SFTP / FTP / FTPS file manager for Windows and

@@ -42,6 +42,13 @@ $portable = Join-Path $dist "portable\RustermX"
 Remove-Item -Recurse -Force $staging, (Join-Path $dist "portable") -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $staging, $portable | Out-Null
 
+# The Visual C++ runtime must be inside the program (.cargo/config.toml): many
+# computers do not have it.
+$bytes = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+if ($bytes -match '(?i)vcruntime140\w*\.dll') {
+    throw "rustermx.exe needs the Visual C++ Redistributable; build it with crt-static"
+}
+
 # Files shipped in both packages.
 Copy-Item $exe $staging
 Copy-Item README.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-LICENSES.txt $staging

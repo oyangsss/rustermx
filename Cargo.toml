@@ -1,6 +1,6 @@
 [package]
 name = "rustermx"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.95"
 description = "Lightweight cross-platform SSH, SFTP & FTP desktop client"
@@ -21,8 +21,8 @@ name = "rustermx"
 path = "src/main.rs"
 
 [dependencies]
-# GUI: egui/eframe with the OpenGL (glow) backend only. wgpu is not compiled in,
-# which keeps the binary and resident memory small. accesskit is left out for
+# GUI: egui/eframe with the OpenGL (glow) backend. On Windows wgpu is added
+# (below) for computers without a usable OpenGL. accesskit is left out for
 # the same reason (it can be re-enabled later behind a feature flag).
 eframe = { version = "0.38", default-features = false, features = [
     "clipboard",
@@ -101,6 +101,11 @@ argon2 = { version = "0.6", default-features = false, features = ["alloc", "zero
 ring = "0.17"
 
 [target.'cfg(windows)'.dependencies]
+# Fallback for computers whose OpenGL is too old, such as servers, virtual
+# machines and remote desktops: DirectX 12, which Windows can also run without a
+# graphics card.
+eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features"] }
+wgpu = { version = "30", default-features = false, features = ["std", "dx12", "wgsl", "parking_lot"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

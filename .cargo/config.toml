@@ -1,0 +1,4 @@
+# The Visual C++ runtime becomes part of rustermx.exe. Otherwise the program
+# does not start on a Windows without the "Visual C++ Redistributable".
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
