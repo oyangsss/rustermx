@@ -1,8 +1,12 @@
 # RustermX
 
-A lightweight, native SSH terminal and SFTP / FTP / FTPS file manager for
-Windows and Ubuntu, written in Rust. No browser engine inside, no account, no
-telemetry.
+[![Made with Rust](https://img.shields.io/badge/made%20with-Rust-b7410e?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![CI](https://github.com/oyangsss/rustermx/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/oyangsss/rustermx/actions/workflows/ci.yml)
+[![Licence: MIT or Apache-2.0](https://img.shields.io/badge/licence-MIT%20or%20Apache--2.0-blue)](#license)
+
+A lightweight SSH terminal and SFTP / FTP / FTPS file manager for Windows and
+Ubuntu, **written natively in Rust**. No Electron, no browser engine inside, no
+account, no telemetry.
 
 ![An SSH session](docs/screenshots/readme/terminal.png)
 
@@ -30,6 +34,20 @@ telemetry.
 
 Not there yet: code-signed packages, macOS packages, X11 forwarding, Telnet and
 serial connections.
+
+## Built with Rust
+
+RustermX is one native program, compiled from Rust. The window is drawn with
+[egui](https://github.com/emilk/egui) on OpenGL; no JavaScript, Java or .NET
+runtime is needed.
+
+| Part | Library |
+|---|---|
+| Interface | [egui / eframe](https://github.com/emilk/egui) |
+| SSH and SFTP | [russh](https://github.com/Eugeny/russh), [russh-sftp](https://github.com/AspectUnk/russh-sftp) |
+| Terminal emulation | [alacritty_terminal](https://github.com/alacritty/alacritty) |
+| FTP and FTPS | [suppaftp](https://github.com/veeso/suppaftp), [rustls](https://github.com/rustls/rustls) |
+| Networking | [tokio](https://github.com/tokio-rs/tokio) |
 
 ## Install
 
