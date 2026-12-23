@@ -106,7 +106,8 @@ jobs:
       - name: First frame on a virtual display
         run: |
           set +e
-          RUSTERMX_LOG=info timeout 20 xvfb-run -a rustermx 2> rustermx.log
+          # xvfb-run sends the program's stderr to stdout.
+          RUSTERMX_LOG=info timeout 20 xvfb-run -a rustermx > rustermx.log 2>&1
           cat rustermx.log
           grep -q "first frame after" rustermx.log
       - name: Remove the package
