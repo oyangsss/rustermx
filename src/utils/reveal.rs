@@ -120,7 +120,7 @@ pub fn open_url(url: &str) -> std::io::Result<()> {
 
 /// `file://` URI of an absolute path, percent-encoding what a URI may not
 /// contain.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 fn file_uri(path: &Path) -> String {
     let mut out = String::from("file://");
     for b in path.to_string_lossy().bytes() {

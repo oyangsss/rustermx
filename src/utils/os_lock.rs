@@ -6,7 +6,8 @@
 //! - Windows: the session state of the current session is "locked"
 //!   (`WTSQuerySessionInformationW`, `WTSSessionInfoEx`);
 //! - Linux: logind's `LockedHint` of the current session (`loginctl`), set
-//!   by GNOME, KDE and other desktops when their screen locker is up.
+//!   by GNOME, KDE and other desktops when their screen locker is up;
+//! - macOS: `CGSSessionScreenIsLocked` of the login session.
 //!
 //! Only the moment the OS becomes locked (not "is locked") triggers, so an
 //! unlock in RustermX is not undone while the OS screen is still locked.
@@ -130,7 +131,34 @@ fn session_locked() -> Option<bool> {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn session_locked() -> Option<bool> {
+    use core_foundation::base::{CFType, TCFType};
+    use core_foundation::boolean::CFBoolean;
+    use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+    use core_foundation::string::CFString;
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+    }
+    // SAFETY: takes nothing and returns a dictionary the caller owns, or null
+    // outside a login session.
+    let session: CFDictionary<CFString, CFType> = unsafe {
+        let d = CGSessionCopyCurrentDictionary();
+        if d.is_null() {
+            return None;
+        }
+        CFDictionary::wrap_under_create_rule(d)
+    };
+    // The entry is only there while the screen is locked.
+    let locked = session
+        .find(CFString::from_static_string("CGSSessionScreenIsLocked"))
+        .and_then(|v| v.downcast::<CFBoolean>())
+        .is_some_and(bool::from);
+    Some(locked)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn session_locked() -> Option<bool> {
     None
 }

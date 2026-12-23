@@ -13,6 +13,15 @@ pub fn start(session: &mut TerminalSession) -> anyhow::Result<()> {
     let mut env = HashMap::new();
     env.insert("TERM".to_string(), "xterm-256color".to_string());
     env.insert("COLORTERM".to_string(), "truecolor".to_string());
+    // Programs started from the Finder have no locale; without one the shell
+    // does not use UTF-8.
+    if cfg!(target_os = "macos")
+        && ["LC_ALL", "LC_CTYPE", "LANG"]
+            .iter()
+            .all(|v| std::env::var_os(v).is_none())
+    {
+        env.insert("LC_CTYPE".to_string(), "UTF-8".to_string());
+    }
     let options = tty::Options {
         shell: None,
         working_directory: directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf()),

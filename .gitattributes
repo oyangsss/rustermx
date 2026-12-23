@@ -7,3 +7,4 @@
 # Binary assets.
 *.png binary
 *.ico binary
+tests/fixtures/mobaxterm/* -text

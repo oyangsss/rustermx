@@ -39,6 +39,7 @@
 //! use 0                   send the snippet with this number
 //! edit /README.txt        edit a server file (the "editor" does nothing)
 //! save text               write text into the copy being edited
+//! import C:\f.csv         read a MobaXterm or Termius (.csv) file, show the preview
 //! shot name               save out-dir/name.png
 //! ```
 
@@ -335,6 +336,15 @@ impl Driver {
                     }
                     "edits" => self.app.view.show_edits = true,
                     other => panic!("unknown: show {other}"),
+                }
+                30
+            }
+            "import" => {
+                let path = std::path::Path::new(rest);
+                if rest.ends_with(".csv") {
+                    self.app.read_termius(path);
+                } else {
+                    self.app.read_mobaxterm(path);
                 }
                 30
             }

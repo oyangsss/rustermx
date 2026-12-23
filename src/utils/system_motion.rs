@@ -1,6 +1,6 @@
 //! Whether the system asks applications to leave out animations (Windows:
 //! Accessibility › Visual effects › Animation effects; GNOME: Reduce
-//! Animation). Read once, when RustermX starts.
+//! Animation; macOS: Accessibility › Display › Reduce motion). Read once, when RustermX starts.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
@@ -11,7 +11,7 @@ static READ: Once = Once::new();
 /// The system's choice; `false` until it is known.
 pub fn reduced() -> bool {
     READ.call_once(|| {
-        // Asking GNOME starts a program, so not on the window's thread.
+        // Asking GNOME or macOS starts a program, so not on the window's thread.
         std::thread::spawn(|| REDUCED.store(ask(), Ordering::Relaxed));
     });
     REDUCED.load(Ordering::Relaxed)
@@ -37,7 +37,15 @@ fn ask() -> bool {
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "false")
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn ask() -> bool {
+    std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "com.apple.universalaccess", "reduceMotion"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn ask() -> bool {
     false
 }

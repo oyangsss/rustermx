@@ -141,12 +141,50 @@ fn cpu_time() -> Option<Duration> {
     Some(Duration::from_millis((utime + stime) * 10))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn usage() -> Option<libc::rusage> {
+    // SAFETY: a plain C structure that the call fills in.
+    unsafe {
+        let mut u: libc::rusage = std::mem::zeroed();
+        (libc::getrusage(libc::RUSAGE_SELF, &mut u) == 0).then_some(u)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn memory() -> Option<(u64, u64)> {
+    let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
+    // SAFETY: the buffer is a plain C structure of the size given.
+    let now = unsafe {
+        let mut t: libc::proc_taskinfo = std::mem::zeroed();
+        let n = libc::proc_pidinfo(
+            std::process::id() as i32,
+            libc::PROC_PIDTASKINFO,
+            0,
+            (&raw mut t).cast(),
+            size,
+        );
+        (n == size).then_some(t.pti_resident_size)?
+    };
+    // macOS reports the peak in bytes.
+    let peak = usage().map_or(now, |u| u.ru_maxrss as u64);
+    Some((now, peak.max(now)))
+}
+
+#[cfg(target_os = "macos")]
+fn cpu_time() -> Option<Duration> {
+    let u = usage()?;
+    let time = |t: libc::timeval| {
+        Duration::from_secs(t.tv_sec as u64) + Duration::from_micros(t.tv_usec as u64)
+    };
+    Some(time(u.ru_utime) + time(u.ru_stime))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn memory() -> Option<(u64, u64)> {
     None
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn cpu_time() -> Option<Duration> {
     None
 }
@@ -163,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     fn reads_own_memory() {
         let mut s = ProcessStats::default();
         s.refresh();

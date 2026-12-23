@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>RustermX</string>
+    <key>CFBundleDisplayName</key>
+    <string>RustermX</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.rustermx.RustermX</string>
+    <key>CFBundleExecutable</key>
+    <string>rustermx</string>
+    <key>CFBundleIconFile</key>
+    <string>rustermx</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@VERSION@</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>11.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.developer-tools</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>MIT OR Apache-2.0</string>
+    <!-- Shown by macOS when it asks the user for permission. -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>RustermX connects to the servers you choose on your network.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>RustermX shows this folder in its file panel to transfer files.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>RustermX shows this folder in its file panel to transfer files.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>RustermX saves downloaded files here.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>RustermX shows this drive in its file panel to transfer files.</string>
+</dict>
+</plist>

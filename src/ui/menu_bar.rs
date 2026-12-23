@@ -16,7 +16,7 @@ pub fn show(ui: &mut Ui, app: &mut RustermXApp, modal: bool) {
     let chrome = app.chrome;
     // Without the system's decorations this row is the title bar: logo,
     // menus, a drag area and the window buttons.
-    let custom = !app.settings.general.native_decorations;
+    let custom = !app.settings.general.native_frame();
     let mut panel =
         egui::Panel::top("menu_bar").frame(egui::Frame::NONE.fill(chrome.bg_app).inner_margin(
             if custom {
@@ -93,7 +93,7 @@ fn item_if(
 ) {
     let mut b = Button::new(text);
     if !keys.is_empty() {
-        b = b.shortcut_text(keys);
+        b = b.shortcut_text(super::keys::shown(keys).into_owned());
     }
     if ui.add_enabled(enabled, b).clicked() {
         actions.push(action);
@@ -122,7 +122,7 @@ fn check_if(
     };
     let mut b = Button::new((mark, text));
     if !keys.is_empty() {
-        b = b.shortcut_text(keys);
+        b = b.shortcut_text(super::keys::shown(keys).into_owned());
     }
     if ui.add_enabled(enabled, b).clicked() {
         actions.push(Action::TogglePanel(p));
@@ -153,6 +153,21 @@ fn file_menu(ui: &mut Ui, app: &mut RustermXApp) {
         ui.separator();
         item(ui, a, "Import…", "", Action::ImportBackup);
         item(ui, a, "Import ~/.ssh/config…", "", Action::ImportSshConfig);
+        item(ui, a, "Import from MobaXterm…", "", Action::ImportMobaXterm);
+        item(
+            ui,
+            a,
+            "Import from Termius (CSV)…",
+            "",
+            Action::ImportTermius,
+        );
+        item(
+            ui,
+            a,
+            "Import WindTerm folder…",
+            "",
+            Action::ImportWindTermFolder,
+        );
         ui.separator();
         item(ui, a, "Snippets…", "", Action::ManageSnippets);
         item(ui, a, "Settings", "Ctrl+,", Action::OpenSettings);

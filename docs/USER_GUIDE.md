@@ -1,7 +1,7 @@
 # RustermX user guide
 
-RustermX is an SSH terminal and SFTP / FTP / FTPS file manager for Windows 10/11
-and Ubuntu. This guide covers installing it and everyday use. Keyboard
+RustermX is an SSH terminal and SFTP / FTP / FTPS file manager for Windows 10/11,
+Ubuntu and macOS. This guide covers installing it and everyday use. Keyboard
 shortcuts and more detail are in the README that comes with it.
 
 ## 1. Installing
@@ -47,20 +47,40 @@ Saved passwords use the Secret Service (GNOME Keyring on Ubuntu desktop,
 KWallet on KDE). Without one, RustermX asks for passwords each time or can use
 its own encrypted vault (section 7).
 
+### macOS 11 or newer (Apple Silicon and Intel)
+
+1. Open `RustermX-<version>-macos-universal.dmg` and drag RustermX to
+   **Applications**.
+2. Start it. RustermX is not notarized by Apple yet, so macOS says that it could
+   not verify it. Compare the checksum with `SHA256SUMS-macos.txt`
+   (`shasum -a 256 RustermX-*.dmg`), then open **System Settings › Privacy &
+   Security**, scroll down and choose **Open Anyway**. This is needed once per
+   version. (On macOS 14 and older: right-click RustermX › **Open**.)
+
+Saved passwords go to the macOS Keychain. After an update macOS may ask whether
+RustermX may use its own entries; choose **Always Allow**. macOS may also ask for
+access to your local network, which servers there need.
+
+Shortcuts use **Cmd** where this guide says Ctrl, except Ctrl+Tab; full screen is
+Ctrl+Cmd+F. In a terminal Cmd+C and Cmd+V copy and paste, and Ctrl+C interrupts.
+To update, drag the new version over the old one; to remove it, move it to the
+Trash.
+
 ### Where your data is
 
 | | Settings and sessions | Logs, known hosts |
 |---|---|---|
 | Windows | `%APPDATA%\RustermX\RustermX\config` | `%APPDATA%\RustermX\RustermX\data` |
 | Linux | `~/.config/rustermx` | `~/.local/share/rustermx` |
+| macOS | `~/Library/Application Support/io.RustermX.RustermX` | the same folder |
 | Portable | `data\config` beside the exe | `data\data` beside the exe |
 
 `rustermx --paths` prints the folders this copy of RustermX uses.
 
 Uninstalling does **not** delete these folders or saved passwords, so a
 reinstall finds everything again. Delete them yourself to remove all traces;
-saved passwords are the "RustermX" entries in Windows Credential Manager or in
-"Passwords and Keys" (Seahorse) on Ubuntu.
+saved passwords are the "RustermX" entries in Windows Credential Manager, in
+"Passwords and Keys" (Seahorse) on Ubuntu, or in Keychain Access on macOS.
 
 ### Coming from NexTerm
 
@@ -107,7 +127,7 @@ unless you know that the server was set up again.
 * **Password** — asked when you connect.
 * **Private key** — choose the key file (OpenSSH or PEM format; convert PuTTY
   `.ppk` keys with PuTTYgen first); a passphrase is asked if the key has one.
-* **SSH agent** — Pageant / the OpenSSH agent on Windows, `ssh-agent` on Linux.
+* **SSH agent** — Pageant / the OpenSSH agent on Windows, `ssh-agent` on Linux and macOS.
 * **Keyboard-interactive** — for one-time codes and similar prompts.
 * **Jump host and proxies** — a session can go through another SSH session
   (jump host) or a SOCKS5 / HTTP proxy, set in the session editor.
@@ -243,11 +263,22 @@ SFTP or FTPS. FTPS checks the server's certificate; turning that check off
 (per session) keeps the connection encrypted but no longer proves who the
 server is, and the tab then says "TLS (not verified)".
 
-## 5. Importing from WindTerm and other backups
+## 5. Importing from MobaXterm, Termius, WindTerm and backups
 
-Sidebar → **📥 Import** reads a RustermX backup or WindTerm's sessions file or
-folder, shows a preview where you choose what to import, and marks duplicates.
-WindTerm passwords are never imported; those sessions ask on first connect.
+Sidebar → **📥 Import** shows a preview where you choose what to import, and marks
+duplicates. Passwords of other programs are never imported; those sessions ask on
+first connect.
+
+* **Backup or session file…** — a RustermX backup or any of the files below; the
+  format is recognised from the content.
+* **MobaXterm…** — `MobaXterm.ini` (the dialog opens its usual folder) or a file
+  you exported in MobaXterm: right-click *User sessions* › *Export all sessions to
+  file*. Folders, key files, gateways and proxies come over.
+* **Termius (CSV)…** — Termius cannot export its hosts to a file itself. Make a
+  CSV with the columns
+  `Groups,Label,Tags,Hostname/IP,Protocol,Port,Username,Password`, by hand or
+  with an export tool you trust. Only `Hostname/IP` is required.
+* **WindTerm folder…** — WindTerm's program or profile folder.
 
 *OpenSSH config* in the same menu reads `~/.ssh/config`, with the same preview.
 It lists what could not be taken over, such as `ProxyCommand`.
@@ -267,8 +298,8 @@ Sidebar → **Export** saves the selected sessions:
 When RustermX asks for a password, passphrase or proxy password, tick
 **Remember** to save it once it has worked. Settings › Security chooses where:
 
-* **OS credential store** (default) — Windows Credential Manager or the Linux
-  Secret Service.
+* **OS credential store** (default) — Windows Credential Manager, the Linux
+  Secret Service or the macOS Keychain.
 * **RustermX vault** — an encrypted file protected by a master password you set
   in Settings › Security. RustermX asks for it once per start, before the first
   connection that needs a saved password. You can also lock RustermX
@@ -327,6 +358,8 @@ and screen sharing.
 * **Blank or faulty window on Windows** — set the environment variable
   `RUSTERMX_RENDERER` to `directx`, or to `software` to draw without the graphics
   card. Without it RustermX uses OpenGL, and DirectX 12 where that is missing.
+* **Blank or faulty window on macOS** — start it from the Terminal with
+  `RUSTERMX_RENDERER=metal /Applications/RustermX.app/Contents/MacOS/rustermx`.
 * **Blank or flickering window on Linux** — RustermX needs OpenGL 2.0 or newer.
   On a VM or remote desktop install Mesa (`sudo apt install libgl1-mesa-dri`).
 * **Detailed log** — start RustermX from a terminal with `RUSTERMX_LOG=debug`

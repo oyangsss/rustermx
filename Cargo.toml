@@ -21,8 +21,8 @@ name = "rustermx"
 path = "src/main.rs"
 
 [dependencies]
-# GUI: egui/eframe with the OpenGL (glow) backend. On Windows wgpu is added
-# (below) for computers without a usable OpenGL. accesskit is left out for
+# GUI: egui/eframe with the OpenGL (glow) backend. On Windows and macOS wgpu
+# is added (below) for computers without a usable OpenGL. accesskit is left out for
 # the same reason (it can be re-enabled later behind a feature flag).
 eframe = { version = "0.38", default-features = false, features = [
     "clipboard",
@@ -119,6 +119,23 @@ windows-sys = { version = "0.59", features = [
 ] }
 # Windows Credential Manager.
 windows-native-keyring-store = { version = "1.1", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Fallback should macOS drop OpenGL, which Apple has declared obsolete.
+eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features"] }
+wgpu = { version = "30", default-features = false, features = ["std", "metal", "wgsl", "parking_lot"] }
+# Only to leave out winit's menu, whose Quit would skip RustermX's question
+# about open connections; the version eframe already uses.
+winit = { version = "0.30", default-features = false }
+# Hiding the application (Cmd+H), which that menu did.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
+# macOS Keychain.
+apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
+# Whether the screen is locked.
+core-foundation = "0.10"
+# Memory and processor time of the process.
+libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Secret Service (GNOME Keyring, KWallet) over D-Bus, pure Rust (zbus): no

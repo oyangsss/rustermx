@@ -224,10 +224,12 @@ fn general(ui: &mut Ui, app: &mut RustermXApp) {
             "Always ask where to save downloads",
         );
         ui.end_row();
-        ui.label("Window");
-        ui.checkbox(&mut g.native_decorations, "Use native window decorations")
-            .on_hover_text("The system's title bar instead of RustermX's own");
-        ui.end_row();
+        if !cfg!(target_os = "macos") {
+            ui.label("Window");
+            ui.checkbox(&mut g.native_decorations, "Use native window decorations")
+                .on_hover_text("The system's title bar instead of RustermX's own");
+            ui.end_row();
+        }
         if cfg!(target_os = "linux") {
             ui.label("");
             ui.checkbox(&mut g.linux_x11, "Run through XWayland on Wayland desktops")
@@ -332,9 +334,12 @@ fn terminal(ui: &mut Ui, app: &mut RustermXApp) {
         ui.vertical(|ui| {
             ui.checkbox(
                 &mut t.zoom.mouse_wheel,
-                "Ctrl + mouse wheel over a terminal",
+                super::keys::shown("Ctrl + mouse wheel over a terminal"),
             );
-            ui.checkbox(&mut t.zoom.keyboard, "Ctrl + =  /  Ctrl + -  /  Ctrl + 0");
+            ui.checkbox(
+                &mut t.zoom.keyboard,
+                super::keys::shown("Ctrl + =  /  Ctrl + -  /  Ctrl + 0"),
+            );
             ui.checkbox(
                 &mut t.zoom.show_controls,
                 "Zoom buttons in the terminal header",
@@ -597,6 +602,10 @@ fn keyboard(ui: &mut Ui, app: &mut RustermXApp) {
                 "Ctrl+C copies when text is selected",
             )
             .on_hover_text("Without a selection, Ctrl+C is sent to the program as always.");
+            if cfg!(target_os = "macos") {
+                ui.checkbox(&mut t.option_is_meta, "Option is the Meta key")
+                    .on_hover_text("For Alt shortcuts such as Alt+B in shells. Off: Option types special characters.");
+            }
             ui.checkbox(&mut t.ctrl_v_pastes, "Ctrl+V pastes")
                 .on_hover_text("Off: Ctrl+V goes to the program (quoted insert in shells, block selection in vim).");
         });
@@ -671,11 +680,13 @@ fn keyboard(ui: &mut Ui, app: &mut RustermXApp) {
     ui.add_space(16.0);
     widgets::section_label(ui, "Other shortcuts", &chrome);
     form(ui, "set_fixed_keys", |ui| {
-        let fixed = super::keys::FIXED.iter().map(|(n, k)| (*n, *k));
+        let fixed = super::keys::FIXED
+            .iter()
+            .map(|(n, k)| (*n, super::keys::shown(k)));
         let more = [
-            ("Select a rectangle", "Alt+drag"),
-            ("Open a web address", "Ctrl+click"),
-            ("Cancel a paste being sent", "Esc"),
+            ("Select a rectangle", "Alt+drag".into()),
+            ("Open a web address", super::keys::shown("Ctrl+click")),
+            ("Cancel a paste being sent", "Esc".into()),
         ];
         for (name, keys) in fixed.chain(more) {
             ui.label(name);

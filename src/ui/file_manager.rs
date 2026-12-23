@@ -2119,7 +2119,8 @@ fn pane_ui(
                 };
                 if widgets::add_button(
                     ui,
-                    egui::Button::new((icons::atom(icon), verb)).shortcut_text("Ctrl+Enter"),
+                    egui::Button::new((icons::atom(icon), verb))
+                        .shortcut_text(super::keys::shown("Ctrl+Enter").into_owned()),
                 )
                 .clicked()
                 {
@@ -2290,6 +2291,8 @@ fn keyboard(ui: &mut Ui, pane: &mut Pane, side: Side, cmds: &mut Vec<Cmd>) {
                     cmds.push(Cmd::Open(side, c));
                 }
             }
+            // As in the Finder; many Mac keyboards have no Delete key.
+            Key::Backspace if mods.mac_cmd => cmds.push(Cmd::Delete(side, pane.selection())),
             Key::Backspace => cmds.push(Cmd::Up(side)),
             Key::F5 => cmds.push(Cmd::Refresh(side)),
             Key::R if mods.command => cmds.push(Cmd::Refresh(side)),
@@ -2450,7 +2453,7 @@ fn path_bar(ui: &mut Ui, pane: &mut Pane, tab_id: u64, chrome: &Tokens, cmds: &m
     if rest.width() > 4.0 {
         let r = ui
             .interact(rest, edit_id.with("rest"), Sense::click())
-            .on_hover_text("Click to type a path (Ctrl+L)");
+            .on_hover_text(super::keys::shown("Click to type a path (Ctrl+L)"));
         if r.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }

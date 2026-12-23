@@ -1,5 +1,6 @@
 //! The OS credential store through `keyring-core`: Windows Credential
-//! Manager on Windows, the Secret Service (GNOME Keyring, KWallet) on Linux.
+//! Manager on Windows, the Secret Service (GNOME Keyring, KWallet) on Linux,
+//! the Keychain on macOS.
 
 use super::{SecretBackend, StoreError, SERVICE};
 use keyring_core::{CredentialStore, Entry, Error};
@@ -26,9 +27,12 @@ impl OsKeyring {
                     describe(&e)
                 )
             })?;
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        let store: Arc<CredentialStore> =
+            apple_native_keyring_store::keychain::Store::new().map_err(|e| describe(&e))?;
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         return Err("no supported OS credential store on this platform".into());
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         Ok(Self { store })
     }
 
@@ -69,6 +73,8 @@ impl SecretBackend for OsKeyring {
     fn name(&self) -> &'static str {
         if cfg!(windows) {
             "Windows Credential Manager"
+        } else if cfg!(target_os = "macos") {
+            "the macOS Keychain"
         } else {
             "the system keyring"
         }

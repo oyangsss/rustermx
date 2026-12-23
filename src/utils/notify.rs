@@ -119,7 +119,28 @@ fn send(_window: Option<isize>, title: &str, body: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+/// Through AppleScript, which needs no signed program. The texts are
+/// arguments, never part of the script.
+#[cfg(target_os = "macos")]
+fn send(_window: Option<isize>, title: &str, body: &str) -> Result<(), String> {
+    let ok = std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", "on run argv"])
+        .args([
+            "-e",
+            "display notification (item 3 of argv) with title (item 1 of argv) subtitle (item 2 of argv)",
+        ])
+        .args(["-e", "end run"])
+        .args([crate::APP_NAME, title, body])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?
+        .success();
+    ok.then_some(()).ok_or_else(|| "macOS refused it".into())
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn send(_window: Option<isize>, _title: &str, _body: &str) -> Result<(), String> {
     Err("not supported here".into())
 }

@@ -109,7 +109,9 @@ fn hidden_manager(ctx: &egui::Context, app: &mut RustermXApp) {
             );
             ui.add_space(8.0);
             if rows.is_empty() {
-                ui.label("No hidden tabs. Right-click a tab and choose Hide tab (Ctrl+Shift+H).");
+                ui.label(super::keys::shown(
+                    "No hidden tabs. Right-click a tab and choose Hide tab (Ctrl+Shift+H).",
+                ));
             } else {
                 egui::ScrollArea::vertical()
                     .max_height(360.0)
@@ -402,7 +404,7 @@ pub fn landing_page(ui: &mut Ui, app: &mut RustermXApp, tab: Option<u64>) {
                     }
                     ui.add_space(20.0);
                     ui.label(widgets::meta(
-                        "Ctrl+K command palette · Ctrl+Shift+T new tab · Ctrl+Shift+R reopen closed tab · Ctrl+B sidebar",
+                        super::keys::shown("Ctrl+K command palette · Ctrl+Shift+T new tab · Ctrl+Shift+R reopen closed tab · Ctrl+B sidebar"),
                         &t,
                     ));
                     ui.add_space(24.0);

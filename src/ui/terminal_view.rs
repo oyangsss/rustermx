@@ -384,9 +384,14 @@ pub fn show(
     // Alt+key sends ESC+key; the platform may also report the key as text in
     // the same frame, which must not be sent twice.
     let mut skip_text: Option<char> = None;
+    // The same for Option as Meta on macOS, whose text is another character.
+    let mut skip_any = false;
     for ev in &events {
         match ev {
             Event::Text(t) | Event::Ime(egui::ImeEvent::Commit(t)) => {
+                if std::mem::take(&mut skip_any) {
+                    continue;
+                }
                 let mut t = t.as_str();
                 if let Some(c) = skip_text.take() {
                     if let Some(rest) = t.strip_prefix(c) {
@@ -405,6 +410,7 @@ pub fn show(
                 ..
             } => {
                 skip_text = None;
+                skip_any = false;
                 let ctrl_only = m.ctrl && !m.shift && !m.alt;
                 if sess.pasting().is_some()
                     && (*key == Key::Escape || (ctrl_only && *key == Key::C))
@@ -430,6 +436,17 @@ pub fn show(
                     sess.term.lock().selection = None;
                     continue;
                 }
+                if m.mac_cmd {
+                    // Cmd belongs to RustermX, never to the program.
+                    match key {
+                        Key::C if has_selection(sess) => {
+                            requests.push(TerminalRequest::Copy(selection_text(sess)));
+                        }
+                        Key::V => requests.push(TerminalRequest::Paste),
+                        _ => {}
+                    }
+                    continue;
+                }
                 if m.shift && !m.ctrl && !m.alt && !mode.contains(TermMode::ALT_SCREEN) {
                     let scroll = match key {
                         Key::PageUp => Some(Scroll::PageUp),
@@ -447,6 +464,13 @@ pub fn show(
                 // to the text event that carries the actual character.
                 if cfg!(windows) && m.ctrl && m.alt && is_printable_key(*key) {
                     continue;
+                }
+                // Option types characters on a Mac (@ or | on many keyboards).
+                if cfg!(target_os = "macos") && m.alt && !m.ctrl && is_printable_key(*key) {
+                    if !ts.option_is_meta {
+                        continue;
+                    }
+                    skip_any = true;
                 }
                 if let Some(bytes) =
                     input::encode_key(*key, *m, mode.contains(TermMode::APP_CURSOR))

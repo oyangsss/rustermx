@@ -6,6 +6,16 @@ All notable changes to RustermX are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **macOS**: a disk image for Apple Silicon and Intel (macOS 11 or newer), with
+  Cmd shortcuts, passwords in the Keychain and system notifications. Not
+  notarized by Apple yet, so the first start has to be allowed in System Settings.
+- **Import from MobaXterm**: `MobaXterm.ini` and exported session files, with
+  folders, key files, SSH gateways (as jump hosts) and proxies.
+- **Import from Termius**: host lists as CSV, in the columns of Termius's own
+  template. Termius itself cannot export its hosts to a file.
+- Passwords of either program are not imported; the sessions ask for them.
+
 ## [0.2.1] — 2026-12-23
 
 ### Fixed

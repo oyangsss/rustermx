@@ -26,7 +26,17 @@ const CANDIDATES: &[&str] = &[
     "C:\\Windows\\Fonts\\seguiemj.ttf", // emoji (monochrome outlines)
 ];
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+const CANDIDATES: &[&str] = &[
+    "/System/Library/Fonts/Hiragino Sans GB.ttc", // Chinese
+    // Japanese: Hiragino Kaku Gothic, whose file name is in Japanese.
+    "/System/Library/Fonts/\u{30d2}\u{30e9}\u{30ae}\u{30ce}\u{89d2}\u{30b4}\u{30b7}\u{30c3}\u{30af} W3.ttc",
+    "/System/Library/Fonts/AppleSDGothicNeo.ttc", // Korean
+    "/System/Library/Fonts/Apple Symbols.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+];
+
+#[cfg(not(any(windows, target_os = "macos")))]
 const CANDIDATES: &[&str] = &[
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
@@ -314,7 +324,8 @@ const KNOWN: &[(&str, &[&str])] = &[
         &["IBMPlexMono-Regular.ttf", "IBMPlexMono-Regular.otf"],
     ),
     ("Roboto Mono", &["RobotoMono-Regular.ttf"]),
-    ("Menlo", &["Menlo-Regular.ttf"]),
+    ("Menlo", &["Menlo-Regular.ttf", "Menlo.ttc"]),
+    ("Monaco", &["Monaco.ttf"]),
 ];
 
 fn font_dirs() -> Vec<PathBuf> {
@@ -327,7 +338,15 @@ fn font_dirs() -> Vec<PathBuf> {
             dirs.push(PathBuf::from(local).join("Microsoft\\Windows\\Fonts"));
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/System/Library/Fonts"));
+        dirs.push(PathBuf::from("/Library/Fonts"));
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(PathBuf::from(home).join("Library/Fonts"));
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         dirs.push(PathBuf::from("/usr/share/fonts"));
         dirs.push(PathBuf::from("/usr/local/share/fonts"));

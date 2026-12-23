@@ -841,7 +841,9 @@ fn zoom_controls_ui(ui: &mut Ui, app: &mut RustermXApp, tab_id: u64, px: f32) {
             )
             .sense(egui::Sense::click()),
         )
-        .on_hover_text("Font size in px; click to reset (Ctrl+0)");
+        .on_hover_text(super::keys::shown(
+            "Font size in px; click to reset (Ctrl+0)",
+        ));
     if label.clicked() {
         app.actions.push(Action::ResetZoom(Some(tab_id)));
     }
@@ -898,7 +900,7 @@ fn terminal_menu(
             if widgets::add_button(
                 ui,
                 egui::Button::new((icons::atom(Icon::Search), "Find…"))
-                    .shortcut_text("Ctrl+Shift+F"),
+                    .shortcut_text(super::keys::shown("Ctrl+Shift+F").into_owned()),
             )
             .clicked()
             {
@@ -1457,7 +1459,7 @@ fn tab_font_menu(
     }
     if tab.font_size.is_some() {
         ui.label(
-            RichText::new("This tab is zoomed (Ctrl+0 resets it).")
+            RichText::new(super::keys::shown("This tab is zoomed (Ctrl+0 resets it)."))
                 .small()
                 .color(chrome.text_muted),
         );

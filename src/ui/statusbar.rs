@@ -95,7 +95,10 @@ pub fn show(ui: &mut egui::Ui, app: &mut RustermXApp, modal: bool) {
                         };
                         let r = ui
                             .add(egui::Label::new(small("Lock".into())).sense(egui::Sense::click()))
-                            .on_hover_text(format!("Lock now (Ctrl+Shift+L) · {auto}"));
+                            .on_hover_text(format!(
+                                "{} · {auto}",
+                                super::keys::shown("Lock now (Ctrl+Shift+L)")
+                            ));
                         if r.clicked() {
                             app.actions.push(Action::LockNow);
                         }

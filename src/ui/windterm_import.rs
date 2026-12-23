@@ -1,4 +1,4 @@
-//! Import preview (WindTerm and `~/.ssh/config`): counts, sessions by group with checkboxes,
+//! Import preview (WindTerm, MobaXterm, Termius and `~/.ssh/config`): counts, sessions by group with checkboxes,
 //! per-record problems and in-place editing of fields that could not be
 //! mapped. Nothing is saved until the user presses Import.
 
@@ -25,6 +25,25 @@ impl WindTermPreview {
             title: "WindTerm Import Preview",
             note: "Passwords and WindTerm saved logins are never imported. Those sessions are \
                  marked \"credentials required\" and ask for them on first connect.",
+        }
+    }
+
+    pub fn mobaxterm(import: WindTermImport) -> Self {
+        Self {
+            title: "MobaXterm import preview",
+            note: "Passwords saved in MobaXterm are not imported; RustermX asks for them on first \
+                 connect. The file is only read, never changed.",
+            ..Self::new(import)
+        }
+    }
+
+    pub fn termius(import: WindTermImport) -> Self {
+        Self {
+            title: "Termius import preview",
+            note:
+                "Passwords in the file are not imported; RustermX asks for them on first connect. \
+                 Delete the CSV file afterwards if it contains passwords.",
+            ..Self::new(import)
         }
     }
 

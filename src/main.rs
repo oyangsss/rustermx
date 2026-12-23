@@ -40,7 +40,13 @@ fn run() -> Result<()> {
     }
     Err(anyhow!(
         "The window could not be opened. RustermX needs OpenGL 2.0 or newer{}.\n\n{}",
-        if cfg!(windows) { ", or DirectX 12" } else { "" },
+        if cfg!(windows) {
+            ", or DirectX 12"
+        } else if cfg!(target_os = "macos") {
+            ", or Metal"
+        } else {
+            ""
+        },
         failed.join("\n")
     ))
 }
@@ -62,10 +68,18 @@ fn open_window(paths: AppPaths, renderer: renderer::Renderer) -> eframe::Result 
             .with_icon(rustermx::ui::icon::app_icon())
             // RustermX draws its own title bar unless the system's is asked for
             // (Settings › Appearance › Use native window decorations).
-            .with_decorations(general.native_decorations),
+            .with_decorations(general.native_frame()),
         ..Default::default()
     };
     renderer.apply(&mut options);
+    // Cmd+Q and the like are handled in RustermXApp::mac_keys.
+    #[cfg(target_os = "macos")]
+    {
+        options.event_loop_builder = Some(Box::new(|builder| {
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
+            builder.with_default_menu(false);
+        }));
+    }
     #[cfg(target_os = "linux")]
     linux_backend(&mut options, general.linux_x11);
 
@@ -88,6 +102,8 @@ mod renderer {
         /// The software device of Windows, for tests and faulty drivers.
         #[cfg(windows)]
         Software,
+        #[cfg(target_os = "macos")]
+        Metal,
     }
 
     /// The renderers to try, in order. `RUSTERMX_RENDERER` picks a single one.
@@ -99,16 +115,36 @@ mod renderer {
             "directx" => vec![Renderer::DirectX],
             #[cfg(windows)]
             "software" => vec![Renderer::Software],
+            #[cfg(target_os = "macos")]
+            "metal" => vec![Renderer::Metal],
             _ => vec![
                 Renderer::OpenGl,
                 #[cfg(windows)]
                 Renderer::DirectX,
+                #[cfg(target_os = "macos")]
+                Renderer::Metal,
             ],
         }
     }
 
     impl Renderer {
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        pub fn apply(self, options: &mut eframe::NativeOptions) {
+            use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
+            match self {
+                Self::OpenGl => options.renderer = eframe::Renderer::Glow,
+                Self::Metal => {
+                    options.renderer = eframe::Renderer::Wgpu;
+                    let mut setup = WgpuSetupCreateNew::without_display_handle();
+                    setup.instance_descriptor.backends = wgpu::Backends::METAL;
+                    // Drawing text needs no fast graphics card.
+                    setup.power_preference = wgpu::PowerPreference::LowPower;
+                    options.wgpu_options.wgpu_setup = WgpuSetup::CreateNew(setup);
+                }
+            }
+        }
+
+        #[cfg(not(any(windows, target_os = "macos")))]
         pub fn apply(self, options: &mut eframe::NativeOptions) {
             options.renderer = eframe::Renderer::Glow;
         }
@@ -160,7 +196,21 @@ mod failure {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    pub fn show(text: &str) {
+        let _ = std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", "on run argv"])
+            .args([
+                "-e",
+                "display alert (item 1 of argv) message (item 2 of argv) as critical",
+            ])
+            .args(["-e", "end run"])
+            .args([rustermx::APP_NAME, text])
+            .stdout(std::process::Stdio::null())
+            .status();
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     pub fn show(_text: &str) {}
 
     /// A panic of the main thread ends the program.
@@ -194,7 +244,7 @@ fn command_line() -> Option<i32> {
              --paths    show where settings and data are stored\n\n\
              Environment:\n  \
              RUSTERMX_LOG    log level: error, warn, info (default), debug, trace\n  \
-             RUSTERMX_RENDERER  opengl, directx or software (the last two: Windows)",
+             RUSTERMX_RENDERER  opengl; Windows: directx, software; macOS: metal",
             name = rustermx::APP_NAME,
             ver = rustermx::APP_VERSION,
         ),

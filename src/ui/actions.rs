@@ -161,6 +161,10 @@ pub enum Action {
     ImportBackup,
     /// Pick a WindTerm folder (profile, `profiles` or install folder).
     ImportWindTermFolder,
+    /// Pick `MobaXterm.ini` or an exported `.mxtsessions` file.
+    ImportMobaXterm,
+    /// Pick a Termius host list (CSV).
+    ImportTermius,
     /// Read `~/.ssh/config`, or ask for a file if there is none.
     ImportSshConfig,
     ConfirmImport(Box<ExportBundle>, ImportOptions),

@@ -374,7 +374,7 @@ pub fn lock_screen(ctx: &egui::Context, app: &mut RustermXApp) {
             let rect = ctx.content_rect();
             ui.painter().rect_filled(rect, 0.0, chrome.bg_app);
             // The window can still be moved by its empty top strip.
-            if !app.settings.general.native_decorations {
+            if !app.settings.general.native_frame() {
                 let strip = egui::Rect::from_min_max(
                     rect.min,
                     egui::pos2(rect.right(), rect.top() + super::tokens::size::TITLEBAR),

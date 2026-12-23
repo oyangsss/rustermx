@@ -1,0 +1,8 @@
+Groups,Label,Tags,Hostname/IP,Protocol,Port,Username,Password
+Production/Web,web-01,"nginx,eu",203.0.113.10,ssh,22,deploy,PLACEHOLDER-SECRET
+Production,"db ""main"", primary",,db.example.com,ssh,2222,postgres,
+,,,198.51.100.7,,,root,
+Lab,switch,,198.51.100.20,telnet,23,admin,
+Lab,v6,,2001:db8::1,ssh,,root,
+Lab,no host,,,ssh,22,root,
+Lab,bad port,,203.0.113.40,mosh,99999,root,

@@ -280,9 +280,20 @@ impl RustermXApp {
         // keys). Only Ctrl+Shift, Ctrl+Tab and font-size shortcuts stay global.
         // Ctrl+W (delete word) and Ctrl+2…8 (legacy control codes) also
         // belong to the terminal, so tab keys use Ctrl+Shift there.
-        let in_terminal = self.view.terminal_focused;
+        // On macOS these are Cmd keys, which no terminal program uses.
+        let mac = cfg!(target_os = "macos");
+        let in_terminal = self.view.terminal_focused && !mac;
         let mut out = Vec::new();
-        if fire(cmd_shift, Key::T) {
+        if mac {
+            let ctrl_cmd = Modifiers {
+                ctrl: true,
+                ..Modifiers::MAC_CMD
+            };
+            if fire(ctrl_cmd, Key::F) {
+                out.push(Action::ToggleFullscreen);
+            }
+        }
+        if fire(cmd_shift, Key::T) || (mac && fire(cmd, Key::T)) {
             out.push(Action::NewTab);
         }
         if fire(cmd_shift, Key::W) || (!in_terminal && fire(cmd, Key::W)) {
@@ -346,7 +357,7 @@ impl RustermXApp {
                 out.push(Action::ToggleFiles(id));
             }
         }
-        if fire(cmd_shift, Key::Tab) {
+        if fire(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) {
             out.push(Action::PrevTab);
         }
         if fire(Modifiers::CTRL, Key::Tab) {
@@ -818,6 +829,8 @@ impl RustermXApp {
             Action::ImportBackup => self.import_backup(),
             Action::ImportWindTermFolder => self.import_windterm_folder(),
             Action::ImportSshConfig => self.import_ssh_config(),
+            Action::ImportMobaXterm => self.import_mobaxterm(),
+            Action::ImportTermius => self.import_termius(),
             Action::EditForwards(id) => {
                 if let Some(s) = self.sessions.get(id) {
                     self.view.dialog = Some(Dialog::SessionEditor(Box::new(
@@ -878,16 +891,26 @@ impl RustermXApp {
         }
     }
 
-    /// Imports a RustermX backup (plain or encrypted) or a WindTerm session
-    /// file; the format is detected from the content, not the file name.
+    /// Imports a RustermX backup (plain or encrypted) or a session file of
+    /// WindTerm, MobaXterm or Termius; the format is detected from the
+    /// content, not the file name.
     fn import_backup(&mut self) {
         self.pick_path(
             |d| {
                 d.set_title("Import sessions")
                     .add_filter(
-                        "RustermX backup or WindTerm sessions",
+                        "Backups and session files",
                         // "nxbackup": written before the application was renamed.
-                        &["json", "rxbackup", "nxbackup", "sessions"],
+                        &[
+                            "json",
+                            "rxbackup",
+                            "nxbackup",
+                            "sessions",
+                            "mxtsessions",
+                            "moba",
+                            "ini",
+                            "csv",
+                        ],
                     )
                     .add_filter("All files", &["*"])
                     .pick_file()
@@ -924,21 +947,28 @@ impl RustermXApp {
             });
             return;
         }
-        let text = String::from_utf8_lossy(&bytes).into_owned();
+        use crate::session::importers::{mobaxterm, termius};
+        let text = mobaxterm::decode(&bytes);
         use crate::session::importers::{self, json::parse_lenient, SourceFormat};
         let format = parse_lenient(&text)
             .map(|v| importers::detect(&v))
             .unwrap_or(SourceFormat::Unknown);
         match format {
             SourceFormat::WindTerm => return self.import_windterm(&path),
+            SourceFormat::Unknown if mobaxterm::looks_like_mobaxterm(&text) => {
+                return self.read_mobaxterm(&path);
+            }
+            SourceFormat::Unknown if termius::looks_like_csv(&text) => {
+                return self.read_termius(&path);
+            }
             SourceFormat::Unknown if importers::ssh_config::looks_like_ssh_config(&text) => {
                 return self.read_ssh_config(&path);
             }
             SourceFormat::Unknown if parse_lenient(&text).is_ok() => {
                 self.notify(
                     Level::Error,
-                    "Import failed: this is not a RustermX backup, a WindTerm session file or an \
-                     SSH configuration."
+                    "Import failed: this is not a RustermX backup, a WindTerm, MobaXterm or \
+                     Termius session file or an SSH configuration."
                         .to_string(),
                 );
                 return;
@@ -970,6 +1000,62 @@ impl RustermXApp {
             },
             |app, dir| app.import_windterm(&dir),
         );
+    }
+
+    fn import_mobaxterm(&mut self) {
+        let ini = crate::session::importers::mobaxterm::default_path();
+        self.pick_path(
+            move |d| {
+                let d = d
+                    .set_title("Import MobaXterm sessions: MobaXterm.ini or an exported file")
+                    .add_filter("MobaXterm sessions", &["mxtsessions", "ini", "moba"])
+                    .add_filter("All files", &["*"]);
+                match ini.as_deref().and_then(|p| p.parent()) {
+                    Some(dir) => d.set_directory(dir).set_file_name("MobaXterm.ini"),
+                    None => d,
+                }
+                .pick_file()
+            },
+            |app, path| app.read_mobaxterm(&path),
+        );
+    }
+
+    fn import_termius(&mut self) {
+        self.pick_path(
+            |d| {
+                d.set_title("Import Termius hosts (CSV)")
+                    .add_filter("Host list", &["csv", "tsv", "txt"])
+                    .add_filter("All files", &["*"])
+                    .pick_file()
+            },
+            |app, path| app.read_termius(&path),
+        );
+    }
+
+    /// Reads MobaXterm sessions and opens the preview.
+    pub fn read_mobaxterm(&mut self, path: &std::path::Path) {
+        match crate::session::importers::mobaxterm::load(path) {
+            Ok(mut import) => {
+                import.mark_duplicates(&self.sessions);
+                self.view.dialog = Some(Dialog::WindTermImport(Box::new(
+                    crate::ui::windterm_import::WindTermPreview::mobaxterm(import),
+                )));
+            }
+            Err(e) => self.notify(Level::Error, format!("MobaXterm import failed: {e}")),
+        }
+    }
+
+    /// Reads a Termius host list and opens the preview.
+    pub fn read_termius(&mut self, path: &std::path::Path) {
+        match crate::session::importers::termius::load(path) {
+            Ok(mut import) => {
+                import.mark_duplicates(&self.sessions);
+                self.view.dialog = Some(Dialog::WindTermImport(Box::new(
+                    crate::ui::windterm_import::WindTermPreview::termius(import),
+                )));
+            }
+            Err(e) => self.notify(Level::Error, format!("Termius import failed: {e}")),
+        }
     }
 
     fn import_ssh_config(&mut self) {
@@ -1128,11 +1214,13 @@ impl RustermXApp {
         self.poll_transfers();
         self.poll_edits();
         self.check_idle_lock(&ctx);
-        let native = self.settings.general.native_decorations;
+        let native = self.settings.general.native_frame();
         crate::ui::titlebar::sync_decorations(&ctx, native, &mut self.view.decorations_applied);
         if !native {
             crate::ui::titlebar::resize_edges(&ctx);
         }
+        #[cfg(target_os = "macos")]
+        mac_keys(&ctx);
         let locked = self.view.lock.locked;
         if self.view.lock.title_locked != Some(locked) {
             self.view.lock.title_locked = Some(locked);
@@ -1281,6 +1369,31 @@ impl eframe::App for RustermXApp {
             }
             let _ = self.settings.save(&self.paths.settings_file());
             let _ = self.state.save(&self.paths.state_file());
+        }
+    }
+}
+
+/// What the menu of a Mac application does: quit, minimise, hide.
+#[cfg(target_os = "macos")]
+fn mac_keys(ctx: &egui::Context) {
+    use egui::ViewportCommand;
+    let fire = |k: Key| {
+        ctx.input_mut(|i| {
+            // Exactly Cmd: Cmd+Shift+H hides a tab.
+            let m = i.modifiers;
+            m.mac_cmd && !m.shift && !m.alt && !m.ctrl && i.consume_key(Modifiers::MAC_CMD, k)
+        })
+    };
+    if fire(Key::Q) {
+        // Like the close button: asks if connections are open.
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+    if fire(Key::M) {
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+    }
+    if fire(Key::H) {
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            objc2_app_kit::NSApplication::sharedApplication(mtm).hide(None);
         }
     }
 }

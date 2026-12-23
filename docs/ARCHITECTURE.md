@@ -40,7 +40,7 @@ Planned modules (added by later phases, no changes to the above required):
 ├── connections.rs (Phase 2) starts, polls and prunes the terminals of tabs
 ├── terminal/   (Phase 2/4) alacritty_terminal grid, PTY for local shell, renderer widget
 ├── sftp/       (Phase 3)  russh-sftp client on the SSH connection, transfer queue
-├── session/importers/ (Phase 5) json.rs (lenient JSON), windterm.rs; later others
+├── session/importers/ (Phase 5) json.rs (lenient JSON), windterm.rs, mobaxterm.rs, termius.rs, ssh_config.rs
 ├── ftp/        (Phase 6)  FTP/FTPS client (suppaftp + rustls), connection task, TLS config
 ├── security/   (Phase 7)  credential backends (OS store, vault), crypto, Slot helper
 └── packaging/  (Phase 8)  Inno Setup script, portable zip, .deb / AppImage / tarball scripts; .github/workflows
@@ -279,7 +279,8 @@ click; entries in `~/.ssh/known_hosts` are never edited.
   `SecretBackend` trait (`get` / `set` / `delete` by account) has two real
   implementations, chosen in Settings › Security (`CredentialStorage`):
   `os_store::OsKeyring` (keyring-core with `windows-native-keyring-store`, or
-  the pure-Rust `zbus-secret-service-keyring-store` on Linux) and
+  the pure-Rust `zbus-secret-service-keyring-store` on Linux, or
+  `apple-native-keyring-store` on macOS) and
   `vault::Vault`, RustermX's own master-password vault. "Don't save" is the
   third choice. The OS store is opened on a background thread at startup so a
   slow D-Bus never delays the first frame.
@@ -356,12 +357,17 @@ click; entries in `~/.ssh/known_hosts` are never edited.
   lists those packages explicitly and the AppImage bundles nothing but the
   binary. Building on Ubuntu 22.04 makes glibc 2.35 the floor, which covers
   22.04, 24.04 and 26.04.
+* **macOS:** `packaging/macos/package.sh` builds both processors, joins them
+  with `lipo`, and puts an ad-hoc signed `RustermX.app` into a disk image. It is
+  not notarized: that needs a paid Apple developer account. The window keeps the
+  system's title bar, OpenGL comes first and Metal is the fallback.
 * **CI** (`ci.yml`): fmt, clippy `-D warnings` and tests on Windows Server
-  2022, Ubuntu 22.04 and 24.04. **Release** (`release.yml`, on a `v*` tag):
-  checks the tag against `Cargo.toml`, builds both platforms, installs the
+  2022, Ubuntu 22.04 and 24.04, and macOS 15. **Release** (`release.yml`, on a `v*` tag):
+  checks the tag against `Cargo.toml`, builds all platforms, installs the
   `.deb` on clean Ubuntu 22.04 / 24.04 / 26.04 containers and starts the GUI
   under Xvfb until its first frame, installs / runs / uninstalls the Windows
-  installer and checks portable mode, then attaches everything with
+  installer and checks portable mode, starts the macOS application on Apple
+  Silicon and Intel, then attaches everything with
   SHA-256 sums to a **draft** release.
 * **Command line:** `--version`, `--help`, `--paths` print and exit before
   any window or file is created; the Windows GUI exe attaches to the parent
@@ -371,12 +377,12 @@ click; entries in `~/.ssh/known_hosts` are never edited.
 
 | Concern | Design |
 |---|---|
-| Passwords / passphrases | Never in `sessions.json`, plain exports or logs. `SessionConfig` stores only `CredentialState` (`NotStored`, `Saved`, `RequiresInput`) and which `SecretKind`s are saved. Saved secrets live in the OS store (Windows Credential Manager, Secret Service) or the master-password vault (Argon2id + ChaCha20-Poly1305), keyed by session UUID; see §3.9. With no usable store the user is asked each time; nothing is ever written in plain text. |
+| Passwords / passphrases | Never in `sessions.json`, plain exports or logs. `SessionConfig` stores only `CredentialState` (`NotStored`, `Saved`, `RequiresInput`) and which `SecretKind`s are saved. Saved secrets live in the OS store (Windows Credential Manager, Secret Service, macOS Keychain) or the master-password vault (Argon2id + ChaCha20-Poly1305), keyed by session UUID; see §3.9. With no usable store the user is asked each time; nothing is ever written in plain text. |
 | Exports | `build_export` clears saved-secret marks (`Saved` → `RequiresInput`); a plain export contains no secrets and `write_export` refuses one that does. The opt-in encrypted export (`*.rxbackup`) carries them under a passphrase. |
 | Host keys | `HostKeyPolicy` defaults to *Ask* (TOFU with explicit prompt); changed keys are always a hard stop with a warning. Own `known_hosts` file under the config dir, OpenSSH format. No "accept all" default. |
 | Logging | `tracing` with an explicit rule: no field may carry secrets. Connection logs use `SessionConfig::endpoint()` (user@host:port) only. Secret values are `Zeroizing` buffers; structures that derive `Debug` hold them as `SecretString` (`Debug` prints `***`). Keyring error messages that could carry stored bytes are replaced by fixed text. |
 | Protocol downgrade | `Protocol::is_encrypted()`; FTPS sessions fail rather than fall back to plain FTP. Plain FTP shows a persistent "unencrypted" badge. |
-| WindTerm import | Reads documented session fields only; encrypted credentials are not decrypted — imported sessions get `RequiresInput`. |
+| WindTerm, MobaXterm and Termius import | Session fields only; stored or encrypted credentials are neither decrypted nor imported — imported sessions get `RequiresInput`. |
 
 ## 5. Persistence
 

@@ -4,14 +4,15 @@
 [![CI](https://github.com/oyangsss/rustermx/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/oyangsss/rustermx/actions/workflows/ci.yml)
 [![Licence: MIT or Apache-2.0](https://img.shields.io/badge/licence-MIT%20or%20Apache--2.0-blue)](#license)
 
-A lightweight SSH terminal and SFTP / FTP / FTPS file manager for Windows and
-Ubuntu, **written natively in Rust**. No Electron, no browser engine inside, no
+A lightweight SSH terminal and SFTP / FTP / FTPS file manager for Windows,
+Ubuntu and macOS, **written natively in Rust**. No Electron, no browser engine inside, no
 account, no telemetry.
 
 ![An SSH session](docs/screenshots/readme/terminal.png)
 
 > **Beta.** RustermX is tested on Windows 11 and Ubuntu 26.04, but not yet
-> by many people. Keep another way into servers you depend on, and please
+> by many people. The macOS version is new and has only been tested by automated
+> tests. Keep another way into servers you depend on, and please
 > [report problems](https://github.com/oyangsss/rustermx/issues). Security
 > problems: see [SECURITY.md](SECURITY.md).
 
@@ -28,18 +29,19 @@ account, no telemetry.
   continues interrupted transfers, and editing of server files in your editor.
 * **Tabs** with split view, saved sessions in groups, snippets, a command
   palette, search, themes, session logs, and local shells.
-* **Passwords** in Windows Credential Manager, the Linux keyring, or a vault
-  with a master password; only if you ask for it.
-* **Import** from `~/.ssh/config` and WindTerm; encrypted backups.
+* **Passwords** in Windows Credential Manager, the Linux keyring, the macOS
+  Keychain, or a vault with a master password; only if you ask for it.
+* **Import** from MobaXterm, Termius (CSV), WindTerm and `~/.ssh/config`;
+  encrypted backups.
 
-Not there yet: code-signed packages, macOS packages, X11 forwarding, Telnet and
+Not there yet: code-signed packages, X11 forwarding, Telnet and
 serial connections.
 
 ## Built with Rust
 
 RustermX is one native program, compiled from Rust. The window is drawn with
 [egui](https://github.com/emilk/egui) on OpenGL, or on DirectX 12 where Windows
-has no usable OpenGL. No JavaScript, Java, .NET or Visual C++ runtime has to be
+has no usable OpenGL (Metal on macOS). No JavaScript, Java, .NET or Visual C++ runtime has to be
 installed.
 
 | Part | Library |
@@ -56,10 +58,12 @@ installed.
 |---|---|
 | Windows 10 (1809 or newer), 11, Server 2019 or newer, x64 | `rustermx-<version>-windows-x86_64-setup.exe` (per-user installer, no admin rights) or `…-portable.zip` |
 | Ubuntu 22.04 / 24.04 / 26.04 | `sudo apt install ./rustermx_<version>_amd64.deb`, or `RustermX-<version>-x86_64.AppImage`, or the `.tar.gz` with `install.sh` |
+| macOS 11 or newer, Apple Silicon and Intel | `RustermX-<version>-macos-universal.dmg` |
 
 The packages are on the [releases page](https://github.com/oyangsss/rustermx/releases),
 with checksums in `SHA256SUMS-*.txt`. They are not code-signed yet, so Windows
-SmartScreen warns about the installer (*More info* › *Run anyway*). Compare the
+SmartScreen warns about the installer (*More info* › *Run anyway*) and macOS
+blocks the first start (*System Settings › Privacy & Security › Open Anyway*). Compare the
 checksum first.
 Installing, first steps and troubleshooting: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
@@ -80,6 +84,7 @@ Requirements: Rust 1.95 or newer (stable).
   sudo apt install build-essential pkg-config libxkbcommon-dev libgl1-mesa-dev \
        libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
   ```
+* **macOS 11 or newer:** the Xcode command line tools (`xcode-select --install`).
 
 ```sh
 cargo run                 # debug build
@@ -100,11 +105,15 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\package.ps1
 # Ubuntu, on 22.04 for the widest compatibility
 sudo sh packaging/linux/build-deps.sh
 bash packaging/linux/package.sh          # tarball + .deb (+ AppImage if appimagetool is found)
+
+# macOS: disk image for Apple Silicon and Intel
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+bash packaging/macos/package.sh
 ```
 
 `cargo run --example gen_icons` regenerates `assets/icons` from the icon
 drawing in `src/ui/icon.rs`. CI (`.github/workflows/ci.yml`) runs fmt, clippy
-and the tests on Windows and Ubuntu; pushing a tag `vX.Y.Z` runs
+and the tests on Windows, Ubuntu and macOS; pushing a tag `vX.Y.Z` runs
 `release.yml`, which builds, smoke-tests and drafts a GitHub release.
 
 ## Data locations
@@ -113,6 +122,7 @@ and the tests on Windows and Ubuntu; pushing a tag `vX.Y.Z` runs
 |---|---|---|
 | Windows | `%APPDATA%\RustermX\RustermX\config` | `%APPDATA%\RustermX\RustermX\data` |
 | Linux | `~/.config/rustermx` | `~/.local/share/rustermx` |
+| macOS | `~/Library/Application Support/io.RustermX.RustermX` | the same folder |
 
 RustermX was called NexTerm before. On its first start it copies the settings,
 sessions, themes, known hosts and vault of NexTerm; the old folders stay as they
@@ -127,6 +137,11 @@ Logging: set `RUSTERMX_LOG` (for example `RUSTERMX_LOG=debug`). Logs never conta
 passwords, keys, passphrases or tokens.
 
 ## Keyboard shortcuts
+
+On macOS use **Cmd** instead of Ctrl, except Ctrl+Tab. There Cmd+C and Cmd+V copy
+and paste in the terminal, Ctrl+letter always goes to the remote program, full
+screen is Ctrl+Cmd+F, and Option types special characters unless *Option is the
+Meta key* is on in Settings › Keyboard & clipboard.
 
 | Keys | Action |
 |---|---|
@@ -207,11 +222,41 @@ The password is asked for when you connect (empty user name = anonymous).
 * Each transfer opens its own FTP connection, so several can run at once (up to
   the limit in Settings → SFTP).
 
+## Importing from MobaXterm
+
+Sidebar › **Import** › **MobaXterm…** reads `MobaXterm.ini` (installed version:
+`%APPDATA%\MobaXterm`; portable version: beside the program) or a file exported
+with *Export all sessions* (`.mxtsessions`) or of one session (`.moba`). SSH,
+SFTP, FTP, WSL and shell sessions come over with their folders, user, port, key
+file, start command, SSH gateways (as jump hosts) and proxy. Telnet, RDP, VNC and
+other types are listed as unsupported.
+
+**Passwords stored in MobaXterm are not imported.** MobaXterm does not document
+its session format; the field positions come from public descriptions of it.
+
+## Importing from Termius
+
+Termius has no function to export its hosts to a file, and keeps them encrypted
+on the computer; RustermX does not try to break that. Sidebar › **Import** ›
+**Termius (CSV)…** reads a list with the columns of Termius's own CSV template:
+
+```text
+Groups,Label,Tags,Hostname/IP,Protocol,Port,Username,Password
+Production/Web,web-01,nginx,203.0.113.10,ssh,22,deploy,
+```
+
+Write it by hand or in a spreadsheet, or use the file of a Termius export tool;
+if such a tool writes an SSH configuration, use **OpenSSH config** or **Backup or
+session file…** instead. Only `Hostname/IP` is required. Passwords and keys in the
+file are not imported; delete the file afterwards if it contains any.
+
+Both imports show the preview described below for WindTerm.
+
 ## Importing from WindTerm
 
 Sidebar → **📥 Import**:
 
-* **Backup or WindTerm file…** — pick a RustermX backup or WindTerm's
+* **Backup or session file…** — pick a RustermX backup or WindTerm's
   `user.sessions`; the format is detected from the content.
 * **WindTerm folder…** — pick WindTerm's folder, its `profiles` folder or a
   `default.vN` profile; the newest profile's `terminal/user.sessions` is used,

@@ -91,6 +91,18 @@ impl Combo {
     }
 }
 
+/// A text with shortcuts as this system names them: on macOS they use Cmd,
+/// except switching tabs (Cmd+Tab belongs to the system).
+pub fn shown(text: &str) -> std::borrow::Cow<'_, str> {
+    if !cfg!(target_os = "macos") || text.contains("Tab") {
+        return text.into();
+    }
+    if text == "F11" {
+        return "Ctrl+Cmd+F".into();
+    }
+    text.replace("Ctrl", "Cmd").into()
+}
+
 /// Is `key` with `m` one of the shortcuts in `list`?
 pub fn matches(list: &[String], key: Key, m: Modifiers) -> bool {
     let c = Combo::new(key, m);

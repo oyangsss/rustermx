@@ -169,7 +169,7 @@ fn search_box(ui: &mut Ui, app: &mut RustermXApp) {
         ui,
         &t,
         &mut app.view.search,
-        "Search   Ctrl+K",
+        &super::keys::shown("Search   Ctrl+K"),
         Some(Icon::Search),
         "sidebar_search",
     );
@@ -226,11 +226,25 @@ fn footer(ui: &mut Ui, app: &mut RustermXApp) {
                 {
                     app.actions.push(Action::ImportSshConfig);
                 }
-                if widgets::button(ui, "Backup or WindTerm file…")
-                    .on_hover_text("A RustermX backup or a WindTerm user.sessions file")
+                if widgets::button(ui, "Backup or session file…")
+                    .on_hover_text(
+                        "A RustermX backup, or a file from WindTerm, MobaXterm or Termius",
+                    )
                     .clicked()
                 {
                     app.actions.push(Action::ImportBackup);
+                }
+                if widgets::button(ui, "MobaXterm…")
+                    .on_hover_text("MobaXterm.ini or an exported .mxtsessions file")
+                    .clicked()
+                {
+                    app.actions.push(Action::ImportMobaXterm);
+                }
+                if widgets::button(ui, "Termius (CSV)…")
+                    .on_hover_text("A CSV file with the columns of Termius' import template")
+                    .clicked()
+                {
+                    app.actions.push(Action::ImportTermius);
                 }
                 if widgets::button(ui, "WindTerm folder…")
                     .on_hover_text("WindTerm's install folder, its profiles folder or a profile")
@@ -295,6 +309,12 @@ fn session_tree(ui: &mut Ui, rc: &mut RowCtx, recent: &[Uuid]) {
         }
         if widgets::menu_item(ui, Icon::Folder, "Import WindTerm folder").clicked() {
             rc.actions.push(Action::ImportWindTermFolder);
+        }
+        if widgets::menu_item(ui, Icon::Download, "Import from MobaXterm").clicked() {
+            rc.actions.push(Action::ImportMobaXterm);
+        }
+        if widgets::menu_item(ui, Icon::Download, "Import from Termius (CSV)").clicked() {
+            rc.actions.push(Action::ImportTermius);
         }
         return;
     }

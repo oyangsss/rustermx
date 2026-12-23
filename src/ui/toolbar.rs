@@ -35,7 +35,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut RustermXApp, modal: bool) {
                 }
                 ui.add_space(4.0);
                 // The custom title bar already shows the logo.
-                if app.settings.general.native_decorations {
+                if app.settings.general.native_frame() {
                     widgets::logo(ui, 18.0);
                     ui.label(RichText::new("RustermX").color(t.text_secondary));
                 }

@@ -265,7 +265,7 @@ fn list(
         });
     });
     ui.label(widgets::meta(
-        "Commands you use often. Also in the command palette (Ctrl+K) and a terminal's right-click menu.",
+        super::keys::shown("Commands you use often. Also in the command palette (Ctrl+K) and a terminal's right-click menu."),
         t,
     ));
     ui.add_space(8.0);

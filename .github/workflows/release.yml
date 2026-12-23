@@ -83,6 +83,75 @@ jobs:
             dist/SHA256SUMS-linux.txt
           if-no-files-found: error
 
+  macos:
+    needs: version
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Package
+        run: bash packaging/macos/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            dist/*.dmg
+            dist/SHA256SUMS-macos.txt
+          if-no-files-found: error
+
+  # Installs the application from the disk image and starts it, on Apple
+  # Silicon and on Intel.
+  smoke-macos:
+    needs: [version, macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos
+      - name: Install
+        run: |
+          shasum -a 256 -c SHA256SUMS-macos.txt
+          hdiutil attach -nobrowse -mountpoint /tmp/rustermx-dmg RustermX-*.dmg
+          cp -R /tmp/rustermx-dmg/RustermX.app /Applications/
+          hdiutil detach /tmp/rustermx-dmg
+          codesign --verify --strict /Applications/RustermX.app
+      - name: Version
+        run: |
+          /Applications/RustermX.app/Contents/MacOS/rustermx --version |
+            grep -F "${{ needs.version.outputs.version }}"
+      - name: First frame
+        run: |
+          for renderer in "" metal; do
+            RUSTERMX_RENDERER=$renderer /Applications/RustermX.app/Contents/MacOS/rustermx > start.log 2>&1 &
+            pid=$!
+            sleep 15
+            screencapture -x "window-${renderer:-default}.png" || true
+            echo "renderer '$renderer'"
+            cat start.log
+            kill -0 $pid || { echo "::error::rustermx ended"; exit 1; }
+            kill $pid
+            wait $pid || true
+            grep -q "first frame after" start.log
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens-${{ matrix.os }}
+          path: window-*.png
+          if-no-files-found: ignore
+      - name: Started like from the Finder
+        run: |
+          open -a /Applications/RustermX.app
+          sleep 10
+          pgrep -x rustermx
+          pkill -x rustermx
+
   # Installs the .deb on clean Ubuntu images and starts the GUI on a virtual
   # display (Mesa software rendering) until it draws its first frame.
   smoke-linux:
@@ -158,7 +227,7 @@ jobs:
 
   publish:
     if: github.ref_type == 'tag'
-    needs: [version, smoke-linux, smoke-windows]
+    needs: [version, smoke-linux, smoke-windows, smoke-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -167,6 +236,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          # Not the screenshots.
+          pattern: "{windows,linux,macos}"
           merge-multiple: true
       - name: Draft release
         env:

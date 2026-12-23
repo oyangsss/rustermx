@@ -1,0 +1,6 @@
+name;host;port;user;password;key;key_passphrase;folder;notes
+api;api.example.com;22;ubuntu;;/nowhere/id_test;PLACEHOLDER-SECRET;Cloud/API;"line one
+line two"
+inline;inline.example.com;22;ubuntu;;"-----BEGIN PLACEHOLDER-SECRET
+x";;;
+named;named.example.com;22;ubuntu;;My laptop key;;;

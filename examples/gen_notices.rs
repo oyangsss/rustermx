@@ -1,5 +1,5 @@
 //! Writes `THIRD-PARTY-LICENSES.txt`: the licences of every library that is
-//! part of the Windows and Linux programs, and of the bundled fonts. Run it
+//! part of the Windows, Linux and macOS programs, and of the bundled fonts. Run it
 //! after changing dependencies; CI checks that it is up to date:
 //!
 //! ```text
@@ -14,7 +14,12 @@ use std::path::Path;
 use std::process::Command;
 
 const FILE: &str = "THIRD-PARTY-LICENSES.txt";
-const TARGETS: [&str; 2] = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"];
+const TARGETS: [&str; 4] = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+];
 const RULE: &str =
     "--------------------------------------------------------------------------------";
 

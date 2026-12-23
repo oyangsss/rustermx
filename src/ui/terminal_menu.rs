@@ -30,7 +30,7 @@ impl Items<'_> {
     fn add(&mut self, icon: Icon, label: &str, keys: &str, enabled: bool) -> bool {
         let mut b = egui::Button::new((icons::atom(icon), label));
         if !keys.is_empty() {
-            b = b.shortcut_text(keys);
+            b = b.shortcut_text(super::keys::shown(keys).into_owned());
         }
         if !enabled {
             self.ui.add_enabled(false, b);

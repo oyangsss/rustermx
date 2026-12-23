@@ -641,7 +641,7 @@ pub fn icon_button_tinted(
     if tooltip.is_empty() {
         resp
     } else {
-        resp.on_hover_text(tooltip)
+        resp.on_hover_text(super::keys::shown(tooltip))
     }
 }
 
@@ -777,7 +777,7 @@ pub fn ghost(icon: Icon) -> egui::Button<'static> {
 /// Icon-only ghost button that opens a menu.
 pub fn menu<R>(ui: &mut Ui, icon: Icon, tooltip: &str, add: impl FnOnce(&mut Ui) -> R) -> Response {
     let (resp, _) = egui::containers::menu::MenuButton::from_button(ghost(icon)).ui(ui, add);
-    resp.on_hover_text(tooltip)
+    resp.on_hover_text(super::keys::shown(tooltip))
 }
 
 #[cfg(test)]

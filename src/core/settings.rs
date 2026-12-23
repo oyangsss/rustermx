@@ -142,6 +142,14 @@ impl Default for GeneralSettings {
     }
 }
 
+impl GeneralSettings {
+    /// Whether the window has the system's title bar. Always on macOS, where
+    /// a window without one cannot be tiled, zoomed or resized as usual.
+    pub fn native_frame(&self) -> bool {
+        cfg!(target_os = "macos") || self.native_decorations
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerminalSettings {
@@ -164,6 +172,8 @@ pub struct TerminalSettings {
     pub ctrl_c_copies: bool,
     /// Ctrl+V pastes instead of sending ^V.
     pub ctrl_v_pastes: bool,
+    /// macOS: Option acts as Meta (sends ESC) instead of typing characters.
+    pub option_is_meta: bool,
     /// Middle click pastes the primary selection (Linux).
     pub middle_click_paste: bool,
     /// Characters that end a word when double-clicking.
@@ -257,6 +267,7 @@ impl Default for TerminalSettings {
             right_click: RightClick::default(),
             ctrl_c_copies: false,
             ctrl_v_pastes: false,
+            option_is_meta: false,
             middle_click_paste: true,
             word_separators: DEFAULT_WORD_SEPARATORS.into(),
             paste: PasteSettings::default(),

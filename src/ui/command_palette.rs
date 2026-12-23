@@ -114,6 +114,15 @@ const COMMANDS: &[(Icon, &str, &str, Make)] = &[
     (Icon::Download, "Import ~/.ssh/config…", "", |_| {
         Some(Action::ImportSshConfig)
     }),
+    (Icon::Download, "Import from MobaXterm…", "", |_| {
+        Some(Action::ImportMobaXterm)
+    }),
+    (Icon::Download, "Import from Termius (CSV)…", "", |_| {
+        Some(Action::ImportTermius)
+    }),
+    (Icon::Download, "Import WindTerm folder…", "", |_| {
+        Some(Action::ImportWindTermFolder)
+    }),
     (Icon::Maximize, "Toggle full screen", "F11", |_| {
         Some(Action::ToggleFullscreen)
     }),
@@ -386,7 +395,7 @@ fn row(ui: &mut egui::Ui, t: &Tokens, e: &Entry, selected: bool) -> egui::Respon
             p.text(
                 egui::pos2(rect.right() - 10.0, rect.center().y),
                 Align2::RIGHT_CENTER,
-                e.shortcut,
+                super::keys::shown(e.shortcut),
                 style::font_meta(ui),
                 t.text_muted,
             );
