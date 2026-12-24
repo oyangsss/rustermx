@@ -29,6 +29,9 @@ pub struct Tokens {
     pub bg_elevated: Color32,
     /// Text inputs.
     pub bg_input: Color32,
+    /// Checkboxes, radio buttons and slider rails: they have no border, so
+    /// the fill alone has to show where they are.
+    pub bg_control: Color32,
     pub bg_hover: Color32,
     pub bg_selected: Color32,
     /// 1 px separators between panels.
@@ -112,6 +115,11 @@ impl Tokens {
         lerp_color(self.bg_selected, self.text_primary, 0.10)
     }
 
+    /// Fill of a checkbox, radio button or slider handle under the pointer.
+    pub fn control_hover(&self) -> Color32 {
+        lerp_color(self.bg_control, self.text_primary, 0.12)
+    }
+
     /// The tokens for chrome drawn on the terminal background (the session
     /// header, the active tab): text, hover and selection colours come from
     /// the terminal theme, so a light theme in a dark interface (or the other
@@ -135,6 +143,7 @@ impl Tokens {
             bg_hover: c(bg.mix(fg, 0.07)),
             bg_selected: c(bg.mix(fg, 0.12)),
             bg_input: c(bg.mix(fg, 0.04)),
+            bg_control: c(control(bg, fg)),
             border_subtle: c(bg.mix(fg, 0.1)),
             text_primary: c(fg),
             text_secondary: c(fg.mix(bg, 0.3)),
@@ -198,6 +207,11 @@ fn from_base(b: &Base, dark: bool, terminal: &TerminalTheme, accent: Rgb) -> Tok
         editor_fg: terminal.foreground.to_color32(),
         bg_elevated: c(b.bg_elevated),
         bg_input: c(b.bg_input),
+        bg_control: control(
+            Rgb::from_hex(if dark { b.bg_elevated } else { b.bg_app }),
+            Rgb::from_hex(b.text_primary),
+        )
+        .to_color32(),
         bg_hover: c(b.bg_hover),
         bg_selected: c(b.bg_selected),
         border_subtle: c(b.border_subtle),
@@ -246,6 +260,7 @@ fn derived(t: &TerminalTheme, accent: Rgb) -> Tokens {
         editor_fg: c(t.foreground),
         bg_elevated: c(bg.mix(toward, 0.06)),
         bg_input: c(bg.mix(away, 0.3)),
+        bg_control: c(control(bg.mix(toward, 0.06), fg)),
         bg_hover: c(bg.mix(toward, 0.06)),
         bg_selected: c(bg.mix(toward, 0.11)),
         border_subtle: c(bg.mix(toward, 0.07)),
@@ -259,6 +274,13 @@ fn derived(t: &TerminalTheme, accent: Rgb) -> Tokens {
         err: c(Rgb::from_hex(base.err)),
         scrim: scrim(dark),
     }
+}
+
+/// Fill of a borderless control. `bg` is the background nearest to the text
+/// colour, so that it stands out on the others too: clearly off it, yet far
+/// enough from the text colour that a check mark on it stays readable.
+fn control(bg: Rgb, fg: Rgb) -> Rgb {
+    bg.mix(fg, 0.24)
 }
 
 fn scrim(dark: bool) -> Color32 {
@@ -451,7 +473,10 @@ mod tests {
         let themes = builtin_themes();
         let kanagawa = themes.iter().find(|t| t.id == "kanagawa").unwrap();
         let other = themes.iter().find(|t| t.id != "kanagawa").unwrap();
-        let a = AppearanceSettings::default();
+        let a = AppearanceSettings {
+            mode: UiMode::Dark,
+            ..Default::default()
+        };
         let k1 = Tokens::build(&a, kanagawa);
         let k2 = Tokens::build(&a, other);
         assert_eq!(k1.bg_editor, kanagawa.background.to_color32());
@@ -477,6 +502,39 @@ mod tests {
                 let e = Tokens::build(&a, &t).on_editor();
                 let ratio = contrast(rgb(e.text_primary), rgb(e.bg_editor));
                 assert!(ratio >= 4.5, "{} in {mode:?}: {ratio:.2}", t.id);
+            }
+        }
+    }
+
+    #[test]
+    fn the_whole_interface_follows_the_theme_by_default() {
+        let a = AppearanceSettings::default();
+        let mut seen = std::collections::HashSet::new();
+        let themes = builtin_themes();
+        for t in &themes {
+            let k = Tokens::build(&a, t);
+            assert_eq!(k.dark, t.is_dark(), "{}", t.id);
+            seen.insert((k.bg_app, k.bg_panel, k.text_primary));
+        }
+        assert!(seen.len() > themes.len() / 2, "the chrome must change");
+    }
+
+    #[test]
+    fn unchecked_controls_are_visible_and_their_marks_readable() {
+        for mode in [UiMode::Dark, UiMode::Light, UiMode::MatchTerminal] {
+            let a = AppearanceSettings {
+                mode,
+                ..Default::default()
+            };
+            for t in builtin_themes() {
+                let k = Tokens::build(&a, &t);
+                let fill = rgb(k.bg_control);
+                for bg in [k.bg_app, k.bg_panel, k.bg_elevated] {
+                    let r = contrast(fill, rgb(bg));
+                    assert!(r >= 1.3, "{} in {mode:?}: box {r:.2}", t.id);
+                }
+                let mark = contrast(rgb(k.text_primary), fill);
+                assert!(mark >= 3.0, "{} in {mode:?}: mark {mark:.2}", t.id);
             }
         }
     }

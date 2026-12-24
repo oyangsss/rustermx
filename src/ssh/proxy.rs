@@ -15,6 +15,32 @@ fn err(msg: impl Into<String>) -> io::Error {
     io::Error::other(msg.into())
 }
 
+/// Windows gives a connection up after about 20 seconds without an answer,
+/// Linux after some 15 minutes. This makes Windows wait as long, so a short
+/// network failure passes unnoticed.
+#[cfg(windows)]
+fn be_patient(stream: &TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{setsockopt, IPPROTO_TCP, TCP_MAXRT};
+    let seconds: u32 = 15 * 60;
+    // SAFETY: the socket is open, and the pointer and length describe `seconds`.
+    let r = unsafe {
+        setsockopt(
+            stream.as_raw_socket() as usize,
+            IPPROTO_TCP,
+            TCP_MAXRT,
+            (&raw const seconds).cast(),
+            std::mem::size_of::<u32>() as i32,
+        )
+    };
+    if r != 0 {
+        tracing::debug!("TCP_MAXRT: {}", io::Error::last_os_error());
+    }
+}
+
+#[cfg(not(windows))]
+fn be_patient(_: &TcpStream) {}
+
 /// Opens a TCP connection to `host:port`, through `proxy` if one is set.
 /// `password` is the proxy password (only used when a username is set).
 pub async fn connect(
@@ -38,6 +64,7 @@ pub async fn connect(
         }
     };
     let _ = stream.set_nodelay(true);
+    be_patient(&stream);
     Ok(stream)
 }
 
@@ -210,6 +237,30 @@ fn base64(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_waits_as_long_as_linux_for_an_answer() {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{getsockopt, IPPROTO_TCP, TCP_MAXRT};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let s = connect(&ProxyConfig::default(), None, "127.0.0.1", port)
+            .await
+            .unwrap();
+        let (mut v, mut len) = (0u32, 4i32);
+        // SAFETY: `v` has the four bytes `len` says.
+        let r = unsafe {
+            getsockopt(
+                s.as_raw_socket() as usize,
+                IPPROTO_TCP,
+                TCP_MAXRT,
+                (&raw mut v).cast(),
+                &raw mut len,
+            )
+        };
+        assert_eq!((r, v), (0, 900));
+    }
     use tokio::io::duplex;
 
     #[test]

@@ -71,11 +71,13 @@ pub fn show(ui: &mut Ui, app: &mut RustermXApp) {
             ui.add_space(8.0);
             for c in Category::ALL {
                 let selected = app.view.settings_category == c;
+                let item = egui::Button::selectable(selected, c.label())
+                    .min_size(egui::vec2(ui.available_width(), 28.0));
                 if ui
-                    .add_sized(
-                        [ui.available_width(), 28.0],
-                        egui::Button::selectable(selected, c.label()),
-                    )
+                    .with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                        ui.add(item)
+                    })
+                    .inner
                     .clicked()
                 {
                     app.view.settings_category = c;
@@ -181,6 +183,51 @@ fn path_picker(
     });
 }
 
+/// Id and name of every theme.
+fn theme_names(app: &RustermXApp) -> Vec<(String, String)> {
+    app.themes
+        .all()
+        .map(|t| (t.id.clone(), t.name.clone()))
+        .collect()
+}
+
+/// Picks a default terminal theme. `hovered` gets the theme under the
+/// pointer, which is previewed while the list is open.
+fn theme_combo(
+    ui: &mut Ui,
+    salt: &str,
+    value: &mut String,
+    names: &[(String, String)],
+    hovered: &mut Option<String>,
+) -> egui::Response {
+    const FOLLOW_LABEL: &str = "Follow interface (RustermX Dark / Light)";
+    let current = if value == FOLLOW_INTERFACE_THEME {
+        FOLLOW_LABEL
+    } else {
+        names
+            .iter()
+            .find(|(id, _)| id == value)
+            .map_or("", |(_, n)| n.as_str())
+    };
+    egui::ComboBox::from_id_salt(salt)
+        .selected_text(current)
+        .width(260.0)
+        .height(360.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(value, FOLLOW_INTERFACE_THEME.to_string(), FOLLOW_LABEL);
+            ui.separator();
+            for (id, name) in names {
+                if ui
+                    .selectable_value(value, id.clone(), name.as_str())
+                    .hovered()
+                {
+                    *hovered = Some(id.clone());
+                }
+            }
+        })
+        .response
+}
+
 fn general(ui: &mut Ui, app: &mut RustermXApp) {
     let g = &mut app.settings.general;
     form(ui, "set_general", |ui| {
@@ -250,11 +297,8 @@ fn general(ui: &mut Ui, app: &mut RustermXApp) {
 }
 
 fn terminal(ui: &mut Ui, app: &mut RustermXApp) {
-    let theme_names: Vec<(String, String)> = app
-        .themes
-        .all()
-        .map(|t| (t.id.clone(), t.name.clone()))
-        .collect();
+    let theme_names = theme_names(app);
+    let mut theme_hover = None;
     let warn = app.chrome.warn;
     let chrome_dim = app.chrome.text_secondary;
     let scrollback_before = app.settings.terminal.scrollback_lines;
@@ -399,47 +443,18 @@ fn terminal(ui: &mut Ui, app: &mut RustermXApp) {
         ui.label("");
         ui.checkbox(&mut t.cursor_blink, "Blinking cursor");
         ui.end_row();
-        for (label, salt, light) in [
-            ("Default theme (dark interface)", "default_theme", false),
+        for (label, salt, value) in [
+            ("Default theme", "default_theme", &mut t.default_theme),
             (
                 "Default theme (light interface)",
                 "default_light_theme",
-                true,
+                &mut t.default_light_theme,
             ),
         ] {
             ui.label(label);
-            let value = if light {
-                &mut t.default_light_theme
-            } else {
-                &mut t.default_theme
-            };
-            const FOLLOW_LABEL: &str = "Follow interface (RustermX Dark / Light)";
-            let current = if value == crate::core::settings::FOLLOW_INTERFACE_THEME {
-                FOLLOW_LABEL.to_string()
-            } else {
-                theme_names
-                    .iter()
-                    .find(|(id, _)| id == value)
-                    .map(|(_, n)| n.clone())
-                    .unwrap_or_default()
-            };
-            egui::ComboBox::from_id_salt(salt)
-                .selected_text(current)
-                .width(260.0)
-                .height(360.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        value,
-                        crate::core::settings::FOLLOW_INTERFACE_THEME.to_string(),
-                        FOLLOW_LABEL,
-                    );
-                    ui.separator();
-                    for (id, name) in &theme_names {
-                        ui.selectable_value(value, id.clone(), name.as_str());
-                    }
-                })
-                .response
-                .on_hover_text("Used by tabs whose theme is \"Inherit\". A light interface uses the light one.");
+            theme_combo(ui, salt, value, &theme_names, &mut theme_hover).on_hover_text(
+                "Used by tabs whose theme is \"Inherit\". A light interface uses the light one.",
+            );
             ui.end_row();
         }
         ui.label("Terminal type ($TERM)");
@@ -506,6 +521,9 @@ fn terminal(ui: &mut Ui, app: &mut RustermXApp) {
         ui.label("UTF-8");
         ui.end_row();
     });
+    if theme_hover.is_some() {
+        app.view.hover_theme_next = theme_hover;
+    }
     if font_hover.is_some() {
         app.view.hover_font_next = font_hover;
     }
@@ -559,11 +577,16 @@ fn ssh(ui: &mut Ui, app: &mut RustermXApp) {
         );
         ui.end_row();
         ui.label("Lost connections");
-        ui.checkbox(&mut s.auto_reconnect, "Reconnect automatically")
-            .on_hover_text(
-                "When the network drops a connection. The server starts a new shell; use tmux or \
-                 screen to keep programs running.",
-            );
+        ui.vertical(|ui| {
+            ui.checkbox(&mut s.auto_reconnect, "Reconnect automatically")
+                .on_hover_text("When the network drops a connection.");
+            ui.checkbox(&mut s.resume_shell, "Come back to the same shell (needs tmux on the server)")
+                .on_hover_text(
+                    "Programs keep running on the server while the connection is lost, and the tab \
+                     returns to them. Without this, a reconnect starts a new shell. Closing the tab \
+                     ends the shell. Applies to new connections; a session can differ.",
+                );
+        });
         ui.end_row();
         ui.label("Unknown host keys");
         enum_combo(
@@ -839,13 +862,59 @@ fn ftp(ui: &mut Ui, app: &mut RustermXApp) {
     );
 }
 
+/// A row of [`form`] with several lines on the right: the label stays level
+/// with the first line instead of the middle of the group.
+fn group(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 24.0;
+        ui.allocate_ui_with_layout(
+            egui::vec2(200.0, ui.spacing().interact_size.y),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_width(200.0);
+                ui.label(label);
+            },
+        );
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            add(ui);
+        });
+    });
+    ui.add_space(12.0);
+}
+
 fn appearance(ui: &mut Ui, app: &mut RustermXApp) {
+    let names = theme_names(app);
+    let chrome = app.chrome;
+    let mut hovered = None;
     let a = &mut app.settings.appearance;
-    form(ui, "set_appearance", |ui| {
-        ui.label("Mode");
+    group(ui, "Mode", |ui| {
         ui.horizontal(|ui| {
             for m in UiMode::ALL {
                 ui.radio_value(&mut a.mode, *m, m.label());
+            }
+        });
+        let hint = match a.mode {
+            UiMode::MatchTerminal => {
+                "The whole window takes the colours of the active tab's terminal theme."
+            }
+            _ => "Only the terminal takes the theme's colours; menus and panels keep their own.",
+        };
+        ui.label(RichText::new(hint).small().color(chrome.text_secondary));
+    });
+    form(ui, "set_appearance", |ui| {
+        ui.label("Terminal theme");
+        ui.horizontal(|ui| {
+            theme_combo(
+                ui,
+                "appearance_theme",
+                app.settings.terminal.global_theme_mut(a.mode),
+                &names,
+                &mut hovered,
+            )
+            .on_hover_text("For every tab without a theme of its own");
+            if widgets::button(ui, "Browse themes…").clicked() {
+                app.actions.push(Action::OpenThemes);
             }
         });
         ui.end_row();
@@ -863,15 +932,22 @@ fn appearance(ui: &mut Ui, app: &mut RustermXApp) {
                 for hex in super::tokens::ACCENT_PRESETS {
                     let col = Rgb::from_hex(hex);
                     let (r, resp) =
-                        ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                        ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
                     let k = super::icons::hover_fade(ui, resp.id, resp.hovered());
                     let radius = if resp.is_pointer_button_down_on() {
-                        7.0
+                        6.0
                     } else {
-                        8.0 + k
+                        7.0 + k
                     };
                     ui.painter()
                         .circle_filled(r.center(), radius, col.to_color32());
+                    if a.accent == col && !a.accent_from_theme {
+                        ui.painter().circle_stroke(
+                            r.center(),
+                            9.5,
+                            egui::Stroke::new(1.5, chrome.text_primary),
+                        );
+                    }
                     super::motion::focus_ring(ui, r, &resp, ui.visuals().text_color());
                     if resp.clicked() {
                         a.accent = col;
@@ -884,57 +960,64 @@ fn appearance(ui: &mut Ui, app: &mut RustermXApp) {
         ui.add(egui::Slider::new(&mut a.ui_scale, 0.75..=2.0).step_by(0.05));
         ui.end_row();
         ui.label("Interface font size");
-        ui.add(egui::Slider::new(&mut a.ui_font_size, 10.0..=20.0).step_by(0.5));
+        ui.add(
+            egui::Slider::new(&mut a.ui_font_size, 10.0..=20.0)
+                .step_by(0.5)
+                .suffix(" px"),
+        );
         ui.end_row();
         ui.label("Interface text");
-        ui.vertical(|ui| {
-            ui.checkbox(&mut a.compact_mono_ui, "Compact mono UI")
-                .on_hover_text("Draw the whole interface in the bundled monospace face.");
-            ui.checkbox(&mut a.reduce_motion, "Reduce animations")
-                .on_hover_text("No hover or fade animations.");
-            if crate::utils::system_motion::reduced() {
-                ui.add_enabled(
-                    !a.reduce_motion,
-                    egui::Checkbox::new(&mut a.animate_anyway, "Animate anyway"),
-                )
-                .on_hover_text(
-                    "Animations are off in the system settings, which RustermX follows.",
-                );
-            }
-        });
+        ui.checkbox(&mut a.compact_mono_ui, "Compact mono UI")
+            .on_hover_text("Draw the whole interface in the bundled monospace face.");
         ui.end_row();
-        ui.label("Panels");
-        ui.vertical(|ui| {
-            ui.checkbox(&mut a.show_sidebar, "Session explorer (sidebar)");
-            ui.checkbox(&mut a.show_toolbar, "Toolbar");
-            ui.checkbox(&mut a.show_tab_bar, "Terminal tab bar");
-            ui.checkbox(
-                &mut a.show_transfer_queue,
-                "Transfer queue in the file manager",
-            );
-            ui.checkbox(&mut a.show_status_bar, "Status bar");
-            ui.checkbox(&mut a.compact_sidebar, "Compact session list");
-            ui.checkbox(
-                &mut a.sidebar_show_host,
-                "Show user@host under each session",
-            );
-            ui.checkbox(
-                &mut a.file_panel_dual_pane,
-                "Dual-pane file panel (local and remote side by side)",
-            );
-            ui.checkbox(
+    });
+    ui.add_space(12.0);
+    group(ui, "Animations", |ui| {
+        ui.checkbox(&mut a.reduce_motion, "Reduce animations")
+            .on_hover_text("No hover or fade animations.");
+        if crate::utils::system_motion::reduced() {
+            ui.add_enabled(
+                !a.reduce_motion,
+                egui::Checkbox::new(&mut a.animate_anyway, "Animate anyway"),
+            )
+            .on_hover_text("Animations are off in the system settings, which RustermX follows.");
+        }
+    });
+    group(ui, "Show", |ui| {
+        ui.checkbox(&mut a.show_sidebar, "Session explorer (sidebar)");
+        ui.checkbox(&mut a.show_toolbar, "Toolbar");
+        ui.checkbox(&mut a.show_tab_bar, "Terminal tab bar");
+        ui.checkbox(&mut a.show_status_bar, "Status bar");
+        ui.add_enabled(
+            a.show_status_bar,
+            egui::Checkbox::new(
                 &mut a.show_memory_in_status,
                 "Show memory usage in the status bar",
-            );
-        });
-        ui.end_row();
-        ui.label("Workspace");
-        ui.vertical(|ui| {
-            ui.checkbox(&mut a.tab_drag_and_drop, "Reorder tabs by dragging");
-            ui.checkbox(&mut a.split_terminals, "Allow split view");
-        });
-        ui.end_row();
-        ui.label("Default layout");
+            ),
+        );
+    });
+    group(ui, "Session list", |ui| {
+        ui.checkbox(&mut a.compact_sidebar, "Compact session list");
+        ui.checkbox(
+            &mut a.sidebar_show_host,
+            "Show user@host under each session",
+        );
+    });
+    group(ui, "File manager", |ui| {
+        ui.checkbox(
+            &mut a.file_panel_dual_pane,
+            "Dual-pane file panel (local and remote side by side)",
+        );
+        ui.checkbox(
+            &mut a.show_transfer_queue,
+            "Transfer queue in the file manager",
+        );
+    });
+    group(ui, "Workspace", |ui| {
+        ui.checkbox(&mut a.tab_drag_and_drop, "Reorder tabs by dragging");
+        ui.checkbox(&mut a.split_terminals, "Allow split view");
+    });
+    group(ui, "Default layout", |ui| {
         enum_combo(
             ui,
             "default_layout",
@@ -942,14 +1025,16 @@ fn appearance(ui: &mut Ui, app: &mut RustermXApp) {
             LayoutPreset::ALL,
             LayoutPreset::label,
         );
-        ui.end_row();
     });
-    if a.mode == UiMode::MatchTerminal {
-        note(
-            ui,
-            app,
-            "The interface follows the colours of the active tab's terminal theme.",
-        );
+    ui.add_space(8.0);
+    if widgets::button(ui, "Reset appearance")
+        .on_hover_text("Everything on this page back to its default, except the terminal theme")
+        .clicked()
+    {
+        *a = AppearanceSettings::default();
+    }
+    if hovered.is_some() {
+        app.view.hover_theme_next = hovered;
     }
 }
 

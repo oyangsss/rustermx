@@ -132,6 +132,9 @@ UI thread ──ConnCommand (unbounded mpsc)──▶ SSH task (one per terminal
   are retried, by `retry_connections` in the frame loop. A waiting tab counts as
   connecting. The task also compares wall-clock time to notice that the computer
   slept, and then pings the server.
+* **The same shell** (`ssh::resume`). Optional: the shell is started with `exec`
+  in a tmux of its own (socket `rustermx`) under a name the tab keeps, after a
+  short probe for tmux. A retry attaches to it; closing the tab kills it.
 * **Local shell** uses alacritty_terminal's own PTY layer (ConPTY on Windows,
   openpty on Linux) and event loop thread.
 

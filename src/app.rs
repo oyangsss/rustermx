@@ -493,6 +493,7 @@ impl RustermXApp {
             self.transfers.poll();
             std::thread::sleep(Duration::from_millis(20));
         }
+        crate::ssh::resume::wait_until_ended();
     }
 
     // ----- actions ---------------------------------------------------------

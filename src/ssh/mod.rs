@@ -8,6 +8,7 @@ pub mod forward;
 pub mod keys;
 pub mod known_hosts;
 pub mod proxy;
+pub mod resume;
 pub mod stream;
 
 use std::sync::OnceLock;

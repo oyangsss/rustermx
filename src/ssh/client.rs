@@ -14,6 +14,7 @@ use crate::security::{secret_answer, Slot};
 use crate::ssh::forward::{self, Routes, Rules};
 use crate::ssh::known_hosts::{self, HostKeyStatus, KnownHosts};
 use crate::ssh::proxy;
+use crate::ssh::resume::{self, Found};
 use crate::ssh::stream::{Backlog, Buffered};
 use crate::terminal::emulator::{Feeder, GridSize, SharedTerm};
 use crate::terminal::session::{
@@ -55,6 +56,9 @@ pub struct SshParams {
     pub shell: bool,
     /// Open the SFTP subsystem right after connecting.
     pub open_sftp: bool,
+    /// Run the shell in tmux under this name, to come back to it after a lost
+    /// connection (see [`super::resume`]).
+    pub resume: Option<String>,
     /// Session log the received output is copied to.
     pub log: crate::terminal::logging::SessionLog,
 }
@@ -395,6 +399,16 @@ fn timeout_of(cfg: &SessionConfig) -> Duration {
     }
 }
 
+/// How long a server may be silent before the connection is given up. Until
+/// then the terminal stands still and goes on where it was once the network
+/// (a VPN, say) is back, as TCP itself allows.
+const PATIENCE_SECS: u32 = 10 * 60;
+
+/// Unanswered keepalives that end a connection.
+fn keepalive_max(interval: u32) -> usize {
+    (PATIENCE_SECS / interval.max(1)).max(3) as usize
+}
+
 /// `known`: algorithms of the host's recorded keys, which are asked for first
 /// (as OpenSSH does). Otherwise someone in between could offer a key of
 /// another kind and pass as a host never seen before.
@@ -406,7 +420,7 @@ fn client_config(cfg: &SessionConfig, known: &[Algorithm]) -> Arc<client::Config
     Arc::new(client::Config {
         keepalive_interval: (cfg.keepalive_secs > 0)
             .then(|| Duration::from_secs(cfg.keepalive_secs.into())),
-        keepalive_max: 3,
+        keepalive_max: keepalive_max(cfg.keepalive_secs),
         inactivity_timeout: None,
         nodelay: true,
         preferred,
@@ -1117,13 +1131,34 @@ async fn session(
         )
         .await
         .context("could not allocate a terminal on the server")?;
-    channel
-        .request_shell(true)
-        .await
-        .context("the server refused to start a shell")?;
+    let found = match &params.resume {
+        Some(name) => Some((name, resume::look(handle, name).await)),
+        None => None,
+    };
+    let mut kept = None;
+    match found {
+        Some((name, Found::New | Found::Running)) => {
+            channel.exec(true, resume::attach_command(name)).await
+        }
+        _ => channel.request_shell(true).await,
+    }
+    .context("the server refused to start a shell")?;
+    match found {
+        Some((_, Found::Unavailable)) => Feeder::default().feed(
+            &term,
+            b"\x1b[2m--- tmux was not found on this server: a lost connection \
+              will start a new shell ---\x1b[0m\r\n",
+        ),
+        Some((name, _)) => kept = Some(resume::Shell::new(name.clone())),
+        None => {}
+    }
     events.state(ConnState::Connected);
 
-    let init = startup_input(target);
+    // A shell that was kept has run these already.
+    let init = match found {
+        Some((_, Found::Running)) => String::new(),
+        _ => startup_input(target),
+    };
     if !init.is_empty() {
         channel.data(init.as_bytes()).await?;
     }
@@ -1177,6 +1212,9 @@ async fn session(
         }
                        Some(ConnCommand::Close) | None => {
                            writing.abort();
+                           if let Some(shell) = kept.take() {
+                               shell.end(handle).await;
+                           }
                            let _ = handle
                                .disconnect(Disconnect::ByApplication, "closed by user", "en")
                                .await;
@@ -1220,6 +1258,14 @@ mod tests {
         // A missing key file, a refused login.
         assert!(!is_interruption(&io(std::io::ErrorKind::NotFound)));
         assert!(!is_interruption(&anyhow!("the server refused the login")));
+    }
+
+    #[test]
+    fn a_silent_server_gets_about_ten_minutes() {
+        assert_eq!(keepalive_max(30), 20);
+        assert_eq!(keepalive_max(60), 10);
+        assert_eq!(keepalive_max(3600), 3);
+        assert_eq!(keepalive_max(0), 600);
     }
 
     #[test]

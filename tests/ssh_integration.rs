@@ -318,6 +318,7 @@ fn connect(chain: Vec<SessionConfig>, kh: &KnownHosts, policy: HostKeyPolicy) ->
         secrets: sess.secrets.clone(),
         shell: true,
         open_sftp: false,
+        resume: None,
         log: sess.log.clone(),
     };
     let tx = client::spawn(
@@ -647,6 +648,7 @@ async fn sftp_connect(root: &std::path::Path) -> (TerminalSession, Remote) {
         secrets: sess.secrets.clone(),
         shell: false,
         open_sftp: true,
+        resume: None,
         log: sess.log.clone(),
     };
     let tx = client::spawn(

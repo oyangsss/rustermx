@@ -252,6 +252,10 @@ pub struct SessionConfig {
     pub connect_timeout_secs: u32,
     /// 0 disables keepalive.
     pub keepalive_secs: u32,
+    /// Come back to the same shell after a lost connection (`None`: as in the
+    /// settings).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_shell: Option<bool>,
     pub startup_command: String,
     pub remote_directory: String,
     pub local_directory: Option<PathBuf>,
@@ -298,6 +302,7 @@ impl Default for SessionConfig {
             forwards: Vec::new(),
             connect_timeout_secs: 15,
             keepalive_secs: 30,
+            resume_shell: None,
             startup_command: String::new(),
             remote_directory: String::new(),
             local_directory: None,

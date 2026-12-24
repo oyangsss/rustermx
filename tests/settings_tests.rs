@@ -158,3 +158,17 @@ fn themes_chosen_in_nexterm_are_kept() {
     assert_eq!(s.terminal.default_theme, "rustermx-light");
     assert_eq!(s.terminal.default_light_theme, "rustermx-dark");
 }
+
+#[test]
+fn a_new_install_matches_the_terminal_theme_and_a_chosen_mode_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    let (mut s, _) = AppSettings::load(&path);
+    assert_eq!(s.appearance.mode, UiMode::MatchTerminal);
+    // Settings written before this became the default name their mode.
+    for mode in [UiMode::Dark, UiMode::Light] {
+        s.appearance.mode = mode;
+        s.save(&path).unwrap();
+        assert_eq!(AppSettings::load(&path).0.appearance.mode, mode);
+    }
+}

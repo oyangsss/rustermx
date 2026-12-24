@@ -639,6 +639,23 @@ fn terminal(ui: &mut Ui, ed: &mut SessionEditor, dc: &mut DialogCtx) {
                     }
                 });
             ui.end_row();
+            ui.label("Lost connection");
+            let label = |v: Option<bool>| match v {
+                None => "As in Settings › SSH",
+                Some(true) => "Come back to the same shell (tmux)",
+                Some(false) => "Start a new shell",
+            };
+            egui::ComboBox::from_id_salt("ed_resume")
+                .selected_text(label(d.resume_shell))
+                .width(260.0)
+                .show_ui(ui, |ui| {
+                    for v in [None, Some(true), Some(false)] {
+                        ui.selectable_value(&mut d.resume_shell, v, label(v));
+                    }
+                })
+                .response
+                .on_hover_text("The same shell needs tmux on the server");
+            ui.end_row();
             ui.label("Startup command");
             ui.add(
                 egui::TextEdit::singleline(&mut d.startup_command)

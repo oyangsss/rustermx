@@ -43,7 +43,7 @@ as well; new ones are written as `rustermx.…`.
 * `group` is a `/`-separated path; `groups` lists explicitly created (possibly empty) groups.
 * A bare JSON array of sessions is also accepted.
 * Further optional fields: `proxy`, `connect_timeout_secs`, `keepalive_secs`,
-  `startup_command`, `remote_directory`, `local_directory`, `terminal_type`, `notes`,
+  `resume_shell` (bool), `startup_command`, `remote_directory`, `local_directory`, `terminal_type`, `notes`,
   `ftp { passive, verify_tls }`, `created_at`, `last_connected_at`.
 * `forwards`: port forwardings, each `{ "kind": "local", "bind": "127.0.0.1",
   "listen_port": 5432, "host": "localhost", "port": 5432, "enabled": true }`.

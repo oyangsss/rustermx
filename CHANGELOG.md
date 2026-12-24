@@ -6,6 +6,29 @@ All notable changes to RustermX are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] — 2026-12-24
+
+### Added
+- **Come back to the same shell** after a lost connection (Settings › SSH, or
+  per session): the shell runs in tmux on the server, so programs go on while a
+  VPN is down and the tab returns to them. Needed on Windows, which ends every
+  connection of a VPN when that disconnects. Off by default; needs tmux on the
+  server. Closing the tab ends the shell.
+
+### Changed
+- A server that does not answer is given about 10 minutes instead of 2 before
+  the connection counts as lost, and Windows no longer gives up after about 20
+  seconds: the terminal goes on where it was when the network returns.
+- A new install starts in *Match terminal theme*: choosing a terminal theme
+  recolours the whole window. Existing settings keep their mode.
+- Settings › Appearance: the terminal theme can be chosen here with a live
+  preview, related options are grouped, and *Reset appearance* resets only this
+  page.
+
+### Fixed
+- Empty checkboxes, radio buttons and slider rails were almost invisible in
+  dark themes.
+
 ## [0.3.0] — 2026-12-23
 
 ### Added

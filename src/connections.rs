@@ -306,6 +306,11 @@ impl RustermXApp {
             c.store = store;
         }
         let events = sess.begin_connection();
+        let resume = chain
+            .last()
+            .and_then(|c| c.resume_shell)
+            .unwrap_or(self.settings.ssh.resume_shell)
+            .then(|| sess.shell_name.clone());
         // The new connection starts these itself.
         sess.set_forwards(chain.last().map_or(&[], |c| c.forwards.as_slice()));
         let params = SshParams {
@@ -316,6 +321,7 @@ impl RustermXApp {
             secrets: sess.secrets.clone(),
             shell,
             open_sftp,
+            resume,
             log: sess.log.clone(),
         };
         let tx = client::spawn(

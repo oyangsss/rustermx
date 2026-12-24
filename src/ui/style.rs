@@ -92,20 +92,20 @@ pub fn apply(ctx: &egui::Context, t: &Tokens, appearance: &AppearanceSettings) {
         w.noninteractive.corner_radius = r;
 
         // Flat controls: a quiet fill, no border.
-        w.inactive.bg_fill = t.bg_input;
+        w.inactive.bg_fill = t.bg_control;
         w.inactive.weak_bg_fill = t.bg_hover;
         w.inactive.bg_stroke = Stroke::NONE;
         w.inactive.fg_stroke = Stroke::new(1.0, t.text_primary);
         w.inactive.corner_radius = r;
 
-        w.hovered.bg_fill = t.bg_hover;
+        w.hovered.bg_fill = t.control_hover();
         w.hovered.weak_bg_fill = t.bg_selected;
         w.hovered.bg_stroke = Stroke::NONE;
         w.hovered.fg_stroke = Stroke::new(1.5, t.text_primary);
         w.hovered.corner_radius = r;
         w.hovered.expansion = 0.0;
 
-        w.active.bg_fill = t.pressed();
+        w.active.bg_fill = t.control_hover();
         w.active.weak_bg_fill = t.pressed();
         w.active.bg_stroke = Stroke::NONE;
         w.active.fg_stroke = Stroke::new(1.5, t.text_primary);
@@ -195,13 +195,13 @@ pub fn on_surface(ui: &mut egui::Ui, t: &Tokens) {
     w.noninteractive.fg_stroke = Stroke::new(1.0, t.text_primary);
     w.inactive.fg_stroke = Stroke::new(1.0, t.text_primary);
     w.inactive.weak_bg_fill = t.bg_hover;
-    w.inactive.bg_fill = t.bg_input;
+    w.inactive.bg_fill = t.bg_control;
     for s in [&mut w.hovered, &mut w.active, &mut w.open] {
         s.fg_stroke = Stroke::new(s.fg_stroke.width, t.text_primary);
     }
-    w.hovered.bg_fill = t.bg_hover;
+    w.hovered.bg_fill = t.control_hover();
     w.hovered.weak_bg_fill = t.bg_hover;
-    w.active.bg_fill = t.bg_selected;
+    w.active.bg_fill = t.control_hover();
     w.active.weak_bg_fill = t.bg_selected;
     w.open.bg_fill = t.bg_hover;
     w.open.weak_bg_fill = t.bg_hover;

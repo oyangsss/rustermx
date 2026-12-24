@@ -36,6 +36,8 @@ struct Counters {
     last_size: Mutex<Option<(u32, u32)>>,
     /// Refuse every password from now on.
     refuse: std::sync::atomic::AtomicBool,
+    /// Shells kept in tmux by name; `None`: the server has no tmux.
+    tmux: Mutex<Option<std::collections::BTreeSet<String>>>,
 }
 
 #[derive(Clone, Default)]
@@ -141,6 +143,44 @@ impl server::Handler for Srv {
         self.channels.lock().unwrap().remove(&channel);
         session.channel_success(channel)?;
         session.data(channel, b"WELCOME\r\n$ ".to_vec())?;
+        Ok(())
+    }
+
+    /// Plays the part of `sh` and tmux for the commands RustermX runs.
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        command: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.channels.lock().unwrap().remove(&channel);
+        let command = String::from_utf8_lossy(command).into_owned();
+        let name: String = command
+            .split_once("rustermx-")
+            .map(|(_, r)| r.chars().take_while(char::is_ascii_hexdigit).collect())
+            .expect("a shell name");
+        session.channel_success(channel)?;
+        let mut tmux = self.counters.tmux.lock().unwrap();
+        let mut answer = String::new();
+        if command.contains("new-session") {
+            let new = tmux.as_mut().expect("tmux").insert(name);
+            let text = if new { "WELCOME" } else { "RESUMED" };
+            session.data(channel, format!("{text}\r\n$ ").into_bytes())?;
+            return Ok(());
+        } else if command.contains("kill-session") {
+            tmux.as_mut().expect("tmux").remove(&name);
+        } else {
+            answer = match &*tmux {
+                None => "rustermx:none\n",
+                Some(t) if t.contains(&name) => "rustermx:running\n",
+                Some(_) => "rustermx:new\n",
+            }
+            .into();
+        }
+        session.data(channel, answer.into_bytes())?;
+        session.exit_status_request(channel, 0)?;
+        session.eof(channel)?;
+        session.close(channel)?;
         Ok(())
     }
 
@@ -1001,6 +1041,58 @@ fn a_lost_connection_comes_back_by_itself() {
     assert!(!mode.contains(TermMode::BRACKETED_PASTE));
     h.app.terminals[&tab].write(b"works".to_vec());
     h.until("the echo", |app| screen(app, tab).contains("works"));
+}
+
+#[test]
+fn a_lost_connection_returns_to_the_same_shell() {
+    let (addr, counters, rt) = start_server();
+    *counters.tmux.lock().unwrap() = Some(Default::default());
+    let mut h = Harness::new();
+    h.app.settings.ssh.resume_shell = true;
+    let id = h.add_session(addr, "kept");
+    let mut s = h.app.sessions.get(id).unwrap().clone();
+    s.startup_command = "start-up".into();
+    h.app.sessions.update(s);
+    let tab = h.open_connected(id);
+    h.until("the start-up command", |app| {
+        screen(app, tab).contains("start-up")
+    });
+    let shells = counters.tmux.lock().unwrap().clone();
+    assert_eq!(shells.as_ref().unwrap().len(), 1);
+
+    drop_server(rt);
+    h.until("a retry", |app| retrying(app, tab).is_some());
+    let (_, counters, _rt) = start_server_at(addr);
+    *counters.tmux.lock().unwrap() = shells.clone();
+    h.until("the same shell", |app| {
+        connected(app, tab) && screen(app, tab).contains("RESUMED")
+    });
+    let s = screen(&h.app, tab);
+    assert_eq!(s.matches("WELCOME").count(), 1, "{s}");
+    assert_eq!(s.matches("start-up").count(), 1, "runs once: {s}");
+    assert_eq!(*counters.tmux.lock().unwrap(), shells);
+
+    // Ending it on purpose leaves nothing on the server; connecting again
+    // starts a new shell.
+    h.act(Action::Disconnect(tab));
+    wait_for("the shell to end", || {
+        counters.tmux.lock().unwrap().as_ref().unwrap().is_empty()
+    });
+    h.act(Action::Connect(tab));
+    h.until("a new shell", |app| {
+        screen(app, tab).matches("WELCOME").count() == 2
+    });
+    assert_ne!(*counters.tmux.lock().unwrap(), shells);
+}
+
+#[test]
+fn a_server_without_tmux_gets_a_plain_shell() {
+    let (addr, _, _rt) = start_server();
+    let mut h = Harness::new();
+    h.app.settings.ssh.resume_shell = true;
+    let tab = h.open_terminal(addr);
+    h.until("the shell", |app| screen(app, tab).contains("WELCOME"));
+    assert!(screen(&h.app, tab).contains("tmux was not found"));
 }
 
 #[test]

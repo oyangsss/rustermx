@@ -193,9 +193,18 @@ Ports open on 127.0.0.1, so only this computer can use them; entering
 
 * **Lost connections:** when the network drops an SSH or SFTP tab, it connects
   again by itself. *Stop* in the bar above the terminal ends the attempts;
-  Settings › SSH › *Reconnect automatically* turns them off. The server starts
-  a new shell, so run long jobs in `tmux` or `screen`; with `tmux new -A -s main`
-  as the session's start-up command you return to where you were.
+  Settings › SSH › *Reconnect automatically* turns them off. A server that
+  stops answering is given about 10 minutes first: the terminal stands still
+  and goes on when the network is back.
+* **The same shell after a VPN drop:** Windows ends all connections of a VPN the
+  moment it disconnects (Linux keeps them), and a reconnect then starts a new
+  shell. Turn on Settings › SSH › *Come back to the same shell* to return to the
+  old one with its programs still running; the session editor has the same
+  choice per session. The server needs `tmux` (`sudo apt install tmux`); your
+  own tmux sessions and settings are not touched. Very fast output may skip
+  lines in the scrollback. Closing the tab or RustermX ends the shell, but not
+  while the connection is lost: such a shell stays on the server, where
+  `tmux -L rustermx ls` lists it and `tmux -L rustermx kill-server` ends it.
 * **Snippets** are commands you use often: command palette › *Snippets*, or
   right-click in the terminal. `{{service=nginx}}` in a command asks for
   "service", with nginx filled in. A snippet is only inserted unless it is set
@@ -327,9 +336,10 @@ and screen sharing.
 
 ## 8. Settings worth knowing
 
-* **Appearance** — light / dark mode (or follow the terminal theme), accent
-  colour (taken from the terminal theme by default), interface scale and
-  text size, *Compact mono UI* (the whole interface in the monospace face),
+* **Appearance** — the whole window follows the terminal theme by default
+  (or stays dark or light), terminal theme with live preview, accent
+  colour (taken from the terminal theme by default), interface scale and text
+  size, *Compact mono UI* (the whole interface in the monospace face),
   *Reduce animations*, *Show user@host under each session*, *Dual-pane file
   panel*. The interface colours follow the active tab's terminal theme as
   soon as it changes.

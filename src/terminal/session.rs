@@ -254,6 +254,9 @@ pub struct TerminalSession {
     /// Attempts the current connection took.
     attempts: u32,
     interrupted: bool,
+    /// Name of this tab's shell on the server, if it is to outlive the
+    /// connection. A new one once the user has ended the shell.
+    pub shell_name: String,
     pub secrets: Secrets,
     /// Set to give the terminal keyboard focus on its next frame.
     pub focus_requested: bool,
@@ -325,6 +328,7 @@ impl TerminalSession {
             connected_at: None,
             retry: None,
             attempts: 0,
+            shell_name: crate::ssh::resume::new_name(),
             interrupted: false,
             secrets: Arc::default(),
             focus_requested: true,
@@ -564,6 +568,9 @@ impl TerminalSession {
     fn close_backend(&mut self) {
         match std::mem::replace(&mut self.backend, Backend::None) {
             Backend::Ssh(tx) => {
+                if self.state == ConnState::Connected {
+                    self.shell_name = crate::ssh::resume::new_name();
+                }
                 let _ = tx.send(ConnCommand::Close);
             }
             Backend::Local(tx) => {

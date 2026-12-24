@@ -23,7 +23,8 @@ account, no telemetry.
 ## What it does
 
 * **SSH**: password, key, agent and keyboard-interactive login, jump hosts,
-  SOCKS5 / HTTP proxies, host key verification, automatic reconnect.
+  SOCKS5 / HTTP proxies, host key verification, automatic reconnect
+  (also to the same shell, with tmux on the server).
 * **Port forwarding**: local, remote and SOCKS5 (`-L`, `-R`, `-D`).
 * **Files**: SFTP, FTP and FTPS in two panes, with a transfer queue that
   continues interrupted transfers, and editing of server files in your editor.

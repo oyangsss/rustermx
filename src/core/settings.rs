@@ -45,9 +45,9 @@ simple_enum!(FontWeight {
 });
 
 simple_enum!(UiMode {
-    #[default] Dark => "Dark",
+    Dark => "Dark",
     Light => "Light",
-    MatchTerminal => "Match terminal theme",
+    #[default] MatchTerminal => "Match terminal theme",
 });
 
 simple_enum!(
@@ -391,6 +391,8 @@ pub struct SshSettings {
     pub keepalive_secs: u32,
     /// Connect again when the network dropped a connection.
     pub auto_reconnect: bool,
+    /// Run shells in tmux on the server, to come back to the same one.
+    pub resume_shell: bool,
     pub default_port: u16,
     pub default_auth: AuthMethod,
     pub host_key_policy: HostKeyPolicy,
@@ -403,6 +405,7 @@ impl Default for SshSettings {
             connect_timeout_secs: 15,
             keepalive_secs: 30,
             auto_reconnect: true,
+            resume_shell: false,
             default_port: 22,
             default_auth: AuthMethod::Password,
             host_key_policy: HostKeyPolicy::Ask,
@@ -503,7 +506,7 @@ pub struct AppearanceSettings {
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
-            mode: UiMode::Dark,
+            mode: UiMode::MatchTerminal,
             accent: DEFAULT_ACCENT,
             accent_from_theme: true,
             ui_scale: 1.0,
